@@ -3,7 +3,7 @@
 
 Web API（--web-port，默认 8081）：游戏自己的 WebApiRequest。请求是
   GET <path>?id=<命令>&time=<秒>&data=<JSON>&cs=<校验>
-应答一律 {"errno": 0, "data": …}。按 data 里的键分发（命令号没逐个查）：
+应答一律 {"errno": 0, "data": …}。id=101 是 GetVersion（data 为空，点登录时发），其余按 data 里的键分发：
   - version   → GetWebServerUrl：weburl / version_check / version / compatibility / allow_acc
   - patchName → GetAllLoginServers：loginServers = {名字: {"id", "gates": [[host, port]]}}，
                   patchServer = JSON 字符串 [{"Name", "Scheme", "Host", …}]（APK 里补丁服列表是空的，全靠它）
@@ -15,6 +15,7 @@ Web API（--web-port，默认 8081）：游戏自己的 WebApiRequest。请求�
 
 用法：
   python tools/jp_mobile/local_server.py --cache _client/jp_mobile/cache --game-host 10.0.2.2
+  （同时要起 proxy.py 和 PC 游戏服 servers/game_server.py；客户端连 proxy 的 22710）
 """
 import argparse
 import json
@@ -62,7 +63,12 @@ class WebApi(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             data = {}
         c = self.cfg
-        if "version" in data:
+        if q.get("id") == "101":
+            # GetVersion：点「ログイン」时发，data 是空的
+            out = {"versionCheck": False, "version": CLIENT_VERSION, "compatibility": COMPATIBILITY,
+                   "maintainUrl": ""}
+            what = "GetVersion"
+        elif "version" in data:
             out = {"weburl": c.web_url, "version_check": False, "version": CLIENT_VERSION,
                    "compatibility": COMPATIBILITY, "allow_acc": []}
             what = "GetWebServerUrl"
@@ -128,7 +134,7 @@ def main():
     ap = argparse.ArgumentParser(description="日服手游的本地 Web API + 补丁服")
     ap.add_argument("--cache", required=True, help="下载缓存目录（Android/data/.../files/ 解出来的）")
     ap.add_argument("--game-host", default="10.0.2.2", help="下发给客户端的游戏服地址（客户端看到的电脑地址）")
-    ap.add_argument("--game-port", type=int, default=22700)
+    ap.add_argument("--game-port", type=int, default=22710, help="下发给客户端的游戏服端口；默认指向 proxy.py")
     ap.add_argument("--web-port", type=int, default=8081)
     ap.add_argument("--patch-port", type=int, default=8082)
     ap.add_argument("--server-name", default="brcm_jp_beta", help="服务器名（和 ConfigLogin 默认名一致）")
