@@ -6,7 +6,8 @@
 - ConfigSdk（名为 sdk）：GameSdkType 0x10（UJMars）→ 0x40000000（None）。登录不再走 Mars SDK，
   改走登录面板的用户名 / 密码直连（SceneLogin.LoginWithUserNamePassword）
 - ConfigWebApis（webapis）：游戏 Web API 基址 → http://<host>:<web-port>/
-- ConfigPatch（patch）：补丁服 → http://<host>:<patch-port>/
+- ConfigPatch（patch）：资源缓存授权（CacheAuthorization）的域名 → http://<host>:<patch-port>/，和补丁服一致。
+  APK 里的补丁服列表本身是空的，由 Web API 的 GetAllLoginServers 下发（见 local_server.py）
 - res/xml/dmm_olgid_network_security_config.xml：加 base-config 放行明文 HTTP
   （原文件只放行 dmm.com / dmm.co.jp，有它在时 usesCleartextTraffic 不起作用）
 
@@ -148,7 +149,7 @@ def patch_shared(data_dir, web_url, patch_url):
         else:
             old = only_url(raw, off, "ConfigPatch")
             raw = replace_string(raw, old, patch_url)
-            print("ConfigPatch：%s → %s" % (old, patch_url))
+            print("ConfigPatch（缓存授权域名）：%s → %s" % (old, patch_url))
         obj.set_raw_data(raw)
         found[name] = True
     missing = {"sdk", "webapis", "patch"} - set(found)

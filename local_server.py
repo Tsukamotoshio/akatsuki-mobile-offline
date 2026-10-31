@@ -1,0 +1,149 @@
+# -*- coding: utf-8 -*-
+"""日服手游（改过的 APK，见 patch_apk.py）用的本地 Web API + 补丁服。
+
+Web API（--web-port，默认 8081）：游戏自己的 WebApiRequest。请求是
+  GET <path>?id=<命令>&time=<秒>&data=<JSON>&cs=<校验>
+应答一律 {"errno": 0, "data": …}。按 data 里的键分发（命令号没逐个查）：
+  - version   → GetWebServerUrl：weburl / version_check / version / compatibility / allow_acc
+  - patchName → GetAllLoginServers：loginServers = {名字: {"id", "gates": [[host, port]]}}，
+                  patchServer = JSON 字符串 [{"Name", "Scheme", "Host", …}]（APK 里补丁服列表是空的，全靠它）
+  其他请求记日志、回空 data，方便以后补。
+
+补丁服（--patch-port，默认 8082）：按请求路径（去掉 ?v=）先找下载缓存目录（--cache，
+整机数据里 Android/data/com.userjoy.brcmjp/files/ 解出来的），再按"去掉 _时间戳"的名字找；
+找不到回 404 并记日志。
+
+用法：
+  python tools/jp_mobile/local_server.py --cache _client/jp_mobile/cache --game-host 10.0.2.2
+"""
+import argparse
+import json
+import os
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+CLIENT_VERSION = "1.1.52"
+COMPATIBILITY = "102"
+STAMP = re.compile(r"^(.*)_\d{9,10}(\.unity3d)$")
+
+
+def log(tag, text):
+    print("%s [%s] %s" % (time.strftime("%H:%M:%S"), tag, text), flush=True)
+
+
+class WebApi(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+    cfg = None
+
+    def log_message(self, *a):
+        pass
+
+    def _reply(self, obj, status=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        n = int(self.headers.get("Content-Length") or 0)
+        if n:
+            q.update({k: v[0] for k, v in parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()})
+        try:
+            data = json.loads(q.get("data") or "{}")
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        c = self.cfg
+        if "version" in data:
+            out = {"weburl": c.web_url, "version_check": False, "version": CLIENT_VERSION,
+                   "compatibility": COMPATIBILITY, "allow_acc": []}
+            what = "GetWebServerUrl"
+        elif "patchName" in data:
+            # patchServer 是一段 JSON（ConfigPatch.ParseAndSetPatch → List<RPatchSerInfo>）；
+            # Name 要等于 ConfigPatch.PatchServerDefault，Uri = "http://" + Host
+            patch = [{"Name": data["patchName"], "Scheme": 0, "Host": c.patch_host,
+                      # Pandora（公告板 / 礼包等 JSON）的 URL = "http://" + PandoraPath + "board/…"
+                      "PatchMiddleNameHost": "", "PandoraPath": c.patch_host}]
+            out = {"version": CLIENT_VERSION, "compatibility": COMPATIBILITY, "versionCheck": False,
+                   "patchServer": json.dumps(patch), "androidGoogleAdsId": "", "iosGoogleAdsId": "",
+                   "loginServers": {c.server_name: {"id": 1, "gates": [[c.game_host, c.game_port]]}}}
+            what = "GetAllLoginServers"
+        else:
+            out = {}
+            what = "未知"
+        log("web", "%s %s id=%s data=%s → %s" % (self.command, u.path, q.get("id"), data, what))
+        self._reply({"errno": 0, "data": out})
+
+    do_POST = do_GET
+
+
+class Patch(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+    cfg = None
+
+    def log_message(self, *a):
+        pass
+
+    def _find(self, rel):
+        root = self.cfg.cache
+        cands = [rel]
+        m = STAMP.match(rel)
+        if m:
+            cands.append(m.group(1) + m.group(2))
+        for c in cands:
+            p = os.path.normpath(os.path.join(root, c))
+            if os.path.commonpath([p, root]) == root and os.path.isfile(p):
+                return p
+        return None
+
+    def do_GET(self):
+        rel = unquote(urlparse(self.path).path).lstrip("/")
+        p = self._find(rel)
+        if not p:
+            log("patch", "404 %s" % self.path)
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = open(p, "rb").read()
+        log("patch", "200 %s（%d 字节）" % (self.path, len(body)))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    do_HEAD = do_GET
+
+
+def main():
+    ap = argparse.ArgumentParser(description="日服手游的本地 Web API + 补丁服")
+    ap.add_argument("--cache", required=True, help="下载缓存目录（Android/data/.../files/ 解出来的）")
+    ap.add_argument("--game-host", default="10.0.2.2", help="下发给客户端的游戏服地址（客户端看到的电脑地址）")
+    ap.add_argument("--game-port", type=int, default=22700)
+    ap.add_argument("--web-port", type=int, default=8081)
+    ap.add_argument("--patch-port", type=int, default=8082)
+    ap.add_argument("--server-name", default="brcm_jp_beta", help="服务器名（和 ConfigLogin 默认名一致）")
+    ap.add_argument("--bind", default="127.0.0.1", help="监听地址；真机连局域网时用 0.0.0.0")
+    c = ap.parse_args()
+    c.cache = os.path.abspath(c.cache)
+    c.web_url = "http://%s:%d/" % (c.game_host, c.web_port)
+    c.patch_host = "%s:%d/" % (c.game_host, c.patch_port)
+    WebApi.cfg = Patch.cfg = c
+    for handler, port in ((WebApi, c.web_port), (Patch, c.patch_port)):
+        srv = ThreadingHTTPServer((c.bind, port), handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        log("start", "%s 监听 %s:%d" % (handler.__name__, c.bind, port))
+    threading.Event().wait()
+
+
+if __name__ == "__main__":
+    main()
