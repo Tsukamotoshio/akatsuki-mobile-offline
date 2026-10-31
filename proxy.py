@@ -20,6 +20,8 @@ import asyncio
 import struct
 import time
 
+import rewrite as RW
+
 KEY_C2S = bytes([222, 49, 181, 25, 122, 248, 4, 44])
 KEY_S2C = bytes([90, 184, 98, 252, 21, 9, 125, 62])
 CHKSUM_KEY, CHKSUM_MOD, TYPE_MUL = 92, 30, 3
@@ -57,18 +59,39 @@ def log(text):
     print("%s %s" % (time.strftime("%H:%M:%S"), text), flush=True)
 
 
-async def pump(reader, writer, key, src, dst, tag, arrow):
-    """从 reader 读 src 格式的流，转成 dst 格式写给 writer。"""
-    dec, enc = RC4(key), RC4(key)
+class Sink:
+    """往一端发消息：按该端的包头格式组帧、用该方向连续的 RC4 流加密。
+    下行转发和代理自己的代答共用手游那一端的 Sink，加锁保证顺序和密钥流一致。"""
+
+    def __init__(self, writer, key, fmt):
+        self.writer, self.enc, self.fmt = writer, RC4(key), fmt
+        self.lock = asyncio.Lock()
+
+    async def send(self, msgs):
+        if not msgs:
+            return
+        out = bytearray()
+        for mt, b in msgs:
+            if self.fmt == PC and len(b) > PC_MAX:
+                raise ValueError("包太大，PC 包头装不下：%d" % len(b))
+            out += bytes([checksum(mt, len(b)), mt]) + struct.pack(self.fmt[1], len(b)) + b
+        async with self.lock:
+            self.writer.write(self.enc.crypt(bytes(out)))
+            await self.writer.drain()
+
+
+async def pump(reader, key, src, arrow, rewriter, sink, reply_sink=None):
+    """从 reader 读 src 格式的流，逐条交给 rewriter 改写后经 sink 发出；
+    rewriter 要直接回给来源方的代答（shared.replies）经 reply_sink 发回。"""
+    dec = RC4(key)
     src_len, src_fmt = src
-    dst_len, dst_fmt = dst
     buf = bytearray()
     while True:
         chunk = await reader.read(65536)
         if not chunk:
             return
         buf += dec.crypt(chunk)
-        out = bytearray()
+        out = []
         while len(buf) >= src_len:
             chk, mtype = buf[0], buf[1]
             size = struct.unpack(src_fmt, bytes(buf[2:src_len]))[0]
@@ -76,15 +99,13 @@ async def pump(reader, writer, key, src, dst, tag, arrow):
                 raise ValueError("%s 包头校验不对：%s" % (arrow, bytes(buf[:src_len]).hex()))
             if len(buf) < src_len + size:
                 break
-            if dst_fmt == ">H" and size > PC_MAX:
-                raise ValueError("包太大，PC 包头装不下：%d" % size)
             body = bytes(buf[src_len:src_len + size])
             del buf[:src_len + size]
-            out += bytes([chk, mtype]) + struct.pack(dst_fmt, size) + body
-            log("%s %s type=%d len=%d" % (tag, arrow, mtype, size))
-        if out:
-            writer.write(enc.crypt(bytes(out)))
-            await writer.drain()
+            out += rewriter.feed(mtype, body)
+        await sink.send(out)
+        if reply_sink is not None and rewriter.shared.replies:
+            replies, rewriter.shared.replies = rewriter.shared.replies, []
+            await reply_sink.send(replies)
 
 
 async def handle(cr, cw, upstream):
@@ -97,8 +118,12 @@ async def handle(cr, cw, upstream):
         cw.close()
         return
     log("%s 接通 → %s:%d" % (tag, host, port))
-    tasks = [asyncio.create_task(pump(cr, sw, KEY_C2S, MOBILE, PC, tag, "手游→服")),
-             asyncio.create_task(pump(sr, cw, KEY_S2C, PC, MOBILE, tag, "服→手游"))]
+    say = lambda text: log("%s %s" % (tag, text))
+    shared = RW.Shared()
+    to_server, to_mobile = Sink(sw, KEY_C2S, PC), Sink(cw, KEY_S2C, MOBILE)
+    tasks = [asyncio.create_task(pump(cr, KEY_C2S, MOBILE, "手游→服", RW.Upstream(say, shared),
+                                      to_server, reply_sink=to_mobile)),
+             asyncio.create_task(pump(sr, KEY_S2C, PC, "服→手游", RW.Downstream(say, shared), to_mobile))]
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for t in pending:
         t.cancel()
