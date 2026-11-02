@@ -28,14 +28,22 @@ class FakeConn:
 HERE = os.path.dirname(os.path.abspath(__file__))
 real = json.load(open(os.path.join(HERE, "save_state.json"), encoding="utf-8"))
 
-owned = list(real.get("roles_owned") or [201])
+# 角色仓库精简后 roles_owned 里可能留有已不存在的本体（例如 31），
+# 以实际实例里的本体（uid=role-local-<rid>）为准，避免测试假失败。
+_base = []
+for _pid, _uid, _rid in PD.role_instances(FakeConn(copy.deepcopy(real))):
+    if _uid == "role-local-%d" % _rid and _rid not in _base:
+        _base.append(_rid)
+owned = _base or list(real.get("roles_owned") or [201])
 uids = [PD.role_def(r)["uid"] for r in owned[:3]]
 order = json.dumps([uids + [None] * (4 - len(uids)), [None] * 4])
 
 # ---- 1) 正常保存：必须回 514 + deploy 更新 --------------------------------
 c = FakeConn(copy.deepcopy(real))
 H.h_role(c, [[258], []], [], [], [[order]])
-mod, u32, strs = c.pushes[-1]
+# 2026-10-27：飞行船 PR 之后，EditTeam 还会推角色 behavior（564）等
+# 后续包，514 不再一定是最后一包；按命令找。
+mod, u32, strs = next(p for p in c.pushes if p[1] and p[1][0][0] == 514)
 print("reply cmd:", u32[0][0], "| buckets:", u32, "| strings:", strs)
 assert u32[0][0] == 514, "must reply EditTeam(514)"
 reply = json.loads(strs[0][0])

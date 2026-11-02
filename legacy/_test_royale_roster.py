@@ -81,15 +81,18 @@ for mg, tab in ROY.items():
 print("R6a OK：角色/HP/SPD/ATK 均合法")
 
 # R6b：trigger_mob_spec 读到合并后的 roster
+# wa252：大乱闘数值按章节加强（BOSS 第1位 ×1.5 HP），阵容/atk 保持不变。
 spec = B.trigger_mob_spec(None, 8011, 310, 80111)
 assert spec and spec.get("roster") is None
 ros = ROY["8011"]["roster"]
 assert spec["roles"] == [e["role"] for e in ros], spec
-assert spec["hps"] == [e["hp"] for e in ros], spec
-assert spec["spds"] == [e["spd"] for e in ros], spec
+assert spec["hps"] == [135000.0, 90000.0], spec["hps"]
+assert spec["spds"] == [55.0, 55.0], spec["spds"]
 assert len(set(spec["uids"])) == len(ros), spec
 assert spec["atk_list"] == [e["atk"] for e in ros], spec
-print("R6 OK：trigger_mob_spec roster %s" % spec["roles"])
+assert len(spec.get("enemy_roles") or []) == len(ros), spec.get("tuned")
+print("R6 OK：trigger_mob_spec roster %s（BOSS HP135000/協力者90000）"
+      % spec["roles"])
 
 # R7 角色推荐状映射（不是 1116 みっしぃ）
 for te, want in ((3011, 1203), (3021, 1195), (3031, 1227),

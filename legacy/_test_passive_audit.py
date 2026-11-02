@@ -65,14 +65,15 @@ assert st["state"] == PA.IMPL and st["case"] == 1058, st
 st = _status(1322181, 12312)
 assert st["state"] == PA.IMPL and st["case"] == 772, st
 st = _status(200001, 90991)
-assert st["state"] == PA.PARTIAL and st["case"] == 512, st
+# ③⁸⁸：512/514 已接玩家被动/Command 全队 + 限时回落，不再算"部分"
+assert st["state"] == PA.IMPL and st["case"] == 512, st
 st = _status(200041, 90995)
 # 2026-10-22 wa179：DEX/AGL 已进入 battle.hit_chance_percent（_hit_attr
 # 会叠加 _attr_mods），不再算"部分实现"。
 assert st["state"] == PA.IMPL and st["case"] == 528, st
 st = _status(200001, 81)
 assert st["state"] == PA.DISPLAY and st["count"] >= 2, st
-print("P3 OK：8244/12311/12312/528 已实现；512 部分；81 纯显示且去重")
+print("P3 OK：8244/12311/12312/512/528 已实现；81 纯显示且去重")
 
 
 # P4：技能名特殊规则

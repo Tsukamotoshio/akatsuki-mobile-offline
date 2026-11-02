@@ -9,7 +9,8 @@
 客户端 SetEventList（反编译 L326531）逐 key 读：
     "1" startTime(long) / "2" restTime(long) / "3" [unlockStatus…]
     / "4" waterLevel / "9" [passLimit…] / "10" outTime(0/1)
-    （"5" members 仅 Type==2 读——本表全是 type 1，无需。）
+    （"5" members 仅 Type==2 读；客户端叠加补丁把 10/11 改成 type=2
+      = 好友共斗私设活动，所以公开列表也必须给 "5":"{}"。）
 解锁状态语义（L216923+）：0=未开放（显示「アンロック」），>0=开放中的剩余
 秒数，-1=已开放・无倒计时（"---"），-2=关闭。
 离线单机：全部列出；**按设计表 _unlock_cost 逐难度定初始态**（cost>0 →
@@ -115,8 +116,8 @@ def public_list_json(conn=None, use_override=True):
         # ③⁷⁷g：按星期替换当日元素——常時 event 1-7 里被"日"选中的那个换成
         # event 26-32（例：周五 = 時セピスの日 → event 5 换成 30）。位置不变
         # （startTime 按序递减），banner/名称随行数据自动变，8/9/10 不受影响。
-        import datetime as _dt
-        _day_ev, _repl = DAY_BY_WEEKDAY[_dt.datetime.now().weekday()]
+        import server_time as _ST
+        _day_ev, _repl = DAY_BY_WEEKDAY[_ST.weekday()]
         keep = ("10",) + tuple(str(_day_ev if i == _repl else i)
                                for i in range(1, 10))
     out = {}
@@ -169,6 +170,10 @@ def public_list_json(conn=None, use_override=True):
             "2": rest_secs,              # restTime（剩余时间显示）
             "3": ust,                    # unlockStatus（剩余秒数；0=未开）
             "4": 0,                      # waterLevel
+            # 客户端 SetEventList 只在设计 _type==2 时解析 "5"；公开列表
+            # 里的 10/11 现在是 type=2（私人活动用），必须给空成员表，
+            # 否则 Value["5"].ToString() 空引用把公开列表整页打断。
+            "5": "{}",
             "9": lim,                    # passLimit
             "10": 0,                     # outTime
         }
@@ -277,3 +282,114 @@ def sections_of(instance):
     if not secs and i in DAY_INSTANCE_ALIAS:
         secs = _event_sections().get(str(DAY_INSTANCE_ALIAS[i])) or []
     return [int(s) for s in secs]
+
+
+def is_event_instance(instance):
+    """instance 是否属于イベント探索（活动/特殊副本）。
+
+    只认 event_sections.json 里登记过（有楼层可打）的 instance；日版本
+    124-130 通过 DAY_INSTANCE_ALIAS 归到常時 instance。普通探索地
+    （section 5001-5342 等）不在这里。"""
+    i = int(instance or 0)
+    if i <= 0:
+        return False
+    if str(i) in _event_sections():
+        return True
+    return i in DAY_INSTANCE_ALIAS
+
+
+_LIMITED_INSTANCES = None
+
+
+def limited_instances():
+    """期间限定活动（event_dungeon.subtype=1）的 instance 集合。
+
+    event_dungeons.json 同一个 instance 可能有 subtype 0（常设列表行）和
+    subtype 1（期间限定活动主 banner）两行；只要有一行 subtype=1 就算
+    活动。宝物庫/みっしぃ等常设特殊副本不在这个集合里。
+    """
+    global _LIMITED_INSTANCES
+    if _LIMITED_INSTANCES is None:
+        s = set()
+        for row in (_load() or {}).values():
+            try:
+                if int(row.get("subtype") or 0) == 1 and row.get("instance"):
+                    s.add(int(row["instance"]))
+            except (TypeError, ValueError):
+                continue
+        _LIMITED_INSTANCES = s
+    return _LIMITED_INSTANCES
+
+
+def is_limited_event_instance(instance):
+    """instance 是否是期间限定活动副本（subtype=1）。"""
+    try:
+        return int(instance or 0) in limited_instances()
+    except (TypeError, ValueError):
+        return False
+
+
+def is_limited_event_section(instance, section):
+    """期间限定活动副本且 section 属于它的楼层链。"""
+    try:
+        return (is_limited_event_instance(instance)
+                and int(section or 0) in sections_of(instance))
+    except (TypeError, ValueError):
+        return False
+
+
+# ---- 七曜セピス探索地（2026-10-26 用户第 4 条 / 2026-10-27 第 6 条）----
+# 只有「セピス的七个副本」需要固定战斗背景；其他活动副本
+# （宝物庫/みっしぃ/計略の森/期间限定…）保持原背景。
+#   常時：instance 101-107（地/水/火/風/時/空/幻）
+#   日版本：instance 124-130（○セピスの日，见 DAY_INSTANCE_ALIAS）
+#
+# 2026-10-27 用户第 6 条：**不再按当天曜日变化**，改成元素固定对应
+# （battle_scene 表行 id，不是 bNN 数字：18=b08 / 19=b09 / 20=b10 /
+#  21=b11 / 22=b12 / 23=b13 / 24=b14）：
+#   風=b11(21) / 地=b08(18) / 水=b09(19) / 火=b10(20) /
+#   時=b12(22) / 空=b13(23) / 幻=b14(24)
+SEPITH_BATTLE_SCENES = {
+    101: 18, 124: 18,      # 地 → b08
+    102: 19, 125: 19,      # 水 → b09
+    103: 20, 126: 20,      # 火 → b10
+    104: 21, 127: 21,      # 風 → b11
+    105: 22, 128: 22,      # 時 → b12
+    106: 23, 129: 23,      # 空 → b13
+    107: 24, 130: 24,      # 幻 → b14
+}
+SEPITH_INSTANCES = frozenset(range(101, 108)) | DAY_INSTANCES
+
+
+def sepith_battle_scene(instance):
+    """七曜セピス探索地 → 固定战斗背景（battle_scene 行 id）；非セピス None。"""
+    try:
+        return SEPITH_BATTLE_SCENES.get(int(instance or 0))
+    except (TypeError, ValueError):
+        return None
+
+
+def is_sepith_instance(instance):
+    """instance 是否属于七曜セピス探索地（常時 101-107 + 日版本 124-130）。"""
+    try:
+        return int(instance or 0) in SEPITH_INSTANCES
+    except (TypeError, ValueError):
+        return False
+
+
+def is_sepith_section(instance, section):
+    """七曜セピス探索地且 section 属于它的楼层链。"""
+    try:
+        return (is_sepith_instance(instance)
+                and int(section or 0) in sections_of(instance))
+    except (TypeError, ValueError):
+        return False
+
+
+def is_event_section(instance, section):
+    """instance 是活动/特殊副本且 section 属于它的楼层链。"""
+    try:
+        return (is_event_instance(instance)
+                and int(section or 0) in sections_of(instance))
+    except (TypeError, ValueError):
+        return False

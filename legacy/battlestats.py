@@ -24,10 +24,16 @@
 魔獣図鑑映射（monster_book_map.json，构建 _incoming/_build_monster_book.py）：
     booktabs 表 maintitle=3 & titlelevel=3 的行 = 魔物条目，`_param` **直接就是
     role id**；一个 role 可能在多个分组页各有条目，取 id 最小的一条。1906 条。
+    ⚠️ 客户端 `PlayerMonsterBook.IsWatched/IsMeeted` 的键是 **role id**
+    （`UIMonsterRecord.SetRecord(monsterId=booktabs._param)`、
+    `BattleUnit.Property.Data.id = DesignRoleRow.Id`），**不是 booktabs 行 id**。
+    旧实现用行 id（100113→55008 里的 55008）当键 → 情报卡「属性有効率/
+    状態変化有効率」永远 ???、図鑑遭遇数也对不上。2026-10-25 起统一用 role id，
+    旧存档由 `migrate_book_ids` 自愈。
 
 状态（进 quests.SAVE_KEYS）：
     conn.state["combat_stats"] = {key: n}（15 项里的计数）
-    conn.state["monster_book"] = {"meet": {id: n}, "watch": {id: true}}
+    conn.state["monster_book"] = {"meet": {roleId: n}, "watch": {roleId: true}}
 """
 import json
 import os
@@ -119,11 +125,38 @@ def battle_start(conn):
     m = _book_map()
     meet = book(conn).setdefault("meet", {})
     for rid in set(_enemy_roles(conn)):
-        bid = m.get(rid)
-        if bid:
-            k = str(bid)
-            meet[k] = int(meet.get(k) or 0) + 1
-            _push_change(conn, 514, [bid, meet[k]])   # MeetChanged [id, value]
+        if not m.get(rid):
+            continue                    # 図鑑没有这个 role 的条目
+        k = str(rid)                    # 客户端键 = role id（不是 booktabs 行 id）
+        meet[k] = int(meet.get(k) or 0) + 1
+        _push_change(conn, 514, [rid, meet[k]])   # MeetChanged [id, value]
+
+
+def watch_role(conn, rid, push=True):
+    """把一只怪登记进魔獣図鑑「watch」（情報分析/アナライズ 用）。
+
+    2026-10-25：アナライズ（skill 360/1360）的设计效果是「敵の情報を解析」，
+    对应图鉴的 Watch（客户端 `PlayerMonsterBook.IsWatched(roleId)`）——
+    登记后用「目」按钮打开战斗情报卡才会显示属性有効率/状態変化有効率/
+    ドロップ（客户端 `UIWatch.UpdateData`：`IsWatched(unit.Property.Data.id)`）。
+    **键必须是 role id**；旧版推的是 booktabs 行 id，客户端永远查不到。
+    図鑑表里没有的 role（例如世界BOSS 990300）也照推——客户端只把它当
+    "已解析"，多一条 watch 记录只会让「情報記録数」+1，不影响其它页面。
+    返回 role id。
+    """
+    try:
+        rid = int(rid)
+        if rid <= 0:
+            return 0
+        watch = book(conn).setdefault("watch", {})
+        if watch.get(str(rid)):
+            return rid
+        watch[str(rid)] = True
+        if push:
+            _push_change(conn, 515, [rid])            # WatchChanged [id=role]
+        return rid
+    except (TypeError, ValueError):
+        return 0
 
 
 def battle_win(conn):
@@ -133,10 +166,47 @@ def battle_win(conn):
     m = _book_map()
     watch = book(conn).setdefault("watch", {})
     for rid in set(_enemy_roles(conn)):
-        bid = m.get(rid)
-        if bid and not watch.get(str(bid)):
-            watch[str(bid)] = True
-            _push_change(conn, 515, [bid])            # WatchChanged [id]
+        if not m.get(rid):
+            continue                    # 図鑑没有条目（世界BOSS 等）
+        if not watch.get(str(rid)):
+            watch[str(rid)] = True
+            _push_change(conn, 515, [rid])            # WatchChanged [id=role]
+
+
+def migrate_book_ids(conn):
+    """旧存档自愈：meet/watch 的键从 booktabs 行 id 换成 role id。
+
+    旧版 `battle_start/watch_role/battle_win` 存的键是 booktabs 行 id
+    （55008），而客户端 `IsWatched/IsMeeted` 用的是 role id（100113）。
+    映射表 value=booktabs 行 id、key=role id，直接反转即可。
+    返回改写的条目数（日志用）。
+    """
+    rev = {bid: rid for rid, bid in _book_map().items()}
+    if not rev:
+        return 0
+    mb = book(conn)
+    changed = 0
+    for kind in ("meet", "watch"):
+        tbl = mb.get(kind)
+        if not isinstance(tbl, dict):
+            continue
+        new = {}
+        for k, v in tbl.items():
+            try:
+                kk = int(k)
+            except (TypeError, ValueError):
+                continue
+            nk = rev.get(kk, kk)
+            if nk != kk:
+                changed += 1
+            if kind == "meet":
+                new[str(nk)] = int(new.get(str(nk)) or 0) + int(v or 0)
+            else:
+                new[str(nk)] = True
+        mb[kind] = new
+    if changed:
+        _log("> [戦闘手帳] 図鑑键迁移 booktabs行id→role id：%d 条" % changed)
+    return changed
 
 
 def dungeon_clear(conn):

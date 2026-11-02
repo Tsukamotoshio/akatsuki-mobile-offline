@@ -27,9 +27,11 @@ assert [p[:2] for p in B._ally_battle_slots(c)] == \
     [(8, 11), (5, 12), (10, 13), (6, 14)]
 assert B._ally_slot(c, 2)[:2] == (10, 13)
 # 超出对数的 order 回落外置表（表 4 条 → order4 = 表尾兜底 (8,8+i)=(8,12)）
-f1 = B.deploy_slots("allies", B.DEFAULT_ALLY_SLOTS)
+# 2026-11-01：替补 / 超出的 order 放进部署区 rect(5,10,7x6) 的空格，
+# 不再用旧兜底 (8,8+i)（会撞固定槽/敌方）。
 _probe = B._ally_slot(c, 4)[:2]
-assert _probe == (f1[4][0], f1[4][1]) if len(f1) > 4 else _probe == (8, 12)
+assert 5 <= _probe[0] <= 11 and 10 <= _probe[1] <= 15, _probe
+assert _probe not in [(8, 11), (5, 12), (10, 13), (6, 14)], _probe
 
 # ③ 越界格截断：非法 (9,0) 丢弃，保留其前的 (1,1)→(6,11)
 c2 = FakeConn({"deploy_slots": [1, 1, 9, 0]})

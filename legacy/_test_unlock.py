@@ -64,6 +64,15 @@ c2 = _conn(quests=_q(106), lv=30)
 assert EU.section_enabled(c2, 5007) is True and EU.section_enabled(c2, 5008) is False
 print("§2 OK：站点门（任务104->東ボース首关；任务106->A区画首关）")
 
+# ---- 2b) 离线服前置未做但已接本站探索委托 -> 仍放行（2026-10-26 实报） ------
+c2b = _conn(quests={}, lv=30)
+c2b.state["quests"]["10501"] = {"id": 10501, "status": 3}
+assert EU.section_enabled(c2b, 5001) is True, "10501 已接取应放行東ボース首关"
+assert EU.section_enabled(c2b, 5002) is False, "逐级推进仍然生效"
+c2c = _conn(quests=_q(10501), lv=30)
+assert EU.section_enabled(c2c, 5001) is True, "10501 已完成也放行"
+print("§2b OK：探索委托 10501 已接取/完成 -> 站点放行（修列表空）")
+
 # ---- 3) 逐级推进：同难度内逐关 + 跨难度（中-2 通关才开上-1） -----------------
 c3 = _conn(quests=_q(104), lv=30, cleared=[5001])
 assert EU.section_enabled(c3, 5002) is True and EU.section_enabled(c3, 5003) is False

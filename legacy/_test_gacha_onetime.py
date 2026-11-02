@@ -5,7 +5,8 @@
 实现：
   * conn.state["gacha_draws"] = {boxId: 已抽次数}（SAVE_KEYS）；
   * _valid_gacha_box_ids 过滤 limited>0 且已抽>=limited 的盒；
-  * box 1（チュートリアル，limited=1）旧档自愈：quest 9004 已完成按已抽 1 次。
+  * box 1（チュートリアル，limited=1）只认 gacha_draws；quest 9004 在教学
+    流程里先于实际抽卡完成，不能再拿它当“已抽”依据（2026-10-30 修复）。
 """
 import copy
 import json
@@ -45,13 +46,14 @@ assert 1 not in ids2, ("box1 抽完应消失", ids2)
 assert ids2, "列表不能为空（客户端会 NRE）"
 print("G2 OK：抽满 1 次后 box 1 不再下发（其余盒 %d 个）" % len(ids2))
 
-# ---- G3 旧档自愈：无 gacha_draws 但 9004 已完成 → box 1 也消失 -----------
+# ---- G3 教学：无 gacha_draws 但 9004 已完成 → box 1 仍可抽 ---------------
+# 2026-10-30 修复：9004 在教学流程里先完成，不能据此判断已抽。
 st3 = copy.deepcopy(real)
 st3.pop("gacha_draws", None)
 assert (st3.get("quests", {}).get("9004") or {}).get("status") == 4
 ids3 = H._valid_gacha_box_ids(FakeConn(st3))
-assert 1 not in ids3, ("旧档已抽过（9004 完成）应消失", ids3)
-print("G3 OK：旧档（quest9004 已完成）按已抽 1 次自愈")
+assert 1 in ids3, ("quest9004 完成但没抽过时应仍可抽", ids3)
+print("G3 OK：quest9004 完成但无 gacha_draws → box 1 保留")
 
 # ---- G4 cmd12 下发 box_limited = {boxId: 已抽次数} ------------------------
 c = FakeConn(copy.deepcopy(st2))

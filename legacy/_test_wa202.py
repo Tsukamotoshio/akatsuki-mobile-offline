@@ -63,19 +63,25 @@ def _buffs(c, o, key):
 
 
 try:
-    # ---- T2：属性有効率 → attr 54（风） --------------------------------
+    # ---- T2：属性有効率 → attr 54（风，**守方**） ----------------------
+    # wa245 修正：RoleAttribute 51-57 是「受到该属性伤害的倍率」，
+    # 不是攻方增伤。風の信仰 風-30 = 被风打时 150→120 / 100→70。
     c = SA._setup(19505)           # 風の信仰：風属性有効率-30（add 11125）
     SA._inject(c)
     _flat, _pct = B._attr_mods(c, 0)
     assert int(_flat.get(54, 0)) == -30, (_flat, _pct)
-    # 与没有该被动的角色对比：同一敌人、风元素，倍率应低 0.3
     c0 = SA._setup(201)
     SA._inject(c0)
     efo = B.enemy_first_order(c)
-    m0, _, _ = B._element_total_mult(c0, 0, efo, 4)
-    m1, _, _ = B._element_total_mult(c, 0, efo, 4)
+    # 玩家 0 作为**守方**挨敌方风属性攻击：倍率应低 0.3
+    m0, _, _ = B._element_total_mult(c0, efo, 0, 4)
+    m1, _, _ = B._element_total_mult(c, efo, 0, 4)
     assert abs(m1 - m0 * 0.7) < 0.001, (m0, m1)
-    print("T2 OK：属性有効率（風-30）实际进入元素倍率 %.2f → %.2f"
+    # 攻方带同被动不应减少自己打出去的风伤害（方向修正）
+    a0, _, _ = B._element_total_mult(c0, 0, efo, 4)
+    a1, _, _ = B._element_total_mult(c, 0, efo, 4)
+    assert abs(a0 - a1) < 0.001, (a0, a1)
+    print("T2 OK：属性有効率（風-30）守方受击 %.2f → %.2f；攻方不受影响"
           % (m0, m1))
 
     # ---- T3：狂気 battle_start 授予 ------------------------------------

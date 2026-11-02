@@ -140,7 +140,14 @@ for au in c.state["passive_fx"].get("auras") or []:
 random.seed(99)
 d3, crit3, _ = B.player_damage(c, 2, 8012, efo)
 assert crit3 is False
-assert 1.3 <= d2 / max(d3, 1) <= 2.2, (d3, d2)
+# wa226：味方全体の暴伤（case1080）也进 aura → 用实际 crit_extra 算期望倍率
+_fx2 = B._fx_role(c, 2)
+_pt2 = B._fx_party_at(c, 2)
+_ce2 = (float(_fx2.get("crit_extra") or 0)
+        + float(_pt2.get("crit_extra") or 0))
+_mult2 = 1.5 + _ce2 / 100.0
+assert _mult2 * 0.85 <= d2 / max(d3, 1) <= _mult2 * 1.15, (
+    d3, d2, _ce2)
 print("L3 OK：クリティカル率100%% → 暴击 %d / 非暴击 %d" % (d2, d3))
 
 # ---- L4 戦闘不能回避 ------------------------------------------------------

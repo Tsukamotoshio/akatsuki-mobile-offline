@@ -48,6 +48,9 @@ SectionFloorInfo 的键（SectionFloorInfoConverter）：
 
 import os
 import sys
+import time
+
+import server_config as SC
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rpc_ids as R
@@ -60,8 +63,9 @@ S_RETREAT = 7               # 副本菜单"撤退"（PlayerDungeon.Retreat 发 c
 S_LEAVE_PRESSURE = 9        # 玩家离开压力板（PlayerDungeon.LeavePressure）
 S_USE_SKILL = 16            # 副本里放"回复魔法"（DungeonSkillMenu -> UseSkill）
 S_REPLY_GAME_START = 18
-S_ENTRANCE_DONE = 23        # 客户端关底球动画结束（CheckGoToNextFloor 最终层分支，
-                            # 2026-10-20 patchdll --speed-button 注入）
+S_TEAM_ORDER_MODIFY = 23    # 副本内编成保存（EditDeployment -> PlayerDungeon.TeamOrderModify，
+                            # intargs = 新编成下标；等 REPLY_TEAM_ORDER_MODIFY(532)）
+S_ENTRANCE_DONE = 23        # 兼容旧客户端/空参数：关底球动画结束（旧注释）
 S_WIPE_OUT = 25             # 扫讨（扫荡）：PlayerDungeon.SendWipeOut
 
 # ---- 服务端 -> 客户端 ----
@@ -75,6 +79,7 @@ C_GAME_START = 276
 C_INTERACT = 258            # REPLY_INTERACT
 C_LEAVE_PRESSURE = 273      # REPLY_LEAVE_PRESSURE  离开压力板 -> 复位
 C_BREAK_BOX = 278           # REPLY_BREAK_BOX    破坏箱结果 [success,type,sid]
+C_TEAM_ORDER_MODIFY = 532   # REPLY_TEAM_ORDER_MODIFY 副本内编成保存回包
 C_REMOVE_INTERACT = 514     # REMOVE_INTERACT    把怪从地图上抹掉
 C_SALVAGE = 515             # REPLY_SALVAGE      （说明见 _on_salvage）采掘结果
 C_USE_SKILL = 272           # REPLY_SKILL        （说明见 _on_use_skill）副本回复魔法
@@ -129,6 +134,28 @@ def _load_floor_interacts():
 
 
 FLOOR_INTERACTS = _load_floor_interacts()
+
+
+def _load_floor_warps():
+    """传送地板成对映射 {floor: {uid: 目标uid}}，由 build_floor_warps.py 生成。
+
+    2026-11-01：七曜回廊等地图的 kind=4 传送板（LaunchId 5002/5003/5004/5005、
+    TriggerId 51502-51505）原来是空动作；原版服务器踩板后回
+    S_DUNGEON 534（REPLY_PLAYER_TRANSPORT）[目标uid, 来源uid]，
+    客户端把玩家移到目标板所在格。没有这张表 = 传送地板完全无效。
+    """
+    import json
+    import os
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                     "floor_warps.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+FLOOR_WARPS = _load_floor_warps()
 
 
 def _load_dungeon_arts():
@@ -345,7 +372,7 @@ def mob_spec_for(conn, uid):
             "hps": [float(st.get("hp") or 150.0)] * 5,
             "atk": int(st.get("atk") or 9025),
             "cls": 0,
-            "scene": battle_scene_for(_sec0),
+            "scene": battle_scene_for(_sec0, conn),
         }
 
     spec = {
@@ -361,7 +388,7 @@ def mob_spec_for(conn, uid):
         # 战斗场景 id（→ battle_input 的 battle_scene_id）：宝物庫=29/scene_b19
         # （下午⑯ 定案）、探索地等走 bscene_override.json 热切换（⑮⁴）；
         # 其余 None → battle.py 回落默认 1（scene_b01）。
-        "scene": battle_scene_for(conn.state.get("dungeon_section")),
+        "scene": battle_scene_for(conn.state.get("dungeon_section"), conn),
     }
     # ★ 2026-10-20 战斗设置工具（tools/battle_cfg/battle_tool.py）：
     # servers/mob_overrides.json 按 (floor, uid) 覆盖怪物/数值。工具保存后
@@ -832,6 +859,26 @@ def floors_of(conn):
             name = _rndS.choice(pool)
             conn.state["dungeon_floor_name"] = name
         return [name, boss]
+    ev = EVENT_FLOOR_RUNS.get(sec)
+    if ev:
+        fam, boss_fam = ev
+        chain = []
+        if fam:
+            # 普通层池 = 本 section 的家族变体（80001 有 5 张，80002 只有 1 张）。
+            pool = [x for x in (_section_floors().get(str(sec)) or [])
+                    if str(x).startswith(fam + "_")]
+            if not pool:
+                pool = ["%s_00001" % fam]
+            picks = conn.state.get("dungeon_floor_names")
+            if not (isinstance(picks, list) and len(picks) == 1
+                    and picks[0] in pool):
+                # 固定取最小变体（与 _build_event_sections.pick_variant 一致），
+                # 避免每次进本随机换图导致地图/缓存状态不稳定。
+                picks = [sorted(pool)[0]]
+                conn.state["dungeon_floor_names"] = picks
+            chain.append(str(picks[0]))
+        chain.append("%s_00000" % boss_fam)
+        return chain
     fl = _section_floors().get(str(sec))
     if fl:
         return list(fl)
@@ -910,7 +957,7 @@ def floor_payload(floor=None, conn=None):
     # "4" = BattleGroup → 客户端 PlayerBattle.BattleSceneID（战斗场景 id）。
     # 副本按 battle_scene_for 覆盖（宝物庫→29=scene_b19；探索地=热切换表）；
     # 未登记保留原值。
-    _bg = battle_scene_for(f.get("section"))
+    _bg = battle_scene_for(f.get("section"), conn)
     if _bg is None:
         _bg = f.get("battle_group", 1)
     return _json({
@@ -990,7 +1037,39 @@ def push_instance_list(conn, instance_id):
                                               score=rank_of(conn, sec))]])
 
 
-def push_enter(conn, instance_id, is_reconnect=0, tick_round=0, floor=None):
+def push_instance_list_all(conn, instance_id):
+    """**主动**推该 instance 的全量 section 列表（带 8=enable 解锁标记）。
+
+    ★ 2026-10-26 用户实报「A 区画列表还是空的」：客户端
+      PanelDungeonSelect 只在 `InstanceListHolder.HasList(instance)` 为假时
+      才发 GetList；14:18:39 在 quest 106 完成前打开过一次，空列表被缓存，
+      之后 106 完成再打开也不会重新请求（日志零 GetList）。这里在玩家点
+      探索任务光点/接取 105xx 时主动推一份最新列表——ReplyInstanceListHandler
+      会 AccessList 覆盖缓存并派发事件 8，下次面板直接用新数据。
+    事件副本/未登记 instance 不发（由原 GetList 路径处理）。
+    """
+    secs = explore_sections(instance_id)
+    if not secs:
+        return False
+    import explore_unlock as _EU
+    cleared = [int(s) for s in (conn.state.get("dgn_cleared") or [])]
+    en = {s: _EU.section_enabled(conn, s) for s in secs}
+    try:
+        story = _story_sections_for_list(conn, instance_id)
+    except Exception:
+        story = []
+    for _s in story:
+        en[int(_s)] = True
+    secs_all = list(story) + list(secs)
+    scores = {str(int(s)): rank_of(conn, s) for s in secs_all}
+    conn.push(R.C_DUNGEON, sint32=[[C_LIST], [int(instance_id)]],
+              strings=[[instance_list_payload_many(
+                  secs_all, cleared, scores, enabled=en)]])
+    return True
+
+
+def push_enter(conn, instance_id, is_reconnect=0, tick_round=0, floor=None,
+               raw_strings=None):
     """REPLY_ENTER_DUNGEON：告诉客户端"你进来了"，并给它楼层信息。
 
 客户端 EnterDungeonHandler.Handle 只做三件事：
@@ -1004,10 +1083,14 @@ def push_enter(conn, instance_id, is_reconnect=0, tick_round=0, floor=None):
 凭空推这一包只会让 PlayerDungeon.IsInGame 变 true，画面不动 ——
 game_server.py 里的 dungeon_now.txt 触发就是这样，只能用来对报文。
 """
+    strings = raw_strings if raw_strings is not None \
+        else [floor_payload(floor, conn)]
     conn.push(R.C_DUNGEON,
               sint32=[[C_ENTER], [instance_id, is_reconnect, tick_round]],
-              strings=[[floor_payload(floor, conn)]])
+              strings=[strings])
     conn.state["dungeon_instance"] = instance_id
+    conn.state["in_dungeon"] = True
+    conn.state["dungeon_is_reconnect"] = 1 if is_reconnect else 0
     if not is_reconnect:
         # 本次副本的战利品账（通关报告"获得物"用；探险中 items/currency 入账
         # 时累加，见 items._acc_loot）
@@ -1015,6 +1098,59 @@ game_server.py 里的 dungeon_now.txt 触发就是这样，只能用来对报文
     # 楼层索引由调用方决定（S_ENTER 读存档续层值；GM 直进默认 0）。
     # ⚠️ 这里不能无条件清零：否则 S_ENTER 刚写好的续层值会被冲掉。
     conn.state.setdefault("dungeon_floor_idx", 0)
+
+
+def charge_entry_ap(conn):
+    """S_REPLY_GAME_START(18)：客户端确实建好楼层后才扣进本 AP。
+
+    2026-11-02 用户第 2 条（在线版实锤）：
+      * S_ENTER 只登记 dungeon_ap_pending，**不扣**；
+      * 客户端一直不回 18（加载失败/断线）→ 一分不扣，重点出击无损失；
+      * 同一 floor_key 只扣一次：S_ENTER 重复重试复用 pending；重连后
+        客户端再发 18 时 dungeon_ap_paid_key 已达 → 不再扣；
+      * 离本/通关/撤退（clear_entry_ap）清空，下一局重新扣。
+    """
+    try:
+        fkey = str(conn.state.get("dungeon_floor_key") or "")
+        pend = conn.state.get("dungeon_ap_pending") or {}
+        if not fkey:
+            return False
+        if str(pend.get("key") or "") != fkey:
+            # 没有对应的待扣记录（旧版本存档/重连快照）：不补扣，避免误扣。
+            return False
+        if str(conn.state.get("dungeon_ap_paid_key") or "") == fkey:
+            conn.state.pop("dungeon_ap_pending", None)
+            return False
+        ap = int(pend.get("ap") or 0)
+        if ap > 0:
+            # 先记账再扣：energy.spend 内部会 persist，把 paid_key 一并落盘，
+            # 断线重连（resume_state）加载后不会再扣。
+            conn.state["dungeon_ap_paid_key"] = fkey
+            import energy as E
+            E.spend(conn, 1, ap)
+            import game_server as GS
+            GS.log("> [探索] 楼层已建好（18），进本扣 AP %s（%s）"
+                   % (ap, fkey))
+        conn.state.pop("dungeon_ap_pending", None)
+        return ap > 0
+    except Exception:
+        return False
+
+
+def clear_entry_ap(conn):
+    """离本/通关/撤退：作废本局的待扣/已扣标记（下一局重新扣）。
+
+    只清内存；若这次确实扣过（paid_key 存在），顺手落盘一次，
+    防止进程重启后旧 paid_key 把下一局的扣费吞掉。
+    """
+    had = bool(conn.state.pop("dungeon_ap_paid_key", None))
+    conn.state.pop("dungeon_ap_pending", None)
+    if had:
+        try:
+            import quests as _Q
+            _Q.persist(conn)
+        except Exception:
+            pass
 
 
 def strip_chest_keys(conn):
@@ -1038,10 +1174,20 @@ def push_exit(conn):
     conn.state.pop("dungeon_floor_name", None)
     conn.state.pop("dungeon_floor_names", None)   # 探索地多层抽签（③⁶⁰）
     conn.state.pop("dungeon_mob_uid", None)
+    conn.state.pop("dungeon_mob_floor", None)  # 开战时所在层（done 分桶用）
     conn.state.pop("dungeon_mob_done", None)   # ③⁷⁹j 防重复战斗账
+    conn.state.pop("dungeon_cp", None)         # 探索地 CP 继承账（离本作废）
+    conn.state.pop("simple_battle", None)      # 简易战斗资格旗标随离本作废
     # 一次性交互记账（采掘/破坏箱）随本次访问结束清空——重进 = 节点重刷
     conn.state.pop(USED_INTERACTS, None)
+    # 已击破怪账同理（2026-11-01 用户第 8 条）：now persisted for评分恢复，
+    # 离本必须清掉，否则下次同 section 抽到同名楼层会出现"少怪"。
+    conn.state.pop("dead_mobs", None)
     conn.state.pop("dyn_chest", None)        # 米拉宝箱账（晚⑨：离本重进重刷）
+    # 断线续玩快照随离本作废
+    conn.state.pop("in_dungeon", None)
+    conn.state.pop("resume_state", None)
+    clear_entry_ap(conn)                    # 本局 AP 记账作废（下一局重扣）
     strip_chest_keys(conn)
 
 
@@ -1084,6 +1230,9 @@ def push_gm_enter(conn, instance_id=None, section_id=None):
               uint32=[[1]],                              # ret != 0 -> Success
               strings=[["dgn"], ["enter", str(inst), str(sec)], []])
     conn.state["dungeon_instance"] = inst
+    # ★ 2026-10-30：GM 直进要绕过 S_ENTER 的解锁/AP 校验（服务器自己发起，
+    #   不是客户端请求；只对紧接着的那一次 S_ENTER 生效）。
+    conn.state["gm_enter_bypass"] = 1
 
 
 # ---- 副本内部：交互 ----
@@ -1092,6 +1241,7 @@ S_SIMPLE_BATTLE = 19
 S_TICK = 17
 
 C_SIMPLE_BATTLE = 275       # REPLY_SIMPLE_BATTLE
+C_PLAYER_TRANSPORT = 534    # REPLY_PLAYER_TRANSPORT: [目标uid, 来源uid]
 
 # 客户端发来的简易战斗子指令（DungeonSimpleBattleCmd）
 
@@ -1217,6 +1367,26 @@ for _k in range(7):
     for _off in (0, 1, 2):                # 中級 / 上級 / 究極
         SEPITH_RUNS[2001 + 3 * _k + _off] = (_pf, _boss)
     SEPITH_RUNS[2022 + _k] = (_pf, _boss)  # 初級
+
+# ⑦ 計略の森（instance 110，section 8001-8008）——2026-10-31 用户实机：
+#    "第二层不是BOSS层，还是普通层"。设计表 floor_generating 里这些 section
+#    是**三行一组**：[普通层A(_length=5), 普通层B(_length=5), BOSS 单层
+#    (_specific=1)]；quest_floor_map.json 里 BOSS 单层的 mobs 第二列是
+#    `true`（80003/80006/80009_00000）。旧实现把 80001_00001..00005 当成
+#    5 个连续普通层 → 第 2 层还是普通层、永远进不到 BOSS 层。
+#    这里按组还原：[本 section 普通层池抽 1 变体 → 组内 BOSS 单层]；
+#    8003/8006 自己是 BOSS 单层 section（只有 1 层）。
+EVENT_FLOOR_RUNS = {
+    # section: (普通层家族, BOSS 层家族)
+    8001: ("80001", "80003"),
+    8002: ("80002", "80003"),
+    8003: (None, "80003"),
+    8004: ("80004", "80006"),
+    8005: ("80005", "80006"),
+    8006: (None, "80006"),
+    8007: ("80007", "80009"),
+    8008: ("80008", "80009"),
+}
 # 每图刷箱数（用户 2026-10-15 口径："米拉究极难度副本宝箱数量应该要是20个"）：
 # 究極（3203）= 20；其余难度沿用 15（暂无新数据）。样本=池图 kind13 锚点
 # （32001 各图 23 个 / 32003 各图 25 个 → 20 可选满）。
@@ -1359,12 +1529,33 @@ _BSCENE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 _BSCENE_CACHE = {"mtime": None, "map": {}}
 
 
-def battle_scene_for(section):
-    """该 section 的副本战斗场景 id；覆盖表 > 常量表；都没有 → None。"""
+def battle_scene_for(section, conn=None):
+    """该 section 的副本战斗场景 id；覆盖表 > 常量表；都没有 → None。
+
+    2026-10-27 用户第 6 条：**七曜セピス探索地**的战斗背景改为元素固定
+    （不再是按日期每天变化）：風=b11 / 地=b08 / 水=b09 / 火=b10 /
+    時=b12 / 空=b13 / 幻=b14（见 event_dungeon.SEPITH_BATTLE_SCENES，
+    值为 battle_scene 表行 id）。
+    **只改セピス七个副本**（instance 101-107 常時 + 124-130 日版本），
+    其他活动副本（宝物庫/みっしぃ/計略の森/期间限定…）与普通探索地保持
+    原背景（bscene_override / 常量表）。
+    conn 不给时保持旧行为（离线自测方便）。
+    """
     try:
         sec = int(section or 0)
     except (TypeError, ValueError):
         sec = 0
+    if conn is not None:
+        try:
+            import event_dungeon as _ED
+            if _ED.is_sepith_section(
+                    conn.state.get("dungeon_instance"), sec):
+                _scene = _ED.sepith_battle_scene(
+                    conn.state.get("dungeon_instance"))
+                if _scene is not None:
+                    return int(_scene)
+        except Exception:
+            pass
     try:
         # ③⁷⁷l：缓存 key= (mtime_ns, size)——单用 float mtime 在粗粒度
         # 文件系统（CI 容器）里"同一 tick 内两次写入"检测不到（PR #12 的
@@ -1427,6 +1618,27 @@ def push_interact(conn, uid, kind, is_lock=0, enable=1):
               strings=[[]])
 
 
+def warp_target(floor, uid):
+    """该楼层这块交互物的传送目的地 uid（不是传送板 -> 0）。"""
+    try:
+        return int((FLOOR_WARPS.get(floor) or {}).get(str(uid)) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def push_player_transport(conn, source_uid, target_uid):
+    """REPLY_PLAYER_TRANSPORT(534)：把玩家传送到目标交互物所在格。
+
+    客户端 ReplyPlayerTransport：intargs[0]=targetUid / intargs[1]=sourceUid，
+    随后 PCSetUnitPosition 播传送门特效；RMPostInteractiveTrigger 再把来源板
+    复位（PressureSwitchTurnOff）。来源/目标都是地图上的 kind=4 板。
+    """
+    conn.push(R.C_DUNGEON,
+              sint32=[[C_PLAYER_TRANSPORT],
+                      [int(target_uid), int(source_uid)]],
+              strings=[[]])
+
+
 def push_next_floor(conn, floor, instance_id=None, by_interact=1):
     """REPLY_GO_TO_NEXT(257)：把"下一层"的 SectionFloorInfo 塞给客户端。
 
@@ -1461,8 +1673,9 @@ strargs[0]   = SectionFloorInfo JSON
 #   * 客户端 DungeonRank：S=Prio100 / A=30 / B=20 / C=10 / D=1（D=撤退）。
 #   * 初回 S 評価 → BC（30～130BC 程度）；S 取得済みが遠征/扫讨的门槛。
 # 本 mock 的度量：
-#   达成率 = (击破怪数 + 采掘/宝箱/破坏箱使用数) / (可达总量)，同源于
+#   达成率 = (击破怪数 + 采掘/宝箱使用数) / (可达总量)，同源于
 #            dead_mobs / used_interacts 记账。总量为 0 → 视作 1.0。
+#            **可破坏物（KIND_BREAKBOX）不计**（2026-11-01 用户第 10 条）。
 #   戦闘不能 = h_battle cmd115（血量上报）在副本内先发（下标 0-3）任意一人
 #            hp ≤0 记的 dungeon_ko 标记（battle 开战清零、S_ENTER 新一局清）。
 #   ボス早期 = Boss 战（最后一层的战斗）的 109 回合数 ≤ BOSS_TURN_LIMIT；
@@ -1490,7 +1703,10 @@ def compute_rank(conn):
                     mob_total += 1
                     if u in done_mobs:
                         mob_got += 1
-                elif k in (KIND_SALVAGE, KIND_BREAKBOX):
+                elif k == KIND_SALVAGE:
+                    # 2026-11-01（用户第 10 条）：**可破坏物不计入评价**——
+                    # 破坏箱（水晶等）打不打不影响达成率，只有采掘/宝箱
+                    # （KIND_SALVAGE）算节点。
                     node_total += 1
                     if u in done_nodes:
                         node_used += 1
@@ -1689,7 +1905,7 @@ def _dgn_result_bonus():
     return _DGN_RESULT_BONUS
 
 
-def explore_clear_bonus(section_id):
+def explore_clear_bonus(section_id, day=False):
     """该 section 的「クリアボーナス」翻牌礼包（按 _resultId 查 dgn_result）。
 
     2026-10-15（用户："查下这类探索地在通关评价结束后是否有翻牌"）——数据实锤
@@ -1727,6 +1943,16 @@ def explore_clear_bonus(section_id):
             r = None
         if r:
             _RW.merge_into(tot, r)
+    # 2026-10-27 用户第 7 条：日版本（○セピスの日ドロップUP）的**资源获取
+    # 必须是原来的 2 倍**。クリアボーナス礼包里的七曜耀晶片（32-38）同样
+    # 翻倍（活动说明：常时 500～2,000 / 日版本 1,000～4,000）。
+    if day:
+        for _k in list(tot["currency"].keys()):
+            try:
+                if 32 <= int(_k) <= 38:
+                    tot["currency"][_k] = int(tot["currency"][_k]) * 2
+            except (TypeError, ValueError):
+                continue
     if not (tot["currency"] or tot["items"] or tot["roles"]):
         return 0, "", None, rid
     # giftJson = strargs[2]（259）/ strargs[0]（281）的 GiftBoxResultInfo 形态：
@@ -2057,7 +2283,13 @@ def _trigger_quest_cond_ok(conn, t):
         if ctype == 2:
             return Q2.pending_of(conn, qid) == n
         if ctype == 3:
-            return Q2.completed_of(conn, qid) >= n
+            # ★ 2026-10-26（用户清档重测：考试区域光点不播剧情）：客户端
+            #   CheckCompletedStep 是**精确相等**（!HasPendingStep 且
+            #   CompletedStep==n）。服务器旧用 >= 会放行"已经走到后面窗口"
+            #   的触发器，客户端自查不过 → 不播，而且被 fired 记账吞掉。
+            #   这里改成与客户端同口径。
+            return (Q2.pending_of(conn, qid) == 0
+                    and Q2.completed_of(conn, qid) == n)
         return True
     except Exception:
         return False
@@ -2143,7 +2375,12 @@ def _fire_interact_trigger(conn, uid, info=None):
 # （50021 本体在旧版+终版 design 里都是空壳——两版一致；按用户"照首测视频
 #   来"的要求由服务器把这链挂上去。与两块教学板/补播共用 fired 去重。）
 BLUE_SPOT_TRIGGER = 50021
-BLUE_SPOT_CHAIN = ((50017, 0), (50019, 0), (50026, 2))
+# ★ 2026-10-26：min_win 改成与客户端条件一致——50017/50019/50026 的
+#   _cQuestCtype=3 且 _cQuestStep=2/3/4，客户端要求
+#   "无 pending 且 CompletedStep==n"。旧值 0/0/2 会在窗口 0/1 就返回
+#   50017：客户端自查不过，服务器却把它记进 fired → 到窗口 2 时
+#   アーツ教学永久丢失（清档重测实机）。现在窗口没到就返回 0（不播/不记账）。
+BLUE_SPOT_CHAIN = ((50017, 2), (50019, 3), (50026, 4))
 
 # quest 102 第 5 窗口（猟兵）的终局触发点（2026-10-10 深夜，
 # 三轮实机反馈最终定稿）：**考试会场－2 = 20051_00000 的门格 9_6（105000225）
@@ -2185,12 +2422,17 @@ def maybe_fire_boss_point(conn, uid):
 def _blue_spot_effective_trigger(conn):
     fired = conn.state.setdefault("fired_interact_triggers", [])
     try:
+        import design as _D
         import quests as Q2
         if not Q2.started(conn, 102):
             return 0
         comp = Q2.completed_of(conn, 102)
         for cand, min_win in BLUE_SPOT_CHAIN:
             if cand in fired or comp < min_win:
+                continue
+            # 服务器精确复核客户端条件（无 pending 且 completed==n）；
+            # 不满足就不返回——否则又被 fired 记账吞掉一段教学。
+            if not _trigger_quest_cond_ok(conn, _D.trigger(cand) or {}):
                 continue
             return cand
     except Exception:
@@ -2276,6 +2518,8 @@ def push_simple_battle_end(conn, result=SB_RESULT_WIN, reward=None):
 strargs = [result, rewardJson]。result 是 SimpleBattleResultType
 （1=Win 2=Lose 3=Retreat）；reward 给空串表示没有奖励。
 """
+    # 简易战斗结束：撤销 cmd19 的资格旗标（结算过就不能再发）
+    conn.state.pop("simple_battle", None)
     conn.push(R.C_DUNGEON, sint32=[[C_SIMPLE_BATTLE], [SBR_BATTLE_END]],
               strings=[[str(result), _json(reward) if reward else ""]])
 
@@ -2348,7 +2592,7 @@ def _entrance_reply_enable(conn):
 
 
 def _on_entrance_done(conn):
-    """客户端关底球动画播完（S_DUNGEON cmd23）。
+    """客户端关底球动画播完（旧客户端/空参数 cmd23）。
 
     2026-10-20：结算不再固定等 2 秒——客户端 CheckGoToNextFloor（入口球的
     OnAfterAnime）在**最终层**发 cmd23，这里立刻把准备好的 259 推出去；
@@ -2365,6 +2609,171 @@ def _on_entrance_done(conn):
     except Exception as _e:
         _GSED.log("! [探索] 259 立即结算失败：%s %s"
                   % (type(_e).__name__, _e))
+
+
+def _dungeon_team_base(conn):
+    """客户端 `PlayerBattle.TeamRoles` 的当前扁平顺序（先发+替补+助っ人）。
+
+    返回 `(rids, uids, helper_pos)`；`helper_pos` 是该列表里助っ人的下标
+    （没有助っ人 / 旧账本时为 None）。
+
+    客户端的 TeamRoles 在副本里 = `GetTeamRolesClone()` + `AddSupporter`
+    （**先发不足 4 人 → 助っ人插在先发末尾；否则追加到替补末尾**）。
+    因此下标空间是「先发 + 替补 + 助っ人」，服务器不能只按
+    deploy + team_sub 建表——否则玩家把助っ人换上场时下标 8 越界，
+    保存被丢（2026-11-01 用户实报：探索地内把雇佣支援换上场后卡 loading）。
+
+    第一次保存：deploy + team_sub，再按 AddSupporter 规则追加助っ人。
+    之后的保存：直接用上次的 `dungeon_team_order`（已含助っ人位置）。
+    """
+    import player_data as PD
+    in_dgn = conn.state.get("dungeon_instance") is not None
+    dt = conn.state.get("dungeon_team_order") or {}
+    if in_dgn and dt.get("starters"):
+        rids = [int(x) for x in dt["starters"]]
+        rids += [int(x) for x in (dt.get("subs") or [])]
+        uids = [str(x) for x in (dt.get("starters_uids") or [])]
+        uids += [str(x) for x in (dt.get("subs_uids") or [])]
+        hp = dt.get("helper_pos")
+        try:
+            hp = int(hp)
+        except (TypeError, ValueError):
+            hp = None
+        if hp is None or hp < 0 or hp >= len(rids):
+            hp = None
+        return rids, uids, hp
+    starters = [int(r) for r in PD.deploy_ids(conn)]
+    subs = [int(r) for r in (conn.state.get("team_sub") or [])]
+    rids = starters + subs
+    uids = []
+    for r in rids:
+        try:
+            uids.append(PD.base_uid_of(conn, r))
+        except Exception:
+            uids.append("")
+    helper_pos = None
+    rid_h = int(conn.state.get("helper_rid") or 0)
+    if in_dgn and rid_h:
+        try:
+            _hu = PD.base_uid_of(conn, rid_h)
+        except Exception:
+            _hu = ""
+        if len(starters) < 4:
+            helper_pos = len(starters)
+        else:
+            helper_pos = len(rids)
+        rids.insert(helper_pos, rid_h)
+        uids.insert(helper_pos, _hu)
+    return rids, uids, helper_pos
+
+
+def _on_team_order_modify(conn, arg):
+    """副本内编成保存（S_DUNGEON cmd23，intargs = 新编成下标）。
+
+    客户端 EditDeployment 在副本里不発 258，而是
+    `PlayerDungeon.TeamOrderModify(newOrder)`（cmd23），然后等
+    `REPLY_TEAM_ORDER_MODIFY(532)` 才清 `_sendingTeamOrderRpc` 并关 loading。
+    旧服务器把 cmd23 当成"关底球动画结束"，非最终层时什么都不回 →
+    保存编成永远转圈（2026-11-01 用户实报"探索地中改变阵容站位会 loading
+    卡住"）。
+
+    `newOrder` 的下标指向客户端 `PlayerBattle.TeamRoles`（先发+替补+
+    助っ人的合并列表），前 4 个下标 = 先发、其余 = 替补。这里同步一份
+    **副本内**队伍顺序（不写 town 的 deploy/team_sub），并原样回 532
+    让客户端重排。
+    """
+    import game_server as _GS
+    try:
+        idx = [int(x) for x in arg]
+    except (TypeError, ValueError):
+        idx = []
+    if not idx:
+        return
+    rids, uids, helper_pos = _dungeon_team_base(conn)
+    ok = (len(idx) <= len(rids)
+          and all(0 <= i < len(rids) for i in idx)
+          and len(set(idx)) == len(idx))
+    if ok and rids:
+        starters = [rids[i] for i in idx[:4]]
+        subs = [rids[i] for i in idx[4:]]
+        s_uids = [uids[i] if i < len(uids) else "" for i in idx[:4]]
+        b_uids = [uids[i] if i < len(uids) else "" for i in idx[4:]]
+        helper_in_team = helper_pos is not None and helper_pos in idx
+        new_hp = idx.index(helper_pos) if helper_in_team else None
+        conn.state["dungeon_team_order"] = {
+            "starters": starters, "subs": subs,
+            "starters_uids": s_uids, "subs_uids": b_uids,
+            # 助っ人位置：战斗侧据此判断要不要再补助っ人，避免与
+            # player_starter_roles/bench_roles 的旧启发式重复追加。
+            "helper_pos": new_hp,
+            "helper_in_team": bool(helper_in_team),
+            "helper_in_starters": bool(helper_in_team and new_hp < 4),
+        }
+        _GS.log("> [探索] 副本内编成保存：先发 %s / 替补 %s（下标 %s；"
+                "助っ人位置 %s）"
+                % (starters, subs, idx, new_hp))
+    else:
+        _GS.log("! [探索] 副本内编成下标无效：idx=%s team=%s（仅回 532）"
+                % (idx, rids))
+    # 客户端 TeamOrderModifyHandler 直接按下标重排 TeamRoles；原样回即可。
+    conn.push(R.C_DUNGEON, sint32=[[C_TEAM_ORDER_MODIFY], idx],
+              strings=[[]])
+
+
+def _mob_done_for(conn, floor=None):
+    """本层「已击破待抹除」的怪 uid（防重复战斗账，按楼层分桶）。
+
+    2026-11-02 修（线上玩家 noah1391762 实报「BOSS 消失不触发战斗」）：
+    怪的 uid 只在**单层内**唯一，跨层会复用——section 5009 第 2 层
+    `50103_00003` 的普通怪与 BOSS 层 `50153_00000` 的 BOSS 都是
+    `101000173`。旧实现把 uid 记成整局平铺的 list，第 2 层打掉普通怪后
+    BOSS 层同 uid 的 BOSS 会被当成「已击破」→ 不开战、还补推 514 把
+    BOSS 从地图上抹掉。改为 {floor: [uid]}，各层互不影响。
+    """
+    floor = _cur_floor(conn) if floor is None else floor
+    dm = conn.state.get("dungeon_mob_done")
+    if not isinstance(dm, dict):
+        return []                # 旧格式（list）无楼层信息，直接视为空
+    return [str(u) for u in (dm.get(floor) or [])]
+
+
+def _explore_mobs_left(conn):
+    """普通探索地当前层还没击破的怪 uid 列表。
+
+    2026-11-01 用户实报（long021，3x 跑图）：当前层「魔獣討伐数 0/1」时
+    先撞到关底球，服务器直接回 258 enable=1 并推进/结算，客户端状态错乱
+    卡住；撤退重进后正常。
+    只在普通探索地（_is_explore_section）生效；剧情/考试场/训练场保持原
+    流程（它们有些层本来就没有 FLOOR_MOBS 或靠球推进剧情）。
+    """
+    try:
+        sec = int(conn.state.get("dungeon_section") or 0)
+        if not _is_explore_section(sec):
+            return []
+        floor = _cur_floor(conn)
+        mobs = FLOOR_MOBS.get(floor) or {}
+        if not mobs:
+            return []
+        done = set(_mob_done_for(conn, floor))
+        return [u for u in mobs if str(u) not in done]
+    except Exception:
+        return []
+
+
+def _should_block_entrance(conn):
+    """关底球是否要拦下。
+
+    2026-11-01 用户实报（本次）：一层已打掉 3/4 只怪，想直接去下一层，
+    被 long021 的「未清怪拦截」挡死（日志 `关底球未清怪` 连刷）。
+    拦截的初衷只是修「**一只都没打**（0/1）就摸球 → 客户端状态错乱」；
+    只要玩家已经在本层击破过至少 1 只，就不该再拦（否则无法跳怪进下层）。
+    返回 True = 拦下（空交互）；False = 正常放行。
+    """
+    left = _explore_mobs_left(conn)
+    if not left:
+        return False
+    done = _mob_done_for(conn)
+    return not done
 
 
 def _on_entrance(conn, uid=0):
@@ -2487,7 +2896,15 @@ def _on_entrance(conn, uid=0):
             # gift=裂晶片束×4 + 卡面 BonusCard_*；米拉 3201-3204 行为空=没有。
             # 礼包**真入账**（grant_result → 探索中入リュック，定时器里搬回）
             # + 随 259 发 resultPrizeType=1/giftJson → 客户端播翻牌演出。
-            _ptype, _gj, _bres, _rid = explore_clear_bonus(cur_section(conn))
+            # 2026-10-27 用户第 7 条：日版本副本的クリアボーナス耀晶片 2×
+            try:
+                import event_dungeon as _EDC
+                _dayc = (int(conn.state.get("dungeon_instance") or 0)
+                         in _EDC.DAY_INSTANCES)
+            except Exception:
+                _dayc = False
+            _ptype, _gj, _bres, _rid = explore_clear_bonus(
+                cur_section(conn), day=_dayc)
             if _bres:
                 try:
                     import rewards as _RW15
@@ -2559,12 +2976,26 @@ def _on_entrance(conn, uid=0):
                                rjson[:120]))
                 except Exception:
                     pass
+                # 2026-10-31（用户："通关出来以后不能重新选择挑战状，
+                # 还是选择完挑战状后的备战状态"）：房主通关 = 本次活动
+                # 房间结束，删掉账本记录；客户端再拉 PrivateEventList
+                # 就是空列表，ホスト页回到挑挑战状的初始状态。
+                try:
+                    import private_event as _PEf
+                    _PEf.finish_for_master(conn)
+                except Exception:
+                    pass
+                conn.state.pop("event_room_cleared", None)
 
             # 2026-10-20（用户："结算应该在球动画结束后立即弹出；加速下固定
             # 2 秒延迟太久"）：不再固定 2.0s。客户端最终层球动画结束会发
             # S_DUNGEON 23 → _on_entrance_done 立刻执行；这里保留 5s 兜底，
             # 防旧客户端/丢包时永远不出结算。
             conn.state["_pending_clear_reward"] = _reward_after_anime
+            # 私人活动房主通关标记：结算回调若因退本先到而没跑，S_EXIT 兜底
+            # 结束房间（private_event.finish_for_master）。
+            if conn.state.get("event_dungeon_key"):
+                conn.state["event_room_cleared"] = True
 
             def _fallback_clear_reward():
                 cb = conn.state.pop("_pending_clear_reward", None)
@@ -2576,12 +3007,17 @@ def _on_entrance(conn, uid=0):
             _ft.start()
         # 通关 = 本次访问结束：清一次性交互记账（下次再进 = 节点重新长出来）
         clear_used_interacts(conn)
+        conn.state.pop("dead_mobs", None)     # 已击破怪账（2026-11-01 第 8 条）
+        conn.state.pop("dungeon_cp", None)   # 新探索地不继承上一局 CP
+        conn.state.pop("in_dungeon", None)
+        conn.state.pop("resume_state", None)
         # 楼层进度也随之作废（防"通关后客户端没走到退本就崩/断线"，
         # 层号残留到下次进本 → 直达 BOSS 层；正常退本 S_EXIT 也会清）。
         conn.state.pop("dungeon_floor_idx", None)
         conn.state.pop("dungeon_floor_key", None)
         conn.state.pop("dungeon_floor_name", None)   # 二层链抽签（晚⑪）一并作废
         conn.state.pop("dungeon_floor_names", None)  # 探索地多层抽签（③⁶⁰）
+        clear_entry_ap(conn)                         # 本局 AP 记账作废（下一局重扣）
         strip_chest_keys(conn)                       # 古ぼけた鍵离本回收（晚⑨）
         # 日間 9110「探索地攻略 1 回」（摸球通关 = 一次探索地攻略达成）
         try:
@@ -2596,6 +3032,14 @@ def _on_entrance(conn, uid=0):
             _A6.on_dungeon_clear(conn,
                                  conn.state.get("dungeon_instance") or 0,
                                  conn.state.get("dungeon_section") or 0)
+        except Exception:
+            pass
+        # 2026-10-31 好友共斗：私人活动房间记一次通关/水位。
+        try:
+            import private_event as _PE6
+            _PE6.on_section_clear(
+                conn, conn.state.get("dungeon_instance") or 0,
+                conn.state.get("dungeon_section") or 0)
         except Exception:
             pass
         # 戦闘手帳：ダンジョン攻略回数 +1（2026-10-11）
@@ -3097,7 +3541,13 @@ def _on_wipe_out(conn, arg):
             _LV.grant(conn, xp)
         except Exception:
             pass
-    _ptype, gj, res, _rid = explore_clear_bonus(sec)
+    # 2026-10-27 用户第 7 条：扫讨日版本副本时，礼包耀晶片同样 2×
+    try:
+        import event_dungeon as _EDW
+        _dayw = int(arg[0]) in _EDW.DAY_INSTANCES if arg else False
+    except (TypeError, ValueError, IndexError):
+        _dayw = False
+    _ptype, gj, res, _rid = explore_clear_bonus(sec, day=_dayw)
     # ③⁶⁰ 道具掉落：自动探索应给「アクセサリーやクオーツなど」+ キューブ/木石
     # （见 _wipe_out_drop_items 考证注释；旧实现只发耀晶片=漏）。
     drops = _wipe_out_drop_items(srow, ticket)
@@ -3131,6 +3581,129 @@ def _on_wipe_out(conn, arg):
     GS.log("> [扫讨] sec=%s ticket=%s → 券-1 AP-%s 分隊経験+%s 礼包=%s 掉落=%s"
            % (sec, ticket, ap, xp, (gj[:60] or "(无)"),
               (str(drops) if drops else "(无)")))
+
+
+def _event_rows_for_instance(inst):
+    """该 instance 对应的 event_dungeon 设计行 [(event_id, row), ...]。
+
+    同一个 instance 可能有多行（subtype 1/0 或旧 id 别名），解锁条件相同。
+    """
+    import event_dungeon as ED
+    out = []
+    for eid, row in (ED._load() or {}).items():
+        try:
+            if int(row.get("instance") or 0) == int(inst):
+                out.append((int(eid), row))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _event_instances_for_section(section):
+    """哪些事件副本 instance 的楼层链包含该 section（含曜日别名 124-130）。"""
+    import event_dungeon as ED
+    out = []
+    try:
+        for i in (ED._event_sections() or {}):
+            try:
+                if int(section) in ED.sections_of(i):
+                    out.append(int(i))
+            except (TypeError, ValueError):
+                continue
+        for i in ED.DAY_INSTANCE_ALIAS:
+            try:
+                if int(section) in ED.sections_of(i):
+                    out.append(int(i))
+            except (TypeError, ValueError):
+                continue
+    except Exception:
+        pass
+    return out
+
+
+def _event_entry_allowed(conn, inst, section):
+    """活动/特殊副本进本校验：(ok, reason)。
+
+    客户端可以改包直接发任意 [instance, section]。这里复核：
+      * section 必须属于某个事件副本的楼层链（event_sections.json）；
+      * 该节设计 _unlock_cost > 0 时，必须有未过期的 evt_unlock 记录
+        （handlers cmd21/41 用「イベントの鍵」解锁后写入）。
+    instance 可以谎报（发个非事件 instance + 事件 section），所以候选
+    事件副本由 **section 反查**，不只信 inst；常時/曜日别名共用同一节时
+    任一解锁即放行（同一份楼层）。
+    未登记/查不到设计行时放行（fail-open，避免把面板本身弄坏）。
+    """
+    import event_dungeon as ED
+    try:
+        s = int(section)
+    except (TypeError, ValueError):
+        return True, ""
+    cand = []
+    if ED.is_event_instance(inst):
+        if s not in ED.sections_of(inst):
+            return False, "section %s 不在事件副本 %s 的楼层链" % (s, inst)
+        cand.append(int(inst))
+    for i in _event_instances_for_section(s):
+        if i not in cand:
+            cand.append(i)
+    if not cand:
+        return True, ""                      # 不是事件 section
+    now = int(time.time())
+    unlocks = conn.state.get("evt_unlock") or {}
+    for ci in cand:
+        secs = ED.sections_of(ci)
+        if s not in secs:
+            continue
+        i0 = secs.index(s)
+        rows = _event_rows_for_instance(ci)
+        if not rows:
+            return True, ""                  # 没有设计行 → 不拦
+        for eid, row in rows:
+            costs = list(row.get("unlock_cost") or [])
+            try:
+                cost = int(costs[i0] or 0) if 0 <= i0 < len(costs) else 0
+            except (TypeError, ValueError):
+                cost = 0
+            if cost <= 0:
+                return True, ""              # 免费节
+            exp = int(((unlocks.get(str(eid)) or {}).get(str(i0))) or 0)
+            if exp > now:
+                return True, ""              # 付费节且解锁未过期
+    return False, "事件 section %s 未解锁（需先用イベントの鍵）" % s
+
+
+def entry_allowed(conn, inst, section):
+    """S_ENTER 的服务端复核（安全审计 2026-10-30）。返回 (ok, reason)。
+
+    只拦**可重复刷取**的入口，剧情/考试/训练等未在探索地表登记的 section
+    一律放行：
+      * 普通探索地：站点门 + 逐级推进（explore_unlock.section_enabled），
+        且 AP 不足时拒绝进本（此类入口客户端会先自查 AP；剧情触发直进
+        不经过这里，因为剧情 section 不在探索地站点表内）；
+      * 活动/特殊副本：楼层链 + 用鍵解锁窗口（见 _event_entry_allowed）。
+
+    2026-10-30 用户口径：本任务只改开发版/在线版；离线版不做这些校验。
+    """
+    if not SC.ONLINE_RULES:
+        return True, ""
+    try:
+        import explore_unlock as EU
+        if not EU.section_enabled(conn, section):
+            return False, "section %s 未解锁（站点/前序关卡条件不满足）" % section
+        if EU.site_of(section) is not None:
+            import design as D2
+            import energy as E2
+            ap = int((D2.section(section) or {}).get("_ap_ticket") or 0)
+            if ap > 0 and E2.get(conn, E2.ACTION) < ap:
+                return False, "AP 不足（%s < %s）" % (
+                    E2.get(conn, E2.ACTION), ap)
+    except Exception:
+        pass                                 # fail-open（见 explore_unlock 头注）
+    try:
+        return _event_entry_allowed(conn, inst, section)
+    except Exception:
+        pass
+    return True, ""
 
 
 def handler(conn, s32, strs):
@@ -3200,6 +3773,28 @@ def handler(conn, s32, strs):
             if _secs2:
                 section = int(_secs2[0])
         # 客户端挑的 section 只要不是 0 就照它进；是 0 就用当前探索地/默认的。
+        # ★ 2026-10-30 安全审计：section 来自客户端，必须服务端复核
+        #   （未解锁探索地 / 活动副本未付鍵 / AP 不足）。不合法 → 只写日志，
+        #   不回 256（客户端停在准备画面，不会进本）。详见 entry_allowed。
+        _gm_bypass = bool(conn.state.pop("gm_enter_bypass", 0))
+        if section and not _gm_bypass:
+            # 2026-10-31 好友共斗：私人活动房间成员/instance 复核。
+            try:
+                import private_event as _PE
+                _ok_p, _why_p = _PE.entry_allowed(conn, inst, section)
+                if not _ok_p:
+                    import game_server as _GSP
+                    _GSP.log("! [安全] 拒绝私人活动进本 instance=%s "
+                             "section=%s：%s" % (inst, section, _why_p))
+                    return
+            except Exception:
+                pass
+            _ok_e, _why_e = entry_allowed(conn, inst, section)
+            if not _ok_e:
+                import game_server as _GSE
+                _GSE.log("! [安全] 拒绝进本 instance=%s section=%s：%s"
+                         % (inst, section, _why_e))
+                return
         floor = dict(DEFAULT_FLOOR)
         if section:
             floor["section"] = section
@@ -3225,6 +3820,14 @@ def handler(conn, s32, strs):
             conn.state.pop("dungeon_continue", None)   # コンティニュー记录
             # ③⁷⁹j 防重复战斗账（上一局打死的怪 uid；新一局同 uid 会重新出现）
             conn.state.pop("dungeon_mob_done", None)
+            conn.state.pop("dungeon_mob_floor", None)
+            # 2026-11-01：新探索地不继承上一局的 CP（同探索地换层才继承）
+            conn.state.pop("dungeon_cp", None)
+            # 2026-11-01 用户第 8 条：dead_mobs / used_interacts 现在进
+            # SAVE_KEYS（重登续玩评价保留上一层的击破数），**新一局**必须
+            # 清掉——否则同 section 抽到同名楼层会少怪/少采集点。
+            conn.state.pop("dead_mobs", None)
+            clear_used_interacts(conn)
         # 二层链副本（宝物庫/みっしぃ/普通探索地）：**新一局**要重抽第一层池图——
         # 清掉上一局的残留抽签（同一次访问的重进 _same 保留，floors_of 沿用）。
         if (int(floor["section"]) in TWO_FLOOR_RUNS
@@ -3234,9 +3837,19 @@ def handler(conn, s32, strs):
         fl = floors_of(conn)      # ← 二层链抽签由 floors_of 落账（[池图, BOSS]）
         if _same:
             _saved = int(conn.state.get("dungeon_floor_idx") or 0)
-            idx = max(0, min(_saved, len(fl) - 1))
+            # ⚠️ 2026-10-31：楼层链改短后（計略の森 5 普通层 → 普通+BOSS），
+            # 旧存档的 idx=2 仍在链长内会被 clamp 到最后一层 = 一进本就是 BOSS。
+            # 越界（或负数）一律视为新一局，从 0 层开始；合法续层才保留。
+            if 0 <= _saved < len(fl):
+                idx = _saved
+            else:
+                idx = 0
+                conn.state.pop("dungeon_floor_names", None)
         else:
             idx = 0
+        # 新一局清掉上一局的副本内编成覆盖（EditDeployment → cmd23）。
+        if not _same:
+            conn.state.pop("dungeon_team_order", None)
         conn.state["dungeon_floor_key"] = _fkey
         conn.state["dungeon_floor_idx"] = idx
         # 楼层：section_floors.json 的真实楼层（每 section 一套，见 build_section_floors.py）
@@ -3244,13 +3857,26 @@ def handler(conn, s32, strs):
         # 进本消耗 AP：section 的 _ap_ticket（EnergyType.Action=1）。
         # 2026-10-10 用户核对：**所有副本都要扣**（section 51 考试场设计就是 15 点，
         # 面板也显示 15）——之前"剧情副本不扣"是开发期豁免，已去掉。
+        # ★ 2026-11-02 用户第 2 条：AP 改为**客户端确实建好楼层**
+        #   （S_REPLY_GAME_START=18）时才真正扣，见 charge_entry_ap。
+        #   旧版在 S_ENTER 就扣：客户端一直不回 18（加载失败/卡住）时玩家
+        #   重点出击 → 每点一次扣一次，体力被扣光却始终没进去（在线版实锤
+        #   101→56→11）。这里只登记待扣；同一 floor_key 重试/重连不重复登记。
         try:
             import design as _D
-            import energy as E
             srow = _D.section(floor["section"]) or {}
             _ap = int(srow.get("_ap_ticket") or 0)
             if _ap > 0:
-                E.spend(conn, 1, _ap)
+                _pend = conn.state.get("dungeon_ap_pending") or {}
+                _paid = conn.state.get("dungeon_ap_paid_key")
+                if str(_paid or "") != _fkey and \
+                        str(_pend.get("key") or "") != _fkey:
+                    conn.state["dungeon_ap_pending"] = {
+                        "key": _fkey, "ap": _ap,
+                        "section": int(floor["section"] or 0)}
+                    import game_server as _GSA
+                    _GSA.log("> [探索] 登记进本 AP 待扣 %s（%s），"
+                             "等客户端 18 楼层建好" % (_ap, _fkey))
         except Exception:
             pass
         # 古ぼけた鍵（晚⑨）：宝物庫进本发 3 把（item 112「探索地用鍵」注释 +
@@ -3311,8 +3937,7 @@ def handler(conn, s32, strs):
         #     1.5s 的 514 抹除期间又飘来一包。
         if kind == KIND_MOB:
             _fl = _cur_floor(conn)
-            _done = [str(u) for u in
-                     (conn.state.get("dungeon_mob_done") or [])]
+            _done = _mob_done_for(conn, _fl)
             _why = None
             if conn.state.get("in_battle"):
                 _why = "战斗进行中"
@@ -3347,9 +3972,43 @@ def handler(conn, s32, strs):
                     "箱子零改动）" % uid)
             return
 
+        # ★ 传送地板（2026-11-01 二次修）：534 必须在 258 **之前**发。
+        # 客户端时序（反编译）：258 -> ReplyInteractHandler -> Dispatch(1)
+        # -> RMInteractivePrepare.OnInteractReply -> Transfer ->
+        # RMInteractiveTrigger.OnStateEnter -> InteractiveActive ->
+        # DisplayInteract(PerformTiming.InteractiveTrigger) —— 这一步会**当场**
+        # 把当时 CommandCollection 里的指令建成协程；之后才到的 534
+        # （PCSetUnitPosition）只被加进集合，等 OnFinish 的 ClearCommand 清掉，
+        # 结果就是踩板完全没反应（实机 21:51:45/47 两踩均无动作）。
+        # 先发 534：PCSetUnitPosition 入集合 -> 258 进来后再一起执行。
+        _warp_tgt = 0
+        if kind in (KIND_PRESSURE, KIND_TRIGGER, KIND_SWITCH):
+            _warp_tgt = warp_target(_cur_floor(conn), uid)
+            if _warp_tgt:
+                push_player_transport(conn, uid, _warp_tgt)
+                import game_server as _GSw0
+                _GSw0.log("> [dungeon] 传送地板 %s -> %s（floor=%s，534 先发）"
+                          % (uid, _warp_tgt, _cur_floor(conn)))
+
         # 先回 258：对怪是 RoleCtrl.AddBattle（排进战斗队列）；
         # 对球/门等是 UpdateInteractiveState（触发机关演出）
         if kind == KIND_ENTRANCE:
+            # 2026-11-01（long021 3x 跑图实报）：普通探索地还有怪没清时，
+            # 玩家先撞到关底球 → 旧逻辑直接推进/结算，客户端「0/1」与
+            # 「球已开」状态错乱卡死。这里回**空交互**（uid=0, enable=0），
+            # 不播球动画、不推进；玩家清完怪再摸即可。
+            _left = _explore_mobs_left(conn)
+            _done = _mob_done_for(conn)
+            if _left and not _done:
+                push_interact(conn, 0, kind, is_lock=0, enable=0)
+                try:
+                    import game_server as _GSm
+                    _GSm.log("! [探索] 关底球未清怪（floor=%s，剩余 %s，"
+                             "本层已击破 0 只）-> 拦下"
+                             % (_cur_floor(conn), _left))
+                except Exception:
+                    pass
+                return
             # 关底球：所有楼层（含最终层）enable=1，统一播 open 放大；
             # 最终层随后由 259 结算收尾（2026-10-19 用户实报最终层不放大）。
             _en = _entrance_reply_enable(conn)
@@ -3383,6 +4042,8 @@ def handler(conn, s32, strs):
 
         if kind == KIND_MOB:
             conn.state["dungeon_mob_uid"] = uid
+            # 记下开战所在层：胜利记账按层分桶（同一 uid 可能出现在多层）
+            conn.state["dungeon_mob_floor"] = _cur_floor(conn)
             conn.state["battle_won"] = False
             spec = mob_spec_for(conn, uid)
             if simple == "1":
@@ -3392,6 +4053,11 @@ def handler(conn, s32, strs):
                     conn.state["battle_mobs"] = spec
                     conn.state.pop("battle_rewarded", None)
                     conn.state.pop("battle_reward_json", None)
+                # ★ 2026-10-30 安全审计：只有简易战斗模式才接受 cmd19
+                #   （S_SIMPLE_BATTLE，会直接发奖励）。普通战斗进行中改包
+                #   发 cmd19 旧实现会白拿一场奖励 —— 见下面分支的守卫。
+                if SC.ONLINE_RULES:
+                    conn.state["simple_battle"] = 1
                 push_simple_battle_init(
                     conn, spec["group"] if spec else MOB_GROUP_ID)
                 _auto_win(conn, uid)
@@ -3409,6 +4075,9 @@ def handler(conn, s32, strs):
             import quests as Q2
             Q2.on_plate(conn, info.get("launch"), floor=_cur_floor(conn))
             _fire_interact_trigger(conn, uid, info)
+            # 传送地板的 534 已在 258 之前发（见上面 _warp_tgt 块）；
+            # 这里不再重复发 —— 重复的 PCSetUnitPosition 会留在客户端
+            # 指令集里，等下一次交互才执行，反而错乱。
 
         elif kind == KIND_BREAKBOX:
             # 破坏箱：BreakBoxId -> 奖励组（见 _on_break_box）
@@ -3434,6 +4103,14 @@ def handler(conn, s32, strs):
 
     elif cmd == S_SIMPLE_BATTLE:
         sub = arg[0] if arg else 0
+        # ★ 2026-10-30 安全审计：cmd19 会直接结算胜利奖励，必须确认本场
+        #   确实是简易战斗（S_INTERACT simple="1" 时置旗标）。普通战斗
+        #   进行中改包发 [1]/[2] 旧实现会直接白拿奖励。
+        if SC.ONLINE_RULES and sub in (SB_PLAYER_ATTACK, SB_TURN) \
+                and not conn.state.get("simple_battle"):
+            import game_server as _GSS
+            _GSS.log("! [安全] 非简易战斗的 S_SIMPLE_BATTLE[%s] -> 忽略" % sub)
+            return
         if sub in (SB_PLAYER_ATTACK, SB_TURN):
             # 没有真正的战斗计算：玩家一动手就判胜收尾（奖励同完整战斗，
             # reward_json 幂等，auto_win 之后再触发不会重复发）。
@@ -3454,9 +4131,14 @@ def handler(conn, s32, strs):
                       strings=[[]])
         # SB_LEAVE / SB_ENEMY_ATTACK 不用管
 
-    elif cmd == S_ENTRANCE_DONE:
-        # 客户端关底球动画结束（最终层）→ 有 pending 就立刻推 259 结算。
-        _on_entrance_done(conn)
+    elif cmd == S_TEAM_ORDER_MODIFY:
+        # 同一个 cmd23 有两个来源：EditDeployment 的副本内编成（带下标）
+        # 和旧客户端的关底球动画结束（无参数）。带下标必须回 532，否则
+        # 保存编成的 loading 永不关闭（2026-11-01 实报）。
+        if arg:
+            _on_team_order_modify(conn, arg)
+        else:
+            _on_entrance_done(conn)
 
     elif cmd == S_TICK:
         pass                            # 回合心跳，不回也没事
@@ -3478,11 +4160,16 @@ def handler(conn, s32, strs):
         push_reward(conn, GAME_RETREAT, section_id=cur_section(conn),
                     rank="D", result_json=rjson, gift_json=gjson)
         clear_used_interacts(conn)
+        conn.state.pop("dead_mobs", None)     # 已击破怪账（2026-11-01 第 8 条）
+        conn.state.pop("dungeon_cp", None)   # 撤退=本次探索结束，CP 继承作废
+        conn.state.pop("in_dungeon", None)
+        conn.state.pop("resume_state", None)
         # 撤退 = 本次访问结束：楼层进度作废（同上，防残留到下次进本）
         conn.state.pop("dungeon_floor_idx", None)
         conn.state.pop("dungeon_floor_key", None)
         conn.state.pop("dungeon_floor_name", None)   # 二层链抽签（晚⑪）
         conn.state.pop("dungeon_floor_names", None)  # 探索地多层抽签（③⁶⁰）
+        clear_entry_ap(conn)                         # 本局 AP 记账作废（下一局重扣）
         strip_chest_keys(conn)                       # 古ぼけた鍵离本回收（晚⑨）
         try:
             import items as _IT9
@@ -3498,11 +4185,32 @@ def handler(conn, s32, strs):
             _IT8.move_rucksack_to_storage(conn)     # 离开副本：リュック搬回倉庫
         except Exception:
             pass
+        # 离开副本后不再属于当前私人活动房间；下次从活动面板进会重新 start。
+        # 若本次已通关而结算回调没来得及删房（如退本很快），这里兜底结束房主
+        # 房间，保证回城后能重新选择挑战状。
+        if conn.state.pop("event_room_cleared", None):
+            try:
+                import private_event as _PEe
+                _PEe.finish_for_master(conn)
+            except Exception:
+                pass
+        conn.state.pop("event_dungeon_key", None)
+        conn.state.pop("event_dungeon_instance", None)
         push_exit(conn)
 
     elif cmd == S_REPLY_GAME_START:
         # 客户端进场景后回"游戏开始"，服务器发 276 收尾（内容为空即可）。
+        # ★ 2026-11-02 用户第 2 条：这一刻客户端已经把楼层建好，才真正
+        #   扣进本 AP（S_ENTER 只登记 pending；不回 18 就不扣）。
+        charge_entry_ap(conn)
         conn.push(R.C_DUNGEON, sint32=[[C_GAME_START], []], strings=[[]])
+        # 断线续玩：楼层建好后的钩子（v1 只清标记；后续续战在这里做）。
+        try:
+            import resume_state as _RSf
+            _RSf.on_floor_ready(conn)
+        except Exception:
+            pass
+        conn.state.pop("dungeon_is_reconnect", None)
         # ⭐ 这一刻 = 楼层已经建好（客户端 SubSceneFloor.OnReplyGameStart ->
         # BeginTrigger），此前的一切定时推送都可能落在加载窗口里丢掉。
         # 在这里重推剧情门状态才是必达的（1s/4s 两次保稳）。

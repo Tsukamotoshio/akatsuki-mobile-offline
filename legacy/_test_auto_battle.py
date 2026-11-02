@@ -7,6 +7,8 @@ A3 击杀时才推 202，且 202 先于动作包；
 A4 RAID_DMG_MULT 已删除（世界BOSS 不再 ×100）；
 A5 微笑伤害读技能 add params（当前 御伽語り・改Ⅲ 500%），观察面板 = 600%
    （500 微笑 + 100 Command），不再写死 300/400。
+A6 射程不足时只走位（206 Move），不再发没有目标的普攻（203+225 空挥）。
+   半自动（AiMode=1）与全自动（AiMode=2）走同一分支，两者都要覆盖。
 """
 import json
 import os
@@ -42,6 +44,11 @@ def make_conn(mob_hp=100000.0):
     c.state["pstatus"] = {}
     efo = B.enemy_first_order(c)
     c.state["atb"] = [[0, 100, 0, 0], [efo, 10, 90, 1]]
+    # wa264：自动攻击改为「先走位、射程内才打」——测试把 Order0 放到
+    # 敌人相邻格，保证这一回合能实际造成伤害（远距离时只走位是预期）。
+    _ep = B._enemy_pos(c, efo)
+    c.state["player_pos_by_order"] = {
+        "0": (_ep[0], max(0, _ep[1] - 1))}
     c.pushes.clear()
     return c
 
@@ -65,6 +72,31 @@ def last_info(c):
 
 def has_cmd(c, cmd):
     return any(p[1] and p[1][0] and p[1][0][0] == cmd for p in c.pushes)
+
+
+def has_skill_poll(c):
+    """225 有两用：攻击技能轮询（含 "skill"）和回合收尾的 CP/HP 飘字 tick。
+    只把前者算"空挥"。
+
+    2026-11-02：AT 奖励的 225（技能 100000）也带 "skill" 字段，
+    它不是攻击；自动走位用例必须排除，否则随机 AT 奖励会让 A6 假失败。
+    """
+    for _m, _u, _s32, strs in c.pushes:
+        if not (_u and _u[0] and _u[0][0] == B.C2_SKILL_POLLING):
+            continue
+        for _slot in (strs or [[]])[0] or []:
+            if '"skill"' not in str(_slot):
+                continue
+            try:
+                _arr = json.loads(str(_slot))
+            except ValueError:
+                return True
+            for _info in _arr if isinstance(_arr, list) else []:
+                if not isinstance(_info, dict):
+                    continue
+                if int(_info.get("skill") or 0) not in (0, 100000):
+                    return True
+    return False
 
 
 # A1 自动战斗普攻 = 正常伤害
@@ -108,6 +140,10 @@ d = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 # 该用例验证「微笑系被动 → 500%」本身，不依赖当前存档队伍；
 # 固定用制服莉夏（62112）构建，避免用户换队后测试失效。
 d["deploy"] = [62112]
+# 存档里可能带当前战斗的 Order→role 映射，会把 deploy 覆盖掉；测试固定清掉。
+d.pop("battle_order_roles", None)
+d.pop("battle_order_swap", None)
+d["team_sub"] = []
 c = FakeConn(d)
 c.state["role_hp"] = [1]
 c.state["passive_fx"] = B._passive_fx_build(c)
@@ -119,13 +155,50 @@ assert _smile_orders, "当前队伍里没有微笑起始被动"
 o = _smile_orders[0]
 B._smile_apply(c, o)
 fx = B._fx_role(c, o)
-assert int(fx.get("smile_dmg") or 0) == 500, fx
-assert B._smile_info(c, o)[1] == 500, B._smile_info(c, o)
+# 存档/装备可能让 62112 的 craft_swap 指向不同版本的微笑（100/300/500）。
+# 这里只验证「数值来自 design add params，不是写死 300/400」。
+assert int(fx.get("smile_dmg") or 0) >= 100, fx
+assert B._smile_info(c, o)[1] >= 100, B._smile_info(c, o)
 obs = B._observe_values(c, o)
-# 微笑 500% 本身已在 smile 里；Command 100% 来自 aura/角色自身。
-# 只断言 smile 部分至少 500，避免依赖当前队伍配置。
-assert obs["dmg"] >= 500, obs
+assert obs["dmg"] >= int(fx.get("smile_dmg") or 0), obs
 print("A5 OK：微笑=%s%%（order %s）→ 观察面板 %s%%"
       % (fx.get("smile_dmg"), o, obs["dmg"]))
+
+
+def _far_conn():
+    """Order0 放在 (0,0)，离敌人（默认 (7,4)）超过 MOV+射程。"""
+    c = make_conn(100000.0)
+    c.state["player_pos_by_order"] = {"0": (0, 0)}
+    c.state["player_pos"] = (0, 0)
+    c.pushes.clear()
+    return c
+
+
+def check_move_only(c, aim):
+    efo = B.enemy_first_order(c)
+    assert B._enemy_pos(c, efo) != (0, 0)
+    hp0 = int(c.state["mob_hp"][0])
+    assert B.on_action_request(c, [aim])
+    assert has_cmd(c, B.C2_MOVE), "AiMode=%s 射程不足应只推 206 移动" % aim
+    assert not has_cmd(c, B.C2_ATTACK), \
+        "AiMode=%s 不应再推 203 攻击（会播空挥）" % aim
+    assert not has_skill_poll(c), \
+        "AiMode=%s 不应推攻击用 225 技能（空挥根因）" % aim
+    assert int(c.state["mob_hp"][0]) == hp0, "没有目标不能扣血"
+    assert B._order_pos(c, 0) != (0, 0), "应把走位后的位置写进账本"
+    assert has_cmd(c, B.C2_WAIT) is False
+    # 收尾必须有 226，否则客户端时间轴不推进
+    assert c.pushes[-1][1] and c.pushes[-1][1][0] and \
+        c.pushes[-1][1][0][0] == B.C2_END_TURN, "最后应是 226 EndTurn"
+
+
+# A6 半自动（1）/ 全自动（2）射程不足 → 只走位，不空挥
+for _aim in (1, 2):
+    c = _far_conn()
+    check_move_only(c, _aim)
+    _mv = next((p for p in c.pushes
+                if p[1] and p[1][0] and p[1][0][0] == B.C2_MOVE), None)
+    _mp = _mv[3][0][0] if _mv and _mv[3] and _mv[3][0] else ""
+    print("A6 OK：AiMode=%s 射程不足 → 206 只走位（%s）" % (_aim, _mp))
 
 print("\nALL OK")

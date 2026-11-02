@@ -63,15 +63,20 @@ class _Wrap:
 
 
 try:
-    # ---- T2：fx 字段 ----------------------------------------------------
+    # ---- T2：fx 字段（wa225：味方全体 → 记 aura，全队生效） -------------
     c = _new_with(125543)
     c.state["deploy"] = [201]
-    fx = B._fx_role(c, 0)
-    assert int(fx.get("on_damage_enemy_cp") or 0) == 30, fx
-    assert int(fx.get("on_damage_enemy_cp_at") or 0) == 15, fx
-    assert int(fx.get("on_hurt_enemy_cp") or 0) == 30, fx
-    assert int(fx.get("on_hurt_cp_at") or 0) == 30, fx
-    print("T2 OK：125543 fx 字段 30/15/30/30")
+    a = next((x for x in (c.state.get("passive_fx") or {}).get("auras") or []
+              if int(x.get("on_damage_enemy_cp") or 0)), None)
+    assert a is not None, (c.state.get("passive_fx") or {}).get("auras")
+    assert int(a.get("on_damage_enemy_cp") or 0) == 30, a
+    assert int(a.get("on_damage_enemy_cp_at") or 0) == 15, a
+    assert int(a.get("on_hurt_enemy_cp") or 0) == 30, a
+    assert int(a.get("on_hurt_cp_at") or 0) == 30, a
+    pt = B._fx_party_at(c, 0)
+    assert int(pt.get("on_damage_enemy_cp") or 0) == 30, pt
+    assert int(pt.get("on_hurt_cp_at") or 0) == 30, pt
+    print("T2 OK：125543 aura 字段 30/15/30/30（全队可见）")
 
     # ---- T3：被伤害 → 敌全体 CP-30、自身 AT+30 -------------------------
     c = _new_with(125543)
@@ -96,6 +101,10 @@ try:
     c.state["cp"] = {0: 100, efo: 100}
     c.state["pstatus"] = {}
     c.state["atb"] = [[0, 100, 0, 0], [efo, 10, 90, 1]]
+    # wa264 起自动战斗「先走位、射程内才打」：把 Order0 放到敌人相邻格，
+    # 否则远距离回合只走位、测不到命中后的 CP/AT。
+    _ep = B._enemy_pos(c, efo)
+    c.state["player_pos_by_order"] = {"0": (_ep[0], max(0, _ep[1] - 1))}
     w = _Wrap()
     _orig_push = B.push_action
     B.push_action = w

@@ -62,8 +62,9 @@ assert c.pushes == [], ("战斗中的重复请求不得有任何回包", c.pushe
 print("J1 战斗中重复请求 -> 整包忽略 OK")
 
 # J2 已击破待抹除：只补 514，不开第二场
+# 2026-11-02：done 账改为按楼层分桶 {floor: [uid]}
 c = FakeConn(copy.deepcopy(BASE))
-c.state["dungeon_mob_done"] = ["101000106"]
+c.state["dungeon_mob_done"] = {DU._cur_floor(c): ["101000106"]}
 DU.handler(c, [[2], [101000106, 1, 12, 28]], [["0", "0", "0"]])
 rem = cmd_pushes(c, DU.C_REMOVE_INTERACT)
 assert len(c.pushes) == 1 and rem, ("应只推 514", c.pushes)
@@ -72,12 +73,15 @@ print("J2 已击破重复请求 -> 仅补 514 OK")
 
 # J3 胜利瞬间记账；输了不记；重复不叠加
 B.reward_json = lambda conn, win: {}
-c = FakeConn({"dungeon_mob_uid": 101000307, "battle_won": False})
+c = FakeConn({"dungeon_mob_uid": 101000307,
+              "dungeon_mob_floor": "50501_00003", "battle_won": False})
 B.push_end_battle(c, win=True)
-assert "101000307" in (c.state.get("dungeon_mob_done") or []), c.state
+assert "101000307" in (c.state.get("dungeon_mob_done") or {}).get(
+    "50501_00003", []), c.state
 B.push_end_battle(c, win=True)
-assert len(c.state["dungeon_mob_done"]) == 1, c.state
-c2 = FakeConn({"dungeon_mob_uid": 101000308, "battle_won": False})
+assert sum(len(v) for v in c.state["dungeon_mob_done"].values()) == 1, c.state
+c2 = FakeConn({"dungeon_mob_uid": 101000308,
+               "dungeon_mob_floor": "50501_00003", "battle_won": False})
 B.push_end_battle(c2, win=False)
 assert not c2.state.get("dungeon_mob_done"), c2.state
 print("J3 push_end_battle 记账（胜/负/去重）OK")

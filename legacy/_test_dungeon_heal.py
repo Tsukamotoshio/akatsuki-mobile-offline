@@ -99,9 +99,10 @@ st = {"items": {"75153": {"a": 2, "slot": 1, "bp": 2},
                 "80018": {"a": 4, "slot": 2, "bp": 2},
                 "80001": {"a": 1, "slot": 3, "bp": 6}}}
 info = json.loads(H.backpack_info_json(FakeConn(st)))
-assert info[0] == [100, 2, 0, 0], ("リュック(Bp1) 应计 2 格", info[0])
-assert info[5] == [200, 1, 0, 0], ("未鉴定(Bp6) 应计 1 格", info[5])
-assert info[1] == [500, 0, 0, 0] and len(info) == 16
+# wa288：リュック初始 20 / 未鉴定 20 / 倉庫初始 100（用户要求）。
+assert info[0] == [20, 2, 180, 0], ("リュック(Bp1) 应计 2 格", info[0])
+assert info[5] == [20, 1, 80, 0], ("未鉴定(Bp6) 应计 1 格", info[5])
+assert info[1] == [100, 0, 180, 0] and len(info) == 16
 print("§5 背包计数 OK: リュック=%s 未鉴定=%s 倉庫=%s"
       % (info[0][:2], info[5][:2], info[1][:2]))
 

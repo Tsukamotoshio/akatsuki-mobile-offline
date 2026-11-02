@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """批量跑 servers/_test_*.py 并汇总（_tmp_tests_out.txt）。
 
-⚠️ 不依赖当前目录：脚本、输出文件和子进程都以本文件所在目录（servers/）为准，
+⚠️ 不依赖当前目录：本脚本会先 chdir 到自身所在目录（servers/），
   这样 `python servers/_run_tests.py`（仓库根）和 `python _run_tests.py`
   （servers/）行为一致（#2 Codex review 第 3 条）。
 """
@@ -11,17 +11,28 @@ import os
 import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-files = sorted(os.path.basename(p)
-               for p in glob.glob(os.path.join(HERE, '_test_*.py')))
-out = io.open(os.path.join(HERE, '_tmp_tests_out.txt'), 'w', encoding='utf-8')
+os.chdir(HERE)
+
+files = sorted(glob.glob('_test_*.py'))
+out = io.open('_tmp_tests_out.txt', 'w', encoding='utf-8')
 fails = []
 env = dict(os.environ, AKATSUKI_NO_AT_BONUS="1")
 # wa148：测试开战不能截断正在运行的服务器的 battle_log.jsonl
 env["AKATSUKI_BATTLE_LOG"] = os.path.join(HERE, "_tmp_battle_log_test.jsonl")
 for f in files:
+    # 少数 overlay 验算测试要读 unity3d（UnityPy）——按需给临时依赖，
+    # 不要给所有测试加（每次启动会慢很多）。
     try:
-        p = subprocess.run(['uv', 'run', 'python', f], cwd=HERE,
-                           capture_output=True,
+        with io.open(f, encoding='utf-8', errors='replace') as _fh:
+            _needs_unity = 'UnityPy' in _fh.read()
+    except OSError:
+        _needs_unity = False
+    _cmd = ['uv', 'run']
+    if _needs_unity:
+        _cmd += ['--offline', '--with', 'UnityPy==1.25.4']
+    _cmd += ['python', f]
+    try:
+        p = subprocess.run(_cmd, capture_output=True,
                            text=True, encoding='utf-8', errors='replace',
                            timeout=300, env=env)
     except subprocess.TimeoutExpired:

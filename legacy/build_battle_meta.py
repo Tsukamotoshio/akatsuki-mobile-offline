@@ -53,7 +53,11 @@ def main():
         except (TypeError, ValueError):
             skipped += 1
             continue
-        p = float(s.get('_power') or 100.0)
+        # 2026-10-25：`_power=0` 是**明确的 0 伤害**（補助/解析技），
+        # 不能和"字段缺失"一起用 `or 100` 兜底——旧版把 アナライズ/
+        # ラ・フォルテ/HP 消耗自我强化等全变成 100 威力伤害。
+        p = float(s.get('_power')
+                  if s.get('_power') is not None else 100.0)
         t = int(s.get('_atkType') or 0)
         ft = int(s.get('_formulaType') or 0)
         sm = s_maps_of(s)

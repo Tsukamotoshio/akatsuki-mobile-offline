@@ -109,5 +109,42 @@ pay = json.loads(p145b[-1])
 assert pay["backpack_type"]["3"]["sid"]["20"]["iid"] == 308001, pay
 print("§5 273 OK：529 [0] + 恢复类型 3 镜像")
 
+# ---- 6) 迁移不再合并石英实例（ed49567034 幽灵槽回归） ----------------------
+c6 = FakeConn({
+    "items": {
+        "300001": {"a": 9, "slot": 103, "bp": 8, "loc": 3},
+        "300001@45": {"a": 1, "slot": 45, "bp": 8, "loc": 3},
+    },
+    "item_slot_next": 200,
+})
+IT.migrate_bags(c6)
+assert "300001@45" in c6.state["items"], c6.state["items"]
+assert int(c6.state["items"]["300001@45"]["slot"]) == 45
+assert IT.count(c6, 300001) == 10, IT.count(c6, 300001)
+print("§6 迁移 OK：石英 @45 实例保留，不并回首条")
+
+# ---- 7) 幽灵槽 272/274：回错误前推 145 删除，客户端立即清掉 -----------------
+c6.pushes.clear()
+H.h_orbment(c6, [[272], [6, 2, 46]], [], [], [["role-local-4605#183"]])
+errs = [(u32, _s) for _m, u32, _s, _strs in c6.pushes
+        if u32 and u32[0] and u32[0][0] == 65535]
+assert errs and errs[-1][0][1] == [1], c6.pushes
+p145 = [json.loads(s) for _m, _u, _s, strs in c6.pushes if strs
+        for row in strs for s in row
+        if isinstance(s, str) and "backpack_type" in s]
+assert p145 and p145[-1]["backpack_type"]["8"]["sid"]["46"]["iid"] == 0, p145
+print("§7a 272 幽灵槽 OK：65535[1] + 145 删除槽 46")
+
+c6.pushes.clear()
+H.h_orbment(c6, [[274], [0, 2, 46]], [], [], [["role-local-4605#183"]])
+errs = [(u32, _s) for _m, u32, _s, _strs in c6.pushes
+        if u32 and u32[0] and u32[0][0] == 65535]
+assert errs and errs[-1][0][1] == [3], c6.pushes
+p145 = [json.loads(s) for _m, _u, _s, strs in c6.pushes if strs
+        for row in strs for s in row
+        if isinstance(s, str) and "backpack_type" in s]
+assert p145 and p145[-1]["backpack_type"]["8"]["sid"]["46"]["iid"] == 0, p145
+print("§7b 274 幽灵槽 OK：65535[3] + 145 删除槽 46")
+
 print()
 print("ALL OK")

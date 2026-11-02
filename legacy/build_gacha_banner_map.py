@@ -26,22 +26,38 @@ import UnityPy
 
 OUT = os.path.join(HERE, "gacha_banner_map.json")
 BOXES = os.path.join(HERE, "gacha_boxes.json")
-DESIGN6 = os.path.join(ROOT, "webroot", "design", "design_6.unity3d")
+# 2026-10-27：自定义卡池的 sprite 行在补丁叠加目录（webroot_fix /
+# webroot_cn）的 design_6 里，base design_6 没有。旧版只读 base →
+# 自定义 banner 永远进不了 map（工具提示"没有对应 banner"）。
+DESIGN6_LIST = [
+    os.path.join(ROOT, d, "design", "design_6.unity3d")
+    for d in ("webroot", "webroot_fix", "webroot_cn")
+]
 PREFIX = "ui_gacha_banner_"
 
 
 def _sprite_rows():
-    env = UnityPy.load(DESIGN6)
-    for o in env.objects:
-        if o.type.name != "MonoBehaviour":
+    """合并 base + 叠加目录的 sprite 行（后读的覆盖同 id）。"""
+    byid = {}
+    for path in DESIGN6_LIST:
+        if not os.path.exists(path):
             continue
-        try:
-            d = o.read_typetree()
-        except Exception:
-            continue
-        if (d.get("m_Name") or "").lower() == "sprite":
-            return d.get("_rows") or []
-    return []
+        env = UnityPy.load(path)
+        for o in env.objects:
+            if o.type.name != "MonoBehaviour":
+                continue
+            try:
+                d = o.read_typetree()
+            except Exception:
+                continue
+            if (d.get("m_Name") or "").lower() != "sprite":
+                continue
+            for r in d.get("_rows") or []:
+                try:
+                    byid[int(r.get("_id") or 0)] = r
+                except (TypeError, ValueError):
+                    pass
+    return [byid[k] for k in sorted(byid)]
 
 
 def main():

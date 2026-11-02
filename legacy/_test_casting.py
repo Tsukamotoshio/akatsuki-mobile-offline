@@ -172,6 +172,9 @@ assert not B._spelling_get(c, 0), "发动后清账"
 assert has(c, B.C2_ATTACK), "发动应走 203（RPCAttack 等 event 3）"
 infos = last_infos(c)
 assert infos and int(infos[0]["skill"]) == 180, infos
+assert infos[0]["is_main_skill"] is True, \
+    ("アーツ发动必须是主行动：客户端 226 会弹 AT 队列，但左侧 AT 图标只在"
+     "主行动 TimeLinePerformCmd 里 Next()（2026-11-02 大乱闘错位修复）", infos)
 assert infos[0]["attackees_info"][str(tgt)]["is_hit"], infos
 ru = infos[0]["roles_data_update"]["role_update"]
 assert ru["0"]["ep"] == ep0 - cost, ("发动时落 EP 现值", ru)
@@ -210,6 +213,8 @@ assert not B._spelling_get(c3, efo), "发动后清账"
 assert c3.state["role_hp"][0] < hp_before, ("我方应掉血",
                                             (hp_before, c3.state["role_hp"][0]))
 assert has(c3, B.C2_ATTACK), "敌方发动应走 203"
+assert last_infos(c3)[0]["is_main_skill"] is True, \
+    ("敌方アーツ发动也要主行动（AT 图标同步）", last_infos(c3))
 print("C4 OK：敌方アーツ发动（我方 %s→%s，203）"
       % (hp_before, c3.state["role_hp"][0]))
 
@@ -268,6 +273,8 @@ efo7 = enemy_first(c7)
 c7.state["role_hp"] = [5000] * 8
 c7.state["role_hp_max"] = [5000] * 8
 c7.state["role_hp"][efo7] = 1
+# 2026-10-30 安全审计：敌方血量以服务器账本 mob_hp 为准（115 不再种初值）
+c7.state["mob_hp"] = [1.0]
 B._spelling_set(c7, efo7, 1142, 0, (3, 3))     # 怪在咏唱
 c7.pushes.clear()
 strs7 = [json.dumps([1]), json.dumps([efo7 + 1]), json.dumps(8012),

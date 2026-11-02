@@ -56,18 +56,25 @@ print("A1 OK：25101-25106 已接（pending 1），推 513 x6")
 assert Q.q156_ensure_shops(c) is False, "重复调用应无变化"
 
 # A2 六个店铺光点逐一点击（district_event 115603..115608）
+# ★ 2026-10-26：现在点击只播 AVG，子任务等客户端尾触发器（115646-651）
+#   回来才完成（避免 156 提前进 step3 导致 AVG 尾自查失败）。
 EVENTS = {25101: 115603, 25102: 115604, 25103: 115605,
           25104: 115606, 25105: 115607, 25106: 115608}
+TAILS = {25101: 115646, 25102: 115647, 25103: 115648,
+         25104: 115649, 25105: 115650, 25106: 115651}
 import quests as Q2
 for sq, ev in EVENTS.items():
     ok = Q.on_district_marker(c, ev)
     assert ok, ("光点 %s 应被受理" % ev, sq)
     st = c.state["quests"].get(str(sq))
-    assert st.get("status") == 4, ("子任务应完成（status 4）", sq, st)
+    assert st.get("status") == 3, ("点击后应等 AVG 尾，不应立刻完成", sq, st)
     fired_tid = Q._q156_shop_avg_trigger(c, sq)
     assert fired_tid and fired_tid in c.state["fired_interact_triggers"], \
         ("该店铺应播过场景", sq, fired_tid)
-print("A2 OK：六店铺点击各播 AVG 并收掉子任务")
+    assert Q.q156_on_shop_avg_tail(c, TAILS[sq]), ("尾触发器应受理", sq)
+    st = c.state["quests"].get(str(sq))
+    assert st.get("status") == 4, ("AVG 尾回来后子任务完成", sq, st)
+print("A2 OK：六店铺点击各播 AVG，尾触发器回来才收子任务")
 
 # A3 六店齐 -> AVG 22115（115663）+ 156 进第 3 步
 q156 = c.state["quests"]["156"]

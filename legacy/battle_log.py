@@ -98,13 +98,25 @@ def skill_name(sid):
     return nm or ("技能 %s" % sid)
 
 
+def _online_debug_off():
+    try:
+        import server_config as _SC
+        return bool(_SC.ONLINE and not _SC.DEBUG_TOOLS)
+    except Exception:
+        return False
+
+
 def begin(conn, title, lines=None):
     """新战斗：截断日志文件，写标题与开场信息。"""
+    if _online_debug_off():
+        return
     global _seq, _battle_id, _battle_tag
     with _lock:
         _seq = 0
         _battle_id += 1
-        _battle_tag = "%s" % getattr(conn, "addr", "")
+        # conn.addr 是 ('127.0.0.1', port) 元组；`"%s" % tuple` 会把它当
+        # 多个格式参数 → TypeError: not all arguments converted。
+        _battle_tag = str(getattr(conn, "addr", ""))
         # 新一场截断前留一份上一场的副本（.prev），误覆盖时还能找回。
         try:
             if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > 0:
@@ -124,6 +136,8 @@ def begin(conn, title, lines=None):
 
 def emit(conn, text, kind="event"):
     """追加一条日志。失败静默（战斗优先）。"""
+    if _online_debug_off():
+        return
     if not text:
         return
     global _seq

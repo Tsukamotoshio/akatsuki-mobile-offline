@@ -65,6 +65,13 @@ def main():
             "limited": int(row.get("_boxLimited") or 0),
             "group": int(row.get("_gachaGroupId") or 0),
             "method": int(row.get("_gachaMethod") or 0),
+            # 2026-10-31：客户端 UpdateLotteryButton 在第二种费用付得起时
+            # 优先用 gacha_method2（box 31：method=31 友情点 / method2=32
+            # フレンド支援チケット）。服务器扣费必须跟随同一条行，否则
+            # “界面显示扣券、实际扣友情点”。fast=1 时十连可负担性按
+            # priceA×2 判（客户端 IsTokenEnough）。
+            "method2": int(row.get("_gachaMethod2") or 0),
+            "fast": int(row.get("_fastGacha") or 0),
             "targets": [int(x) for x in (row.get("_gachaTarget") or []) if x],
             # 两步抽的"第一步"：稀有度配比（万分比）。字段顺序即稀有度 1..7：
             # N=1★/HN=2★/R=3★/SR=4★/SSR=5★/UR=6★/LE=7★。
@@ -157,6 +164,8 @@ def main():
                 "limited": 0,
                 "group": int(b.get("group") or 0),
                 "method": int(b.get("method") or 0),
+                "method2": 0,
+                "fast": 0,
                 "targets": [int(x) for x in (b.get("target") or []) if x],
                 "rates": {str(k): int(v)
                           for k, v in (b.get("rates") or {}).items()},

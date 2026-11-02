@@ -39,7 +39,9 @@ def _node_counts(conn):
             k = int(it.get("kind") or 0)
             if k == DU.KIND_MOB:
                 M += 1
-            elif k in (DU.KIND_SALVAGE, DU.KIND_BREAKBOX):
+            elif k == DU.KIND_SALVAGE:
+                # 2026-11-01 用户第 10 条：可破坏物（KIND_BREAKBOX）不计入
+                # 评价——只数采掘/宝箱。
                 N += 1
     return M, N, floors
 
@@ -58,8 +60,7 @@ def _fixture(kill_mob=1.0, open_node=1.0, ko=False, boss_turns=3):
         mobs = [u for u, it in (DU.FLOOR_INTERACTS.get(fl) or {}).items()
                 if int(it.get("kind") or 0) == DU.KIND_MOB]
         nodes = [u for u, it in (DU.FLOOR_INTERACTS.get(fl) or {}).items()
-                 if int(it.get("kind") or 0) in (DU.KIND_SALVAGE,
-                                                 DU.KIND_BREAKBOX)]
+                 if int(it.get("kind") or 0) == DU.KIND_SALVAGE]
         if km > 0:
             take = min(km, len(mobs))
             dm[fl] = mobs[:take]
@@ -159,6 +160,8 @@ print("§7 OK：grandfather 的 S 不补发 BC")
 # ---- 8) S_ENTER 新一轮清账 -------------------------------------------------
 c9, _, _ = _fixture(1.0, 1.0, ko=True, boss_turns=3)
 assert c9.state.get("dungeon_ko")
+# 2026-10-30 安全审计：S_ENTER 校验探索地解锁；用已通关标记让测试聚焦清账
+c9.state.setdefault("dgn_cleared", []).append(5001)
 DU.handler(c9, [[0], [25, 5001]], [[]])
 assert "dungeon_ko" not in c9.state and "dungeon_boss_turns" not in c9.state, \
     (c9.state.get("dungeon_ko"), c9.state.get("dungeon_boss_turns"))
@@ -175,6 +178,26 @@ c11 = FakeConn({"deploy": [2505, 302], "dungeon_instance": 25})
 H.h_battle(c11, [[115]], [], [], [['[[29801,0,356]]']])
 assert c11.state.get("dungeon_ko") == 1, c11.state
 print("§9 OK：115 KO 只看我方上场（2 人队敌人 0 血不算 / 我方 0 血算）")
+
+# ---- 10) 可破坏物不计入评价（2026-11-01 用户第 10 条）---------------------
+c12, M12, N12 = _fixture(1.0, 1.0, ko=False, boss_turns=3)
+_floors12 = DU.floors_of(c12)
+_bb = []
+for _fl in _floors12:
+    for _u, _it in (DU.FLOOR_INTERACTS.get(_fl) or {}).items():
+        if int(_it.get("kind") or 0) == DU.KIND_BREAKBOX:
+            _bb.append((_fl, _u))
+r12, info12 = DU.compute_rank(c12)
+assert r12 == "S" and info12["rate"] == 1.0, (r12, info12)
+assert info12["node"] == [N12, N12], info12
+# 即使把所有破坏箱都"用掉"，计入的节点总数也不变
+_used12 = c12.state.setdefault("used_interacts", {})
+for _fl, _u in _bb:
+    _used12.setdefault(_fl, []).append(str(_u))
+r12b, info12b = DU.compute_rank(c12)
+assert r12b == "S" and info12b["node"] == [N12, N12], info12b
+print("§10 OK：破坏箱 %d 个不计入评价（node 仅采掘 %s/%s）"
+      % (len(_bb), N12, N12))
 
 print()
 print("ALL OK")

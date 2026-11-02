@@ -40,7 +40,7 @@ def has_push(conn, module, u32):
 
 # ---- ① 201 出航：120133（AVG 10025 尾）→ 送玩家去王都（201,100） -------------
 c = FakeConn({"quests": {"201": {"id": 201, "status": 3, "completed_step": 4,
-                                 "pending_step": 4, "pending_step_data": {}}}})
+                                 "pending_step": 0, "pending_step_data": {}}}})
 D.exec_trigger(c, 120133, fired_by="client")
 time.sleep(1.6)          # Timer(1.2) 送王都
 assert c.state.get("last_city") == 201 and c.state.get("last_map") == 100, \

@@ -16,6 +16,7 @@
 import json
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dungeon as D
@@ -32,6 +33,12 @@ ED._load_override = lambda: {}
 class FakeConn:
     def __init__(self, state=None):
         self.state = dict(state or {})
+        # 本测试验证进本机制本身；2026-10-30 起 S_ENTER 会校验活动副本的
+        # イベントの鍵解锁窗口 —— 默认给常時事件 1-9 全节预置未过期解锁。
+        # 解锁门的拒绝用例见 _test_online_security.py S6a/S6c。
+        self.state.setdefault("evt_unlock", {
+            str(e): {str(i): int(time.time()) + 86400 for i in range(8)}
+            for e in range(1, 10)})
         self.pushes = []
 
     def push(self, module, uint32=None, uint64=None, sint32=None, strings=None):
@@ -60,16 +67,20 @@ assert ED.sections_of(125) == [2023, 2004, 2005, 2006], "日·水=常時水（�
 assert ED.sections_of(126) == ED.sections_of(103)
 assert ED.sections_of(130) == ED.sections_of(107)
 assert ED.DAY_INSTANCES == frozenset(range(124, 131))
-import datetime as _dt
+import server_time as _ST
 _j = json.loads(ED.public_list_json(None))
-_de, _nr = ED.DAY_BY_WEEKDAY[_dt.datetime.now().weekday()]
+# 服务器按 **JST 06:00 业务日** 换星期（server_time.weekday），
+# 不能拿本地 datetime.now() 比——深夜 00:00-06:00 两边会差一天。
+_de, _nr = ED.DAY_BY_WEEKDAY[_ST.weekday()]
 assert str(_de) in _j and str(_nr) not in _j, (_de, _nr, sorted(_j))
 for _i in range(1, 10):
     if _i != _nr:
         assert str(_i) in _j, ("其余常時应保留", _i, sorted(_j))
 assert "10" in _j
 # 从日版本 instance 进本：section 兜底 + 二层跑法链完好
+# （2026-10-30 安全审计：事件副本付费节要有未过期 evt_unlock 才放行）
 _c124 = FakeConn()
+_c124.state["evt_unlock"] = {"26": {"1": int(time.time()) + 600}}
 H.h_dungeon(_c124, [], [], [[0], [124, 2001]], [])
 assert _c124.state["dungeon_instance"] == 124 and \
     _c124.state["dungeon_section"] == 2001
@@ -77,7 +88,7 @@ _fl124 = D.floors_of(_c124)
 assert len(_fl124) == 2 and _fl124[1] == "32010_00000" and \
     _fl124[0].startswith("32009_"), _fl124
 print("①b セピスの日 OK：今日 wd=%d → 日版本 event %d 替换常時 %d；"
-      "124 进本链 %s" % (_dt.datetime.now().weekday(), _de, _nr, _fl124))
+      "124 进本链 %s" % (_ST.weekday(), _de, _nr, _fl124))
 
 # ---------- ② GetList ----------
 c = FakeConn()
@@ -159,8 +170,13 @@ _fl3601 = D.floors_of(_c)
 assert len(_fl3601) == 2 and _fl3601[1] == "36002_00000", _fl3601
 assert _fl3601[0].startswith("36001_"), _fl3601
 _c.state["dungeon_section"] = 8001
-assert D.floors_of(_c) == ["80001_00001", "80001_00002", "80001_00003",
-                           "80001_00004", "80001_00005"], D.floors_of(_c)
+# 2026-10-31：計略の森 = [普通层池抽 1 → BOSS 单层]，不是 5 个连续普通层。
+_fl8001 = D.floors_of(_c)
+assert len(_fl8001) == 2 and _fl8001[1] == "80003_00000", _fl8001
+assert _fl8001[0] in ("80001_00001", "80001_00002", "80001_00003",
+                      "80001_00004", "80001_00005"), _fl8001
+_c.state["dungeon_section"] = 8003
+assert D.floors_of(_c) == ["80003_00000"], "8003=上級 BOSS 单层"
 _c.state["dungeon_section"] = 51
 assert D.floors_of(_c)[0] == "60001_00000", "51 的锚定不能被破坏"
 print("④ 楼层链 OK：2001/2010/2022/二层链(3201→%s)/3601/8001/51 全对"

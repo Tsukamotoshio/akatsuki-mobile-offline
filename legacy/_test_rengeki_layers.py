@@ -66,6 +66,9 @@ B._player_combat_attr = lambda conn, order, attr: 100.0
 #   3 个普通 Hit（1500）→ 两次打空各消耗 1 层（HP 停 1）→ 第 6 Hit 真正打倒。
 # ---------------------------------------------------------------------------
 c = make_conn(2)
+# 2026-10-27 wa305：連撃按 Hit 扣**目标** CP；原版 CP_INIT 已回到 25，
+# 先把目标（Order 1）CP 给足 100，验证 6×10 的消耗本身。
+c.state["cp"][1] = 100
 hps, hp_after = [2000], {1: 2000}
 dmg_float, role_upd = {1: 0}, {}
 total = B._apply_rengeki(c, 0, 1, hps, hp_after, dmg_float, role_upd)
@@ -185,10 +188,12 @@ for _idx, _cnt in ((0, 2), (1, 3)):
     _st = st_of(it, 12311)
     assert _st["status_change"] == 3, (_idx, it)
     assert _st["status"]["event_counter"] == _cnt, (_idx, it)
-# 总结：最后一次回避后层数归零（Remove），随后真正打倒
+# 总结：最后一次回避后层数归零（Remove），随后真正打倒。
+# 2026-10-24 用户口径：击杀那一下飘**完整伤害**（per=500），不再按剩余
+# 1 HP 截成 -1。
 it3 = rg[2]["attackees_info"]["1"]
 assert st_of(it3, 12311)["status_change"] == 2, it3
-assert it3["diff_hp"] == -1, it3
+assert it3["diff_hp"] == -500, it3
 assert c5.state["enemy_survive"]["1"]["left"] == 0
 assert c5.state["enemy_survive"]["1"]["add"] == 12311
 print("R5 OK：主攻击(132211)+2 轮短攻击(8076)+总结=3 个追加 info；"
@@ -235,9 +240,9 @@ for _idx, _cnt in ((0, 2), (1, 3), (2, 4), (3, 5)):
     _st = st_of(_it, 12311)
     assert _st["status_change"] == 3, (_idx, _it)
     assert _st["status"]["event_counter"] == _cnt, (_idx, _it)
-# 第 5 段：层数归零（Remove）；第 6 段：真正打倒（-1，无状态）
+# 第 5 段：层数归零（Remove）；第 6 段：真正打倒（飘完整 500，无状态）
 assert st_of(rg6[4]["attackees_info"]["1"], 12311)["status_change"] == 2
-assert rg6[5]["attackees_info"]["1"]["diff_hp"] == -1
+assert rg6[5]["attackees_info"]["1"]["diff_hp"] == -500
 assert "status" not in rg6[5]["attackees_info"]["1"]
 assert c6.state["enemy_survive"]["1"]["left"] == 0
 print("R6 OK：默认全部 6 Hit 逐击（追加用普通攻击 8076）；"

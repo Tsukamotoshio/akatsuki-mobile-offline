@@ -170,16 +170,19 @@ def _orbment_ep(rid, orbment, conn):
     return total
 
 
-def player_attrs(conn, rid, uid=None):
+def player_attrs(conn, rid, uid=None, rd=None, apply_test=True):
     """复刻 RoleData.ConstructRole（SetBaseRole/SetRoleGrow/SetRoleFormula）。
 
+    rd 给了就直接用（player_data.role_def 生成测试阵容 attribute 时避免
+    递归调用）；apply_test=False 时不叠加 test_lineup 覆盖。
     返回 {RoleAttribute(int): int}；拿不到角色行时返回 None。"""
     T = _tables()
-    try:
-        import player_data as PD
-        rd = PD.role_def(int(rid), conn, uid)
-    except Exception:
-        rd = None
+    if rd is None:
+        try:
+            import player_data as PD
+            rd = PD.role_def(int(rid), conn, uid)
+        except Exception:
+            rd = None
     if not rd:
         return None
     level = int(rd.get("level") or 1)
@@ -263,6 +266,36 @@ def player_attrs(conn, rid, uid=None):
                 rate = 0.7
         _apply(attr, base, _get_attrs(er[2:], lv - lvmin), rate)
 
+    # 原生随机词条（eq_extra_attr）：客户端 SetRoleFormula 在
+    # equipmentItem.GetAttrs() 之后调用 item.GetEqExtraAttrs()。
+    # role_def 的 equipment_item 用 attrs（复数）；旧账本/其它调用方可能
+    # 用 attr（单数），两处都读。属性 id 19=クリティカル率（flat）、
+    # 24=ダメージ%、26=被ダメージ%、21=クリティカルダメージ 不在
+    # _base_attrs 里，首次出现时补默认值。
+    for _k, _item in (rd.get("equipment_item") or {}).items():
+        if not isinstance(_item, dict):
+            continue
+        _ia = _item.get("attr")
+        if not isinstance(_ia, dict):
+            _ia = _item.get("attrs")
+        if not isinstance(_ia, dict):
+            continue
+        _ex = _ia.get("eq_extra_attr")
+        if not isinstance(_ex, dict):
+            continue
+        for _rec in (_ex.get("attrs") or {}).values():
+            try:
+                _aid = int(_rec.get("id") or 0)
+                _vt = int(_rec.get("value_type") or 1)
+                _val = float(_rec.get("value") or 0)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if _aid <= 0 or not _val:
+                continue
+            if _aid not in attr:
+                attr[_aid] = 100.0 if _aid == 24 else 0.0
+            _add(attr, base, _aid, _vt, _val)
+
     # 石英（quartz 数组 = item id；quartz_lv 缺省 0，class15 按 enhanced 扣 LvMin）
     qlv = list(rd.get("quartz_lv") or [])
     for i, qid in enumerate(rd.get("quartz") or []):
@@ -298,6 +331,20 @@ def player_attrs(conn, rid, uid=None):
                 _add(attr, base, int(it.get("id") or 0),
                      int(it.get("value_type") or 1),
                      float(it.get("value") or 0))
+    except Exception:
+        pass
+    # ── 计算器测试阵容：只覆盖本次属性计算（不写 role_lv/设计表）──
+    try:
+        if conn is not None and apply_test:
+            _tl = conn.state.get("test_lineup") or {}
+            _e = ((_tl.get("members") or {}).get(str(int(rid)))
+                  if _tl.get("active") else None)
+            if _e:
+                for k, v in (_e.get("attrs") or {}).items():
+                    try:
+                        attr[int(k)] = int(round(float(v)))
+                    except (TypeError, ValueError):
+                        continue
     except Exception:
         pass
     return {k: int(v) for k, v in attr.items()}

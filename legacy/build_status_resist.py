@@ -56,6 +56,26 @@ def main():
             if key not in best or it["chance"] > best[key]["chance"]:
                 best[key] = it
         groups[str(g)] = list(best.values())
+    # 2026-10-25 用户提供的月曜BOSS(990300 / 组 200651)有効率覆盖。
+    # status_resist.json 的 chance = **有効率%**（战斗侧再用 100-chance
+    # 当抵抗率，见 battle._status_resist_chance）。
+    ovp = os.path.join(HERE, "status_resist_overrides.json")
+    if os.path.exists(ovp):
+        with io.open(ovp, encoding="utf-8") as f:
+            ov = json.load(f)
+        _case_for = {703: 1088, 200001: 1056, 199999: 262, 200000: 0}
+        for gid, mp in ((ov or {}).get("groups") or {}).items():
+            rows = groups.setdefault(str(gid), [])
+            by_id = {int(it["id"]): it for it in rows}
+            for sid_s, ch in (mp or {}).items():
+                sid = int(sid_s)
+                ch = int(ch)
+                if sid in by_id:
+                    by_id[sid]["chance"] = ch
+                else:
+                    rows.append({"id": sid, "case": _case_for.get(sid, 0),
+                                 "ctx": 0, "chance": ch})
+        print("状态抗性覆盖", ovp)
     roles = {}
     for rid, r in RO.items():
         try:

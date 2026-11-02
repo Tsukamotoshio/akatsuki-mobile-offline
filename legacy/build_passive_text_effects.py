@@ -186,6 +186,59 @@ def _action_end_cp_effects(text):
     return direct, low
 
 
+_RE_TURN_CP = re.compile(r"毎ターンCP\s*[+＋]\s*(\d+)")
+_RE_TURN_CP_BELOW = re.compile(r"行動開始時にCPが\s*(\d+)\s*未満")
+
+
+def _turn_cp_effects(text):
+    """「毎ターンCP+N」+「行動開始時にCPがN未満」条件（制圧準備/バレットレイン）。"""
+    cp = 0
+    below = 0
+    for line in text.split("\n"):
+        m = _RE_TURN_CP.search(line)
+        if m:
+            cp = max(cp, int(m.group(1)))
+        m = _RE_TURN_CP_BELOW.search(line)
+        if m:
+            below = max(below, int(m.group(1)))
+    return cp, below
+
+
+_RE_HURT_SELF = re.compile(
+    r"ダメージを受ける度にAT\s*[+＋]\s*(\d+)\s*/\s*CP\s*[+＋]\s*(\d+)")
+_RE_HURT_SELF_CP = re.compile(r"ダメージを受ける度にCP\s*[+＋]\s*(\d+)")
+
+
+def _on_hurt_self_effects(text):
+    """「ダメージを受ける度にAT+N/CP+M」（精度向上 4 条等）。"""
+    at = 0
+    cp = 0
+    for line in text.split("\n"):
+        m = _RE_HURT_SELF.search(line)
+        if m:
+            at = max(at, int(m.group(1)))
+            cp = max(cp, int(m.group(2)))
+            continue
+        m = _RE_HURT_SELF_CP.search(line)
+        if m:
+            cp = max(cp, int(m.group(1)))
+    return at, cp
+
+
+_RE_ENEMY_PROC = re.compile(
+    r"(\d+)%の確率で戦場の敵全体の戦闘不能回避効果"
+    r"(?:（[^）]*）)?を解除するとともにCP\s*[-−]\s*(\d+)")
+
+
+def _enemy_scope_proc(text):
+    """敵全体被動的第 2 条：クラフト伤害/目标回避时概率清回避+敌CP-N。"""
+    m = _RE_ENEMY_PROC.search(text)
+    if not m:
+        return None
+    return {"chance": int(m.group(1)), "cp": int(m.group(2)),
+            "clear_survive": 1}
+
+
 _RE_DMG_ENEMY_CP = re.compile(
     r"ダメージ与える時、対象の敵のCP\s*[-−]\s*(\d+)、"
     r"自身にAT\s*[+＋]\s*(\d+)")
@@ -503,6 +556,19 @@ def main():
             ent["action_end_cp"] = _ecp
         if _ecpl:
             ent["action_end_cp_low"] = _ecpl
+        _tcp, _tcpl = _turn_cp_effects(text)
+        if _tcp:
+            ent["turn_cp"] = _tcp
+        if _tcpl:
+            ent["turn_cp_below"] = _tcpl
+        _ha, _hc = _on_hurt_self_effects(text)
+        if _ha:
+            ent["on_hurt_self_at"] = _ha
+        if _hc:
+            ent["on_hurt_self_cp"] = _hc
+        _eprc = _enemy_scope_proc(text)
+        if _eprc:
+            ent["enemy_proc"] = _eprc
         _edc, _ehc = _enemy_cp_effects(text)
         if _edc:
             ent["on_damage_enemy_cp"] = _edc

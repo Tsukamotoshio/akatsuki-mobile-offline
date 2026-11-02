@@ -192,19 +192,31 @@ for _t in B._alive_player_orders(c):
 print("G9b OK：fixmode enemy 500 → 敌方抢S固定 500")
 
 # G10：敌方 debuff 进 pstatus + 513（不再被下一个攻击包清掉）
+# 2026-10-25：技能 5 是自身/队伍向（cast=63），不适合验证"敌方 debuff"；
+# 改用真实敌方妨害 コバルトスフィア 164（power=0、附封魔 105 + ADF-25% 123），
+# 顺便核对辅助技不造成伤害。
 c = make_conn()
 efo = B.enemy_first_order(c)
+c.state["battle_mobs"]["resist"] = {"105": 0, "123": 0}
+c.state["passive_fx"] = {}
+c.state["pstatus"] = {}
+c.state["at_bonus_queue"] = [2, 2, 2, 2]
+c.state.pop("at_bonus_done_order", None)
 c.pushes.clear()
+c.state["mob_hp"] = [50000.0]
+_mob_hp0 = c.state["mob_hp"][0]
 strs = [json.dumps([1]), json.dumps([efo + 1]),
-        json.dumps(5), json.dumps({"x": 7, "y": 4})]
+        json.dumps(164), json.dumps({"x": 7, "y": 4})]
 assert B.on_player_attack(c, strs)
 seq = (c.state.get("pstatus") or {}).get(str(efo)) or []
-assert any(int(it.get("id") or 0) == 5 for it in seq), seq
+assert any(int(it.get("id") or 0) == 105 for it in seq), seq
 p513 = [p for p in c.pushes
         if p[1] and p[1][0] and p[1][0][0] == 513]
 assert p513, "敌方 debuff 应推 S_STATUS 513"
 assert any("t-100128" in "".join(p[3][0] if p[3] else [])
            for p in p513), p513
-print("G10 OK：敌方 debuff 5 进 pstatus + 513（%d 条）" % len(p513))
+assert c.state["mob_hp"][0] == _mob_hp0, c.state["mob_hp"]
+print("G10 OK：コバルトスフィア 164 无伤害 + 封魔进 pstatus + 513（%d 条）"
+      % len(p513))
 
 print("ALL OK — GM 测试战斗属性 / 固定伤害 / 固定模式 / 敌方 debuff")

@@ -124,7 +124,8 @@ print("③c 多层 OK：5003(上) -> %d 层；5005(究) -> %d 层（%s）"
       % (len(fl8), len(fl9), "/".join(x[:5] for x in fl9[:3])))
 
 # S_ENTER 进本：floor_payload 用池图；换 section 新一局重抽
-c6 = FakeConn()
+# （2026-10-30 安全审计：S_ENTER 会校验探索地解锁，测试用已通关标记放行）
+c6 = FakeConn({"dgn_cleared": [5031, 5032]})
 H.h_dungeon(c6, [], [], [[0], [12, 5031]], [])
 assert c6.state.get("dungeon_section") == 5031
 assert c6.state.get("dungeon_instance") == 12

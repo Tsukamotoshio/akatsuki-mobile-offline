@@ -3,6 +3,18 @@
 import os, sys, json, io
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from peek_quest import table
+
+# 2026-10-31 用户：世界/工会目标档位下调（与
+# tools/challengefix/apply_challenge_thresholds.py 保持一致）。
+# design 基础包仍是官服旧档位，重导时用这套覆盖，避免旧值被写回。
+THRESHOLDS = {
+    11: (3000, 7999), 12: (8000, 19999), 13: (20000, 39999),
+    14: (40000, 69999), 15: (70000, 99999), 16: (100000, 2000000000),
+    111: (300, 599), 112: (600, 1199), 113: (1200, 1999),
+    114: (2000, 2999), 115: (3000, 3999), 116: (4000, 5499),
+    117: (5500, 6999), 118: (7000, 7999), 119: (8000, 2000000000),
+}
+
 _, T = table("challenge_reward")
 fight = None
 share = []
@@ -20,6 +32,8 @@ for rid in sorted(T.keys(), key=lambda x: int(x)):
         cnt = int(cnts[i] or 0)
         if iid > 0 and cnt > 0:
             items.append([iid, cnt])
+    if int(rid) in THRESHOLDS:
+        lower, upper = THRESHOLDS[int(rid)]
     block = {"id": int(rid), "lower": lower, "upper": upper, "items": items}
     if typ == 4 and fight is None:
         fight = items

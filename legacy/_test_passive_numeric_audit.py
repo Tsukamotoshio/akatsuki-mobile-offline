@@ -72,7 +72,10 @@ print("P4 授予状态列表按条件处理 OK")
 c, _ = P._setup(201)
 P._inject(c, 201, 120177)
 fx = B._fx_role(c, 0) or {}
-assert int(fx.get("crit_extra") or 0) == 500, fx
+# wa226：味方全体の case1080 记在 aura（持有者自己也算 aura）
+_pt = B._fx_party_at(c, 0) or {}
+assert int((fx.get("crit_extra") or 0)
+           + (_pt.get("crit_extra") or 0)) == 500, (fx, _pt)
 print("P5 120177 暴伤 = 500（100+200+200）OK")
 
 # 1238271 クロノスガーデン・SP：自身 -20% + 仔猫の領域 -100%

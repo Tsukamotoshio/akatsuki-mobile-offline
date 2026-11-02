@@ -159,8 +159,32 @@ def _group_payload(conn, gid, st):
     }
 
 
+def _grant_daily_friend_points(conn):
+    """在线版每日友情点（JST 06:00 周期，SAVE_KEYS 防重复）。"""
+    try:
+        import server_config as SC
+        if not (SC.ONLINE or SC.ONLINE_RULES):
+            return 0
+        amount = int(getattr(SC, "FRIEND_POINT_DAILY", 0) or 0)
+        if amount <= 0:
+            return 0
+        day = _cycle_index()
+        st = conn.state.get("friend_point_daily")
+        if isinstance(st, dict) and int(st.get("day") or 0) == day:
+            return 0
+        conn.state["friend_point_daily"] = {"day": day}
+        import currency as CUR
+        CUR.grant(conn, 48, amount)
+        GS.log("> [友情点] 每日 +%d（JST 06:00 周期）" % amount)
+        return amount
+    except Exception as e:
+        GS.log("! [友情点] 每日发放失败：%s %s" % (type(e).__name__, e))
+        return 0
+
+
 def sync_json(conn):
     """SyncRply 的 JSON 串。"""
+    _grant_daily_friend_points(conn)
     st = _roll(conn)
     payload = [_group_payload(conn, gid, st) for gid in GROUPS
                if str(gid) in (data().get("groups") or {})]

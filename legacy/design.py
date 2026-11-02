@@ -14,6 +14,8 @@ design_data.json 由 build_design_json.py 从 webroot/design 里导出（终版�
 import json
 import os
 
+import server_config as SC
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _DATA = None
 
@@ -173,6 +175,124 @@ def _send_to_grancel_airport(conn):
         _log("! [出航] 120133 送王都失败：%s %s" % (type(e).__name__, e))
 
 
+def _as_int_list(v):
+    if isinstance(v, (list, tuple)):
+        return [int(x) for x in v if str(x).lstrip("-").isdigit() and int(x)]
+    try:
+        n = int(v or 0)
+        return [n] if n else []
+    except (TypeError, ValueError):
+        return []
+
+
+def _cquest_ok(conn, t):
+    """在线安全：触发器自带的 _cQuest* 条件是否真的成立。
+
+    conditions.eval_trigger_conds 对 Ctype2/3 旧版一律返回 False（那是
+    mock 早期没有步骤游标时的占位）；这里按客户端 CheckCompletedStep /
+    CheckPendingStep 的真实语义求值。
+    """
+    if not t.get("_cQuestEnabled"):
+        return True
+    ct = int(t.get("_cQuestCtype") or 1)
+    st_req = int(t.get("_cQuestStatus") or 0)
+    step = int(t.get("_cQuestStep") or 0)
+    for qid in _as_int_list(t.get("_cQuestId")):
+        q = (conn.state.get("quests") or {}).get(str(qid)) or {}
+        st = int(q.get("status") or 0)
+        pend = int(q.get("pending_step") or 0)
+        comp = int(q.get("completed_step") or 0)
+        if ct == 1:
+            good = (st == st_req)
+        elif ct == 2:
+            good = (st == 3 and (pend == step if step else True))
+        elif ct == 3:
+            good = (st == 3 and pend == 0 and comp == step)
+        elif ct == 4:
+            good = (st == 4 or comp >= step)
+        else:
+            good = False
+        if not good:
+            return False
+    return True
+
+
+def _cquest_mob_ok(conn, t):
+    """在线安全：_cQuestMob 讨伐计数条件（客户端不能伪造）。"""
+    if not t.get("_cQuestMobEnabled"):
+        return True
+    qid = int(t.get("_cQuestMobQuestId") or 0)
+    q = (conn.state.get("quests") or {}).get(str(qid)) or {}
+    km = ((q.get("pending_step_data") or {}).get("killed_mobs") or {})
+    for i in (1, 2, 3):
+        mid = int(t.get("_cQuestMob%dId" % i) or 0)
+        cnt = int(t.get("_cQuestMob%dCount" % i) or 0)
+        if mid and cnt > 0 and int(km.get(str(mid)) or 0) < cnt:
+            return False
+    return True
+
+
+def client_trigger_allowed(conn, tid):
+    """客户端直接上报的触发器是否允许执行服务器侧动作。
+
+    线上客户端可被改包，不能凭“tid 存在”就执行：
+      * 任务接取/推进/完成必须与当前任务状态、步骤、讨伐计数一致；
+      * 只带奖励（角色/经验/礼盒）的触发器只能由服务器在任务完成时执行，
+        客户端直接发送一律拒绝。
+    纯演出触发器（没有状态类动作）放行，避免影响 AVG/面板。
+    """
+    # 2026-10-30 用户口径：本任务只改开发版/在线版；离线版保持旧行为
+    # （不做客户端上报校验，GM/调试链路也不受影响）。
+    import server_config as _SC
+    if not _SC.ONLINE_RULES:
+        return True
+    t = trigger(tid)
+    if not t:
+        return True
+    qid = int(t.get("_aQuestId") or 0)
+    atype = int(t.get("_aQuestAtype") or 0)
+    step = int(t.get("_aQuestStep") or 0)
+    if qid:
+        import quests as Q
+        st = Q.status(conn, qid)
+        if atype == 2:                      # 接取
+            if st in (3, 4):
+                return False
+            import conditions as C
+            return bool(C.can_start(conn, qid))
+        if atype == 3:                      # 推进
+            if st != 3 or not _cquest_ok(conn, t) \
+                    or not _cquest_mob_ok(conn, t):
+                return False
+            cur = Q.pending_of(conn, qid)
+            if not cur:
+                cur = int((conn.state.get("q%s" % qid) or {}).get("step") or 0)
+            # 防止一次跳多步；正常推进只允许“当前步 → 下一步”。
+            if step and cur and step > cur + 1:
+                return False
+            return True
+        if atype == 1:                      # 完成
+            if st != 3 or not _cquest_ok(conn, t) \
+                    or not _cquest_mob_ok(conn, t):
+                return False
+            sc = int((quest(qid) or {}).get("_stepCount") or 1)
+            if (not t.get("_cQuestEnabled") and sc > 1
+                    and Q.completed_of(conn, qid) < sc - 1):
+                return False
+            return True
+        # 其它 atype（4 等）在 exec_trigger 里没有任务动作——只放行
+        # 纯演出；带奖励动作的仍拒绝（客户端不能凭空领奖）。
+        if (t.get("_aRoleEnabled") or t.get("_aGiftboxEnabled")
+                or t.get("_aLevelXpEnabled")):
+            return False
+        return True
+    # 没有任务动作、却直接发角色/经验/礼盒的，只有服务器完成奖励时才会执行。
+    if (t.get("_aRoleEnabled") or t.get("_aGiftboxEnabled")
+            or t.get("_aLevelXpEnabled")):
+        return False
+    return True
+
+
 def exec_trigger(conn, tid, fired_by="server"):
     """执行一个触发器的服务器侧动作（任务状态/角色/经验/礼盒）。
 
@@ -185,6 +305,10 @@ def exec_trigger(conn, tid, fired_by="server"):
     t = trigger(tid)
     if not t:
         _log("! design.exec_trigger: trigger %s 不存在" % tid)
+        return False
+    if fired_by == "client" and not client_trigger_allowed(conn, tid):
+        _log("! [安全] 客户端触发 %s 被拒（任务状态/步骤/奖励条件不成立）"
+             % tid)
         return False
     did = False
     # ③⁸⁰ 続13：记录 quest 304 步3 的分歧（ティータ 130432 / ティオ 130430）。
@@ -219,6 +343,10 @@ def exec_trigger(conn, tid, fired_by="server"):
                 # "窗口 1"（无 pending + completed==1）。客户端完成信号
                 # 95509/95519 的条件是 CheckCompletedStep——只 Start 会卡在
                 # pending1（实机 2026-10-16：点开聊天后引导不消失）。
+                # 考点开场 AVG 的尾触发器正常到达 → 清掉「再点 5003 直接
+                # 接取 + 弹面板」的恢复标记（见 quests.EXAM_INTRO_RETRY_SECONDS）。
+                if int(tid or 0) == 110227:
+                    conn.state.pop("exam_intro", None)
                 if qid in Q.TUTORIAL_WINDOW_QUESTS:
                     began = Q.start_tutorial_windowed(conn, qid, "聊天/社区教程")
                 else:
@@ -442,7 +570,7 @@ def exec_trigger(conn, tid, fired_by="server"):
     return did
 
 
-def fire_trigger(conn, tid, exec_server=True):
+def fire_trigger(conn, tid, exec_server=True, fired_by="server"):
     """推 [1, tid] 给客户端（它自己跑表现类动作）+ 执行服务器侧动作。
 
     ★ 2026-10-19（用户实报 451 步2"点好几下没反应，然后就跳过了"）：
@@ -455,13 +583,35 @@ def fire_trigger(conn, tid, exec_server=True):
     """
     import quests as Q
     t = trigger(tid) or {}
+    if fired_by == "client" and not client_trigger_allowed(conn, tid):
+        _log("! [安全] 客户端触发 %s 被拒（任务状态/步骤/奖励条件不成立）"
+             % tid)
+        return False
+    # 2026-10-31：无限之塔入口 trigger 724 只在 quest 204 完成后开放。
+    # 仅在线/开发版生效；离线版保持冻结基线。
+    if SC.ONLINE_RULES and int(tid or 0) == 724:
+        try:
+            import endless_tower as _ET
+            if not _ET.entry_unlocked(conn):
+                _log("· [无限之塔] 入口未开放（quest %s 未完成）-> 忽略 724"
+                     % _ET.ENTRY_QUEST)
+                return False
+        except Exception:
+            pass
     if exec_server and t.get("_aAvgEnabled") and t.get("_aQuestEnabled"):
         Q.push_trigger(conn, tid)
-        exec_trigger(conn, tid)
-        return
+        if fired_by == "client":
+            exec_trigger(conn, tid, fired_by="client")
+        else:
+            exec_trigger(conn, tid)
+        return True
     if exec_server:
-        exec_trigger(conn, tid)
+        if fired_by == "client":
+            exec_trigger(conn, tid, fired_by="client")
+        else:
+            exec_trigger(conn, tid)
     Q.push_trigger(conn, tid)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -591,6 +741,35 @@ def scene_trigger_for_step(qid, n):
     if not cands:
         return 0
     first_tid, first_avg = cands[0]
+    # ★ 2026-10-26（用户：303「ツァイス支部の応援要請(2)」1/3、2/3 卡住）：
+    #   同一步的多个 Ctype3 场景里，排在前面的可能是**别的任务**的共用场景
+    #   （AVG 数据里内嵌的尾触发器指向别的 quest）：
+    #     303 步1 的 130326/AVG 10059 尾 = 126430（quest 264 步1）；
+    #     303 步2 的 130329/20098 尾 = 130338（quest 25224 步1）…
+    #   客户端播完 AVG 自查尾触发器时，那些任务已完成/不是当前任务 →
+    #   不上报 → 场景守卫挂 30 秒，玩家再点光点才靠 between 兜底推进
+    #   （实机："1/3 卡住" 20:54:55→20:56:32、"2/3 卡住" 20:56:34→…）。
+    #   处理：若首候选的 AVG 尾指向**别的任务**，改选"尾正好推进本任务本步"
+    #   的候选（尾 = _aQuestId 本方 / atype3 / cStep=n）。全表扫描确认只有
+    #   303 命中（其余共用场景 555/556/10518/25322-4 没有本任务候选，
+    #   保持旧行为）。
+    _fa_tail = int((graph.get(first_avg) or {}).get("tail") or 0)
+    _fa_tt = trigger(_fa_tail) or {}
+    try:
+        _fa_q = int(_fa_tt.get("_aQuestId") or 0)
+    except (TypeError, ValueError):
+        _fa_q = 0
+    if _fa_q and _fa_q != int(qid):
+        for tid, avg in cands[1:]:
+            _tail = int((graph.get(avg) or {}).get("tail") or 0)
+            _tt = trigger(_tail) or {}
+            try:
+                if (int(_tt.get("_aQuestId") or 0) == int(qid)
+                        and int(_tt.get("_aQuestAtype") or 0) == 3
+                        and int(_tt.get("_cQuestStep") or 0) == int(n)):
+                    return tid
+            except (TypeError, ValueError):
+                continue
     if first_avg == 29024:
         for tid, avg in cands[1:]:
             if avg == 29024:

@@ -27,7 +27,10 @@
   Q4 after_story_battle(60301) → [1,130210]，且不推 50100（防双播）；
   Q5 after_story_battle(60302) → [1,130211]，步 7；
   Q6 _fire_done_scene_without_plate(302,7/9) 不推任何场景；
-  Q7 STORY_BATTLE_CHECK 映射存在。
+  Q7 STORY_BATTLE_CHECK 映射存在；
+  Q8 步1 进行中场景与完成场景同 AVG → 推场景后补完成窗口；
+  Q9-Q12 2026-10-26 "剧情战斗打了两遍"：结算→收尾链窗口内点光点
+    不重播 50099；窗口结束后可正常补播；收尾结束清除标记。
 """
 import os
 import sys
@@ -136,6 +139,56 @@ assert [1, 130202] in triggers(c), c.pushes      # 先播场景（此时仍是 p
 assert (530, [302, 1]) in quest_pushes(c), c.pushes
 q = c.state["quests"]["302"]
 assert q["pending_step"] == 0 and q["completed_step"] == 1, q
-print("Q8 步1 进行中场景同 AVG -> 推 130202 后补 530 CompleteStep(1) OK")
+# ★ 2026-10-26（用户重玩 302："第一步的剧情动画播了2遍"）：进行中场景
+#   130202 与完成场景 130226 是同一段 AVG 10048。只播一次，完成场景必须
+#   记进"已播名单"，否则 set_step(2) 里的补播会再来一遍。
+assert 130226 in (c.state.get("fired_interact_triggers") or []), c.state
+c.pushes.clear()
+Q.set_step(c, 302, 2)                 # 客户端 130227 尾触发器 → 第2步
+assert [1, 130226] not in triggers(c), c.pushes
+print("Q8 步1 进行中场景同 AVG -> 推 130202 后补 530 CompleteStep(1)，"
+      "完成场景 130226 不重播 OK")
+
+
+# Q9/Q10 2026-10-26 用户实报"剧情战斗打了两遍"：步5 的进行中场景 50099
+#   已经在开战前播过，战斗胜利结算到收尾链（最长 5s）之间再点 53205，
+#   不能重播 50099（否则 AVG 尾 60301 再开一场）。
+import time as _time
+
+
+def _q302_step5_fired():
+    st = qstate(5, 4)
+    st["quests"]["302"]["pending_scene_fired"] = 5
+    st["quests"]["302"]["pending_scene_at"] = _time.time() - 999
+    return st
+
+
+# Q9 收尾链进行中（story_battle_clearing）→ 点光点不重播
+c = FakeConn(_q302_step5_fired())
+c.state["story_battle_clearing"] = 60301
+assert Q.on_district_marker(c, 53205) is True
+assert [1, 50099] not in triggers(c), c.pushes
+print("Q9 结算→收尾链窗口内点 53205 -> 不重播 50099（不二次开战）OK")
+
+# Q10 战斗已开未收尾（story_battle_trigger）→ 同样不重播
+c = FakeConn(_q302_step5_fired())
+c.state["story_battle_trigger"] = 60301
+assert Q.on_district_marker(c, 53205) is True
+assert [1, 50099] not in triggers(c), c.pushes
+print("Q10 story_battle_trigger 占位中 -> 不重播 50099 OK")
+
+# Q11 窗口结束后再点 -> 正常补播（读档/重进客户端的重来路径不能堵死）
+c = FakeConn(_q302_step5_fired())
+assert Q.on_district_marker(c, 53205) is True
+assert [1, 50099] in triggers(c), c.pushes
+print("Q11 窗口结束后点 53205 -> 正常补播 50099 OK")
+
+# Q12 _after_story_battle 收尾后清掉窗口标记
+import battle as B
+c = FakeConn(qstate(5, 4))
+c.state["story_battle_clearing"] = 60301
+B._after_story_battle(c, 60301)
+assert "story_battle_clearing" not in c.state, c.state
+print("Q12 _after_story_battle 结束清除 story_battle_clearing OK")
 
 print("ALL OK")

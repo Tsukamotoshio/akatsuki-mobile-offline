@@ -67,7 +67,7 @@ try:
 finally:
     B._hit_attr = _orig_attr
 
-# T3：毒 6% / 炎伤 8% / 冻结 10%，在**被异常者行动结束**时各一次
+# T3：毒 8% / 炎伤 8% / 冻结 6%，在**被异常者行动结束**时各一次
 c, efo = battle()
 c.state["mob_hp"] = [1000.0]
 B.gm_apply_status(c, 101, 3, orders=[efo])
@@ -78,15 +78,17 @@ c.pushes.clear()
 # wa179b：DoT 按**最大 HP**算；测试单位的设计 MaxHp 不一定是 1000，
 # 从 _enemy_base_attrs 取真实上限，别把 760 写死。
 _mx = int(B._enemy_base_attrs(c, efo).get(2) or 1000)
-_dmg = sum(max(1, int(round(_mx * p / 100.0))) for p in (6, 8, 10))
+_pcts = (B.STATUS_DOT_PCT[1046], B.STATUS_DOT_PCT[1047],
+         B.STATUS_DOT_PCT[1048])
+_dmg = sum(max(1, int(round(_mx * p / 100.0))) for p in _pcts)
 _exp = max(1, 1000 - _dmg)
 B._status_tick(c, efo)
 assert int(c.state["mob_hp"][0]) == _exp, (c.state["mob_hp"], _mx, _dmg)
 assert count(c, 224) >= 1, count(c, 224)   # 血条直接更新
 assert B._status_has_case(c, efo, 1048)
 assert B._action_block_status(c, efo)[0] == 1048
-print("T3 OK：行动结束毒6%%+炎伤8%%+冻结10%%（MaxHp %d，1000→%d，224 更新）；"
-      "冻结仍无法行动" % (_mx, _exp))
+print("T3 OK：行动结束毒%s%%+炎伤%s%%+冻结%s%%（MaxHp %d，1000→%d，224 更新）；"
+      "冻结仍无法行动" % (_pcts[0], _pcts[1], _pcts[2], _mx, _exp))
 
 # T4：封技/封魔/气绝/睡眠/冻结/石化 → 213 旗标
 c, efo = battle()

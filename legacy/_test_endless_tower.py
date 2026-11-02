@@ -67,7 +67,21 @@ call(c, 2, [])
 p = last(c, R.C_ENDLESS_TOWER)
 assert p[3][0] == [4098], p
 assert p[3][1][0] == 0 and p[3][1][1] >= 1, p
-print("T2 OK：Sync -> 4098 %s（BuyApTimes>=1）" % (p[3],))
+# 2026-10-31：Sync 必须把第一层 quest 60501 预接取，否则客户端
+# CheckTopStage 取不到 browsable 层 → _topStage=null → NRE → 永久 loading。
+assert Q.started(c, 60501), Q.status(c, 60501)
+print("T2 OK：Sync -> 4098 %s（BuyApTimes>=1）+ 预接取 quest 60501" % (p[3],))
+
+# T2b 已通 1-9 层（线上 AkatsukiTest 实测档）：Sync 要预接取第 10 层 60510，
+# 否则面板把第 10 层判成 Unstartable → 无法继续（TowerStageInfo 锁住）。
+c2 = FakeConn()
+q = Q._qstate(c2)
+for i in range(1, 10):
+    q[str(60500 + i)] = {"id": 60500 + i, "status": 4}
+call(c2, 2, [])
+assert Q.started(c2, 60510), Q.status(c2, 60510)
+assert not Q.started(c2, 60511)
+print("T2b OK：1-9 层已完成 → Sync 预接取第 10 层 quest 60510")
 
 # ---- T3 StartStage ---------------------------------------------------------
 c = FakeConn()
@@ -105,4 +119,40 @@ p = last(c, R.C_ENDLESS_TOWER)
 assert p[3][0] == [4097] and p[3][1] == [15], p
 print("T7 OK：扫荡 -> 4097 [15]（OnFail 关 loading）")
 
+# ---- T8 入口门控：quest 204 完成后才开放 trigger 724 ----------------------
+import handlers as H          # noqa: E402
+import design as D            # noqa: E402
+import server_config as SC    # noqa: E402
+
+# 门控只对在线/开发版生效（离线版冻结）；测试里显式打开。
+_old_rules = SC.ONLINE_RULES
+SC.ONLINE_RULES = True
+
+# T8a 204 未完成：h_trigger 724 -> ACK 0（客户端不执行 ShowPanel）
+c = FakeConn()
+H.h_trigger(c, [[256], [724]], None, [], None)
+ack = [p for p in c.pushes if p[0] == R.C_TRIGGER][-1]
+assert ack[1] == [[512], [0, 724]], ack
+assert not ET.entry_unlocked(c)
+print("T8a OK：quest 204 未完成 -> 724 ACK 0（无限之塔入口不开放）")
+
+# T8b 204 已完成：ACK 1
+c = FakeConn()
+Q._qstate(c)["204"] = {"id": 204, "status": 4}
+assert ET.entry_unlocked(c)
+H.h_trigger(c, [[256], [724]], None, [], None)
+ack = [p for p in c.pushes if p[0] == R.C_TRIGGER][-1]
+assert ack[1] == [[512], [1, 724]], ack
+print("T8b OK：quest 204 已完成 -> 724 ACK 1（入口开放）")
+
+# T9 服务器主动 fire_trigger(724) 同样受门控
+c = FakeConn()
+assert D.fire_trigger(c, 724) is False and not c.pushes
+c = FakeConn()
+Q._qstate(c)["204"] = {"id": 204, "status": 4}
+assert D.fire_trigger(c, 724) is True
+assert any(p[0] == R.C_TRIGGER for p in c.pushes)
+print("T9 OK：fire_trigger(724) 也只在 quest 204 完成后推送")
+
+SC.ONLINE_RULES = _old_rules
 print("ALL OK")

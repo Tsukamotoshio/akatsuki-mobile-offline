@@ -58,7 +58,11 @@ def main():
         # 1=自身/我方  2=敌方  3=两边都有
         kind = 0 if not (ally or enemy) else (
             3 if (ally and enemy) else (1 if ally else 2))
-        out[str(sid_i)] = [rng, self_only, kind]
+        # 2026-10-24：第 4 位 = design `_plusRoleRng`（1=射程再加角色 RNG）。
+        # 客户端 DesignSkillRow.PlusRoleRng 参与射程计算；旧表只导出 _rng，
+        # 导致同一 RNG 的角色实际射程不同/偏短（用户第 4 条实报）。
+        plus = int(row.get("_plusRoleRng") or 0)
+        out[str(sid_i)] = [rng, self_only, kind, plus]
     with io.open(OUT, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
     print("skill_range.json：%d 行 -> %s（%.1f KB）"

@@ -69,6 +69,10 @@ def _auto_ready(c):
     c.state["pstatus"] = {}
     efo = B.enemy_first_order(c)
     c.state["atb"] = [[0, 100, 0, 0], [efo, 10, 90, 1]]
+    # wa264 起自动战斗「先走位、射程内才打」：把 Order0 放到敌人相邻格，
+    # 否则远距离回合只走位、不造成伤害（本用例测的是命中后的被动）。
+    _ep = B._enemy_pos(c, efo)
+    c.state["player_pos_by_order"] = {"0": (_ep[0], max(0, _ep[1] - 1))}
 
 
 class _Wrap:

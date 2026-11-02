@@ -37,8 +37,9 @@ assert p[0] == R.C_EVENT_DUNGEON and p[1] == [[18], [0, 1]] and p[2] == [[7]], \
 data = json.loads(p[4][0][0])
 assert len(data) == 10, "应下发 1 特殊 + 9 日常 = 10 项，实际 %d" % len(data)
 # ③⁷⁷g：当日元素的常時（1-7 之一）被「○セピスの日」（26-32）替换。
-import datetime as _dt
-_de, _nr = ED.DAY_BY_WEEKDAY[_dt.datetime.now().weekday()]
+import server_time as _ST
+# 服务器按 JST 06:00 业务日换星期；用同一函数取期望值（深夜不误报）。
+_de, _nr = ED.DAY_BY_WEEKDAY[_ST.weekday()]
 _expect = ({"10"} | {str(i) for i in range(1, 10) if i != _nr}
            | ({str(_de)} if _nr in range(1, 8) else set()))
 assert set(data.keys()) == _expect, \
@@ -49,8 +50,11 @@ assert ED._load()["1"]["subtype"] == 0
 # 取样用**任一未被当日替换**的元素常時（保持跨星期可跑）
 _probe = str([i for i in range(1, 8) if i != _nr][0])
 e1 = data[_probe]
-assert set(e1.keys()) == {"1", "2", "3", "4", "9", "10"}, \
-    "条目字段应为 1/2/3/4/9/10，实际 %s" % sorted(e1.keys())
+assert set(e1.keys()) == {"1", "2", "3", "4", "5", "9", "10"}, \
+    "条目字段应为 1/2/3/4/5/9/10，实际 %s" % sorted(e1.keys())
+# "5" 必须给空对象：公开列表里的 event 10/11 现在是 Private(type=2)，
+# 客户端只在 Type==2 时解析成员表；缺 "5" 会空引用打断整页。
+assert e1["5"] == "{}", "公开列表成员表应为空对象，实际 %r" % (e1["5"],)
 # 2026-10-13 晚⑤ 语义修正：unlockStatus 的值 = **剩余秒数**（Refresh 每秒递减）；
 # 0=未开放（面板显示「アンロック」→ cmd21 解锁）、-1=常开（无倒计时）。
 # ⚠️ 2026-10-14（用户："改成原版都要钥匙"）：日课组 セピス/ミラ/みっしぃ 的
@@ -98,7 +102,8 @@ assert lst[2] == 0 and lst[0] == 0, ("其余不变（首节也锁定——原版
 print("cmd21 解锁持久化 OK：重拉列表第 2 节剩 %ss（未开的仍 0）" % lst[1])
 
 # ---- 解锁消耗「イベントの鍵」（2026-10-13 晚⑦）----
-# 设计 _unlockCost：event1 = 1,1,1,1（每节 1 把键）；EventAP(type 256) 上限 3。
+# 设计 _unlockCost：event1 = 1,1,1,1（每节 1 把键）；EventAP(type 256) 上限 3
+# （3→10 / 3h 的线上改版由 _test_bonus_rewards 在 AKATSUKI_ONLINE=1 下覆盖）。
 assert c3.state["energies"]["256"] == 2, \
     ("cmd21 解锁第 3 节应扣 1 把鍵（3->2），实际 %s" % c3.state.get("energies"))
 upd3 = [q for q in c3.pushes if q[0] == R.C_ENERGY]

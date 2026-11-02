@@ -46,10 +46,14 @@ v2 背景（用户 00:26 实机："工会投资点了没反应，开发点了也
 """
 import json
 import os
+import re
+import tempfile
+import threading
 import time
 
 import game_server as GS
 import rpc_ids as R
+import server_config as SC
 
 PLAYER_UID = "uid-local-1"       # 与 handlers._general_sync_data 一致
 
@@ -65,6 +69,70 @@ EQUIP_KEYS = ((("build_weapon"), (101, 102, 103)),
 
 def _now():
     return int(time.time())
+
+
+# ---- 公会唯一 ID（g-0001 / g-0002 …）-------------------------------------
+# 旧版所有公会都写死 "g-local-1"，排行榜第二行会显示成
+# "g-local-1 []"（guildId [PSN ID]）。现在用 world/guild_serial.json
+# 持久化全局序号；旧 g-local-* 在公会 sync / 排行榜读取时自动迁移。
+_GUILD_SERIAL_LOCK = threading.RLock()
+_GUILD_UID_RE = re.compile(r"^g-\d{4,}$")
+
+
+def _serial_path():
+    return os.path.join(SC.WORLD_DIR, "guild_serial.json")
+
+
+def _next_guild_uid():
+    """返回下一个 g-0001 形式的公会 ID，并原子推进序号。"""
+    path = _serial_path()
+    with _GUILD_SERIAL_LOCK:
+        n = 1
+        try:
+            with open(path, encoding="utf-8") as f:
+                obj = json.load(f)
+            if isinstance(obj, dict):
+                n = max(1, int(obj.get("next") or 1))
+        except (OSError, ValueError, TypeError):
+            n = 1
+        uid = "g-%04d" % n
+        obj = {"next": n + 1}
+        try:
+            d = os.path.dirname(os.path.abspath(path))
+            os.makedirs(d, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".guild_serial.", dir=d)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(obj, f, ensure_ascii=False, indent=1)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, path)
+            finally:
+                if os.path.exists(tmp):
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+        except OSError as e:
+            GS.log("! [ギルド] 写入公会序号失败：%s" % e)
+        return uid
+
+
+def heal_guild_uid(conn):
+    """把旧 g-local-1 等非 g-NNNN 公会 ID 迁移成唯一 ID；返回是否迁移。"""
+    g = conn.state.get("guild")
+    if not isinstance(g, dict):
+        return False
+    uid = str(g.get("uid") or "")
+    if _GUILD_UID_RE.match(uid):
+        return False
+    g["uid"] = _next_guild_uid()
+    try:
+        _persist(conn)
+    except Exception:
+        pass
+    GS.log("> [ギルド] 公会 ID 迁移：%s -> %s" % (uid or "(空)", g["uid"]))
+    return True
 
 
 # ---- 设计表缓存（build_guild_tables.py 导出）--------------------------------
@@ -118,6 +186,17 @@ def _equip_builds(g):
     return e
 
 
+def _player_uid(conn):
+    """线上用账号 UID；离线/FakeConn 回退旧常量。"""
+    try:
+        uid = conn.state.get("player_uid")
+        if uid:
+            return str(uid)
+    except Exception:
+        pass
+    return PLAYER_UID
+
+
 def _player(conn):
     """(uid, name, alv, rbp) —— alv=玩家等级，rbp=总战力（面板显示用）。"""
     name = str(conn.state.get("player_name") or "Player")
@@ -132,7 +211,7 @@ def _player(conn):
         rbp = int(A._my_tbp(conn))
     except Exception:
         rbp = 0
-    return PLAYER_UID, name, alv, rbp
+    return _player_uid(conn), name, alv, rbp
 
 
 # ---- 机器人公会池（离线单机：検索列表全用 NPC）------------------------------
@@ -180,7 +259,7 @@ def _guild_info_json(conn, g):
               for k, v in sorted(b.items(), key=lambda kv: int(kv[0]))}
     info = {
         "uid": g["uid"], "name": g["name"], "owner_name": name,
-        "owner_uid": PLAYER_UID, "owner_pid": "", "owner_ptype": 0,
+        "owner_uid": _player_uid(conn), "owner_pid": "", "owner_ptype": 0,
         "ad_text": g.get("ad_text") or "", "comment": g.get("comment") or "",
         "editTime": int(g.get("editTime") or 0), "member_count": 1,
         "updatetime": int(g.get("updatetime") or _now()),
@@ -232,6 +311,11 @@ def _persist(conn):
 def handle(conn, u32, u64, s32, strs):
     cmd = u32[0][0] if u32 and u32[0] else 0
     s0 = (strs[0] if strs and strs[0] else [])
+    if SC.ONLINE_RULES:
+        try:
+            heal_guild_uid(conn)
+        except Exception:
+            pass
 
     if cmd == 272:                                    # sync
         g = conn.state.get("guild")
@@ -263,7 +347,9 @@ def handle(conn, u32, u64, s32, strs):
             _err(conn, 607)                           # name_len
             GS.log("> [ギルド] 创建被拒（名字长度非法 %r）" % name)
             return
-        g = {"uid": "g-local-1", "name": name, "ad_text": ad,
+        # 离线版保持旧 g-local-1（冻结基线）；dev/online 才用唯一 g-NNNN。
+        _gid = _next_guild_uid() if SC.ONLINE_RULES else "g-local-1"
+        g = {"uid": _gid, "name": name, "ad_text": ad,
              "updatetime": _now(), "editTime": 0, "lv": 1}
         conn.state["guild"] = g
         conn.state.pop("guild_apply", None)
@@ -403,7 +489,7 @@ def handle(conn, u32, u64, s32, strs):
             _builds(conn, g)                           # 重开新解锁设施
         # 应答 537：[type, key, 新级, 新经验, 本次获得经验] + [uid]
         conn.push(R.C_GUILD, uint32=[[537], [btype, key, lv, xp, gained]],
-                  strings=[[PLAYER_UID]])
+                  strings=[[_player_uid(conn)]])
         _persist(conn)
         GS.log("> [ギルド] 捐獻 type=%s key=%s +%s exp → Lv%s(%s/%s)；材料 %s"
                % (btype, key, gained, lv, xp, need or "-",

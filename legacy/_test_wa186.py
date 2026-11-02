@@ -269,8 +269,9 @@ try:
         if int(_k) < efo:
             c.state["pstatus"].pop(_k)
     _f, epct = B._attr_mods(c, efo)
-    assert int(epct.get(6) or 0) == -10, epct
-    print("S4 OK：敌方 STR -10/-15 相加 = -25；同 add 去重 = -10")
+    assert int(epct.get(6) or 0) == -20, epct
+    print("S4 OK：敌方 STR -10/-15 相加 = -25；"
+          "不同角色同 add 叠加 = -20")
 
     # ---- S5：event23 盾叠加 -------------------------------------------
     with_fakes({2505: ["900301"]}, set())

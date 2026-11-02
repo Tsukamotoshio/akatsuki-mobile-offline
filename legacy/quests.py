@@ -34,9 +34,17 @@
 import datetime as _dt
 import json
 import os
+import threading
 
 import design as D
 import rpc_ids as R
+
+# 任务 512 DataSegment 的「片数 + 数据」两包必须原子发送。`_push_resync`
+# 可能从多个 threading.Timer 线程并发调用（训练结算/剧情尾/换日）——
+# 两线程各发一个 "1" 头再各发数据时，客户端会收到「头、头、数据、数据」，
+# 把第二个 "1" 当 QuestSyncData JSON 解析 → JsonSerializationException →
+# `PlayerQuest.HandleSyncCmd` NullReference（2026-10-25 14:21:42 实机）。
+_QUEST_SYNC_LOCK = threading.RLock()
 
 Q101 = 101
 Q102 = 102
@@ -50,6 +58,17 @@ EXAM_ENTER_TRIGGER = 50012      # 兜底：直接进本(11,51)
 # 考点剧情（AVG 10003）结束、110227 接取 102 之后，隔多久弹「出击准备」面板
 # （设计：对话结束 → 面板自动弹出；留一点缓冲等 AVG 收尾。离线测试置 0）。
 EXAM_PANEL_DELAY = 2.0
+
+# ★ 2026-10-31 线上实报（callum521，04:00:40）：点考点光点 5003 → 服务器推
+#   110226（AVG 10003），但客户端没有回报尾触发器 110227（日志无 110227、
+#   存档也没有 102），表现就是"米歇尔开始考试的提示有了，但去ジオフロント
+#   的准备面板不弹"。客户端侧 AVG 为什么没走完（场景切换中丢队列/资源卡住）
+#   服务器无法直接判定，但可以给玩家一条恢复路径：
+#   点过一次 5003 之后，**隔 EXAM_INTRO_RETRY_SECONDS 再点 5003** = 玩家已
+#   从 AVG 里出来了（AVG 面板会挡住城镇点击）→ 视为"开场已经看过/播不出来"，
+#   直接接取 102 + 弹准备面板，不再重播 109 帧的 AVG。
+#   exam_intro 进 SAVE_KEYS：玩家卡住后重启客户端/换连接也能恢复。
+EXAM_INTRO_RETRY_SECONDS = 30.0
 
 # 考试层（cros 钢系专用层，见 dungeon.SECTION_FLOORS / build_section_floors.py）。
 # 2026-10-10 对照国服首测视频 + 楼层↔任务全表扫描实锤：考试场地 =
@@ -130,7 +149,13 @@ def push_after_future_dates(conn):
 
     客户端 PlayerQuest.HandleDateCmd 把 (start,end,tz,cycle) 写进
     _questDateSettingLookup；QuestUtil 取日期时优先于设计表。
+
+    2026-10-30 用户：After/Future 必须主线全部结束后才开放。
+    最终话 = quest 932「仲間（最終話）」；未完成时不推 Date 覆盖，
+    客户端回退设计表里的 2024 年窗口 → 活动书不显示。
     """
+    if not done(conn, 932):
+        return
     for qid in AFTER_FUTURE_QUESTS:
         conn.push(R.C_QUEST, uint32=[[544], [qid, 9, 0]],
                   strings=[[AFTER_FUTURE_START, AFTER_FUTURE_END]])
@@ -327,27 +352,26 @@ def _heal_9017(conn):
     （抽卡）首次教学」（type32 隐藏任务，2 步）：其接取触发器 95171 **全库无
     客户端发送者**——原版由服务器在新手期主动下发，mock 从没做过 → 按钮永远
     隐藏（SetActive(false)，不是灰显）。
-    自愈：新手期已过（101 完成）且 9017 未接/未完 → 推 95171 正规接取；
-    之后在ガチャ抽一次（单抽/十连/跳过演出）客户端自动发 95172/95179 完成，
-    按钮随即出现。"""
+    自愈：新手期已过（101 完成）且 9017 未完成 → **直接补记完成**。
+    ⚠️ 2026-10-26 实机：旧实现推 95171 把 9017 打开后，客户端在城镇显示
+    `panel_main_menubtn` 的支援要請引导（文本 6026 + 高亮 協会 + 「次へ」）。
+    该引导会挡住城镇输入，玩家点 協会/次へ都没有反应（用户实报"开场引导
+    卡住"，清档/改友情点都无效；GM 补推 95172/95179 完成后界面立刻恢复）。
+    9017 只是抽卡教学，补记完成后装備按钮同样解锁；玩家仍可正常打开協会
+    抽卡。"""
     try:
-        if done(conn, Q101) and not done(conn, 9017) and not started(conn, 9017):
-            # ★ issue #14（2026-10-17 修，对方报"主菜单两段教学叠框"）：
-            # 考试期引导 9002/9003（含 _Dialog90020i「試験はもうすぐ…」）还在
-            # 进行中时**不接 9017**——两段教学共用 panel_main_menubtn 的
-            # _TutorialDialogCtrl 同一个框，重登时叠在一起。等考试期引导收尾
-            # （102 完成时由 TUTORIAL_MARKER_COMPLETE 把 9002/9003 收掉）再下发。
-            _hold = []
-            for _q in (9002, 9003):
-                if started(conn, _q) and not done(conn, _q):
-                    _hold.append(_q)
-            if _hold:
-                _log("> [教学] 9017 暂缓：考试期引导 %s 进行中（issue #14 叠框）"
-                     % _hold)
-                return False
-            D.fire_trigger(conn, 95171)     # atype2：接取 9017
-            _log("> [教学] 9017 支援要請（抽卡）教学下发（95171）——"
-                 "抽卡一次后 装備 按钮解锁")
+        if done(conn, Q101) and not done(conn, 9017):
+            qs = conn.state.setdefault("quests", {})
+            qs["9017"] = {"id": 9017, "status": 4,
+                          "completed_step": 2, "pending_step": 0,
+                          "pending_step_data": {}}
+            try:
+                import handlers as _H
+                _H._quest_push(conn, 514, 9017)   # 客户端 Close 掉 9017 引导
+            except Exception:
+                pass
+            _log("> [教学] 9017 直接补记完成（避免支援要請 guide 卡住城镇；"
+                 "装備按钮已解锁）")
             persist(conn)
             return True
     except Exception:
@@ -376,25 +400,29 @@ def _push_resync(conn):
     重入保护：visible_quests 内部的自愈可能再次 complete → _push_resync，
     用 `_quest_sync_building` 标记阻止嵌套推送（否则 DataSegment 分片交织）。
     """
-    if conn.state.get("_quest_sync_building"):
-        return
-    _vis = None
-    conn.state["_quest_sync_building"] = True
-    try:
-        import handlers as _H
-        _vis = visible_quests(conn)
-        data = json.dumps({"quests": _vis},
-                          ensure_ascii=False, separators=(",", ":"))
-        _H._data_segment(conn, R.C_QUEST, 512, data)
-    except Exception:
-        pass
-    finally:
-        conn.state.pop("_quest_sync_building", None)
-    try:
-        import handlers as _H2
-        _H2.send_exploration_sync(conn, quests=_vis)
-    except Exception:
-        pass
+    # RLock：同线程递归（visible_quests 自愈 → complete → 本函数）靠
+    # `_quest_sync_building` 直接返回；**跨线程**（Timer）必须整段串行，
+    # 否则两个 DataSegment 的“片数/数据”包会交织（见文件头注释）。
+    with _QUEST_SYNC_LOCK:
+        if conn.state.get("_quest_sync_building"):
+            return
+        _vis = None
+        conn.state["_quest_sync_building"] = True
+        try:
+            import handlers as _H
+            _vis = visible_quests(conn)
+            data = json.dumps({"quests": _vis},
+                              ensure_ascii=False, separators=(",", ":"))
+            _H._data_segment(conn, R.C_QUEST, 512, data)
+        except Exception:
+            pass
+        finally:
+            conn.state.pop("_quest_sync_building", None)
+        try:
+            import handlers as _H2
+            _H2.send_exploration_sync(conn, quests=_vis)
+        except Exception:
+            pass
 
 
 def visible_quests(conn):
@@ -510,6 +538,21 @@ def visible_quests(conn):
         # 新人訓練（achvType5 9501..）自愈：队伍已满 3 人 / 160 已完成等
         # 条件已达成的补授（2026-10-11：用户组了 3 人队但 9501 没授到）。
         _A.sync_tutorial(conn, silent=True)
+        # 2026-10-27 用户第 8 条：老档已通关活动探索地 → 9531 补进度。
+        _A.heal_event_dgn(conn)
+        # 2026-10-27 用户第 3 条：老档已完成回想战斗 → 新人訓練 37（9537）
+        # 的 cum_recollect 补进度。
+        _A.heal_recollect(conn)
+        # 2026-10-27 用户第 2 条：9543 已达成但 cum_gacha_named 未记账
+        # → 补到 20（后续指名召集继续累加）。
+        _A.heal_named(conn)
+        # 2026-10-27 用户第 2 条：老档已有覚醒变身 → 新人訓練 48（9548）
+        # 的 cum_awaken 补进度。
+        _A.heal_awaken(conn)
+        # 2026-11-02 策略 A：旧版 train_count 被角色训练污染 → 一次性归零
+        # （熟練度訓練 = 装备 +値训练；已领取的 9514/3121 不回收）。
+        if _A.heal_prof_split(conn):
+            persist(conn)
         # 可判定进度类（训练回数/稀有度/章节训练评价）自愈补授（够了就发）。
         _A.sync_progress(conn, silent=True)
     except Exception:
@@ -607,7 +650,12 @@ def visible_quests(conn):
     return out
 
 
-SAVE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "save_state.json")
+try:
+    import server_config as _SC_SAVE
+    SAVE_PATH = _SC_SAVE.LEGACY_SAVE_PATH
+except Exception:
+    SAVE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "save_state.json")
 # roles_owned / deploy 也要存 —— 不然读档后 クロエ（quest101 奖励入队的 302）
 # 会丢，出击队伍里只剩ナハト。player_lv/xp = 玩家等级/经验（leveling）。
 # last_city/last_map = 上次所在城市/地图（客户端的 SwitchCity(48)/UpdateLocation(96)
@@ -618,14 +666,45 @@ SAVE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "save_state
 # currencies / items / item_slot_next = 货币（currency.py）/ 背包物品（items.py）。
 SAVE_KEYS = ("quests", "quest_reward_paid", "daily_cycle",
              "q101", "q102", "pending_exp",
+             # 2026-10-31：引导回退到 102 之后（重走新手教学）时置位，
+             # 阻止 achv_rewarded 的 9018 老档自愈把它直接判完成。
+             "guide_replay_after_102",
+             # 2026-10-31：考点开场 AVG（110226 → AVG 10003）的触发记录。
+             # 客户端偶发不回报尾触发器 110227（实机 04:00:40 点 5003 后
+             # 日志无 110227、存档也没有 102），玩家会卡在"故事看了但
+             # 出击准备面板不弹"。再次点 5003 时据此走恢复路径。
+             "exam_intro",
              "pending_giftboxes",
-             "roles_owned", "deploy", "team_sub", "deploy_slots", "player_lv",
+             # 2026-10-31：每日友情点发放日（JST 06:00），防重复领取。
+             "friend_point_daily",
+             # 2026-11-02 A 方案：真好友账本（friends.py）。
+             #   friends          已互为好友的 uid
+             #   friend_apply_in  收到的申请（tag apply）
+             #   friend_apply_out 发出的申请（tag waiting）
+             #   friend_block     黑名单
+             "friends", "friend_apply_in", "friend_apply_out", "friend_block",
+             # 2026-10-31：塔/训练首通 + 大乱斗每日首通 BC 账本
+             # （rules_online.extra_battle_bonus；旧进度补记标记同存）。
+             "bonus_tower_first", "bonus_training_first",
+             "bonus_royale_day", "bonus_first_backfill_v1",
+             "roles_owned", "deploy", "team_sub", "deploy_uids",
+             "team_sub_uids", "deploy_slots", "player_lv",
              # 角色複製体（指名召集 ×N：role-local-<rid>#<serial>）+
              # serial 计数器（单调递增，uid 永不重用）——2026-10-12 晚
              # role_uid_override = 変身保留旧 uid（覚醒 62105→62106 时
              # 62106 的实例 uid 仍是 "role-local-62105"）
              "role_dupes", "role_dupe_serial", "role_uid_override",
+             # 本体已被单独解雇、但複製体仍存活的 rid（2026-10-27 独立 UID）
+             "role_base_gone",
              "player_xp", "mails", "last_city", "last_map", "qb_entrance",
+             # 2026-11-02：战斗训练挑战次数的复位日（JST 06:00 业务日序号）。
+             # 客户端显示「剩余次数 = _dailyTimes − qb_entrance[te]」，
+             # 换日时把有次数限制的关卡计数清零（training._rollover_daily）。
+             "qb_entrance_day",
+             # 开服新人礼包（990001）已发标记（2026-10-26；删除/领取后不重发）
+             "welcome_mail_sent",
+             # 2026-10-30：开局误发 100 万 BC / 1000 友情已回收标记。
+             "starter_grant_reclaimed_v1",
              # 训练关"说明掉落"补发标记（2026-10-18：_rushGift 里的
              # 1077 遊撃士・剣の推薦状/セプチウム池——training.backfill_stage_drops）
              "train_drop_backfill_v1",
@@ -667,14 +746,35 @@ SAVE_KEYS = ("quests", "quest_reward_paid", "daily_cycle",
              # 副本的层号** → clamp 到最后一层 = 直达 BOSS 层没普通层（用户
              # 实机）。key 不一致 = 新副本 → 从第 0 层开始；一致才续层。
              "dungeon_floor_idx", "dungeon_floor_key",
+             # 2026-11-02 用户第 2 条：进本 AP 已扣标记（="instance:section"）。
+             # AP 改为客户端回 18（楼层建好）时才扣；这个键落盘后，断线重连
+             # 再回 18 不会重复扣。离本/通关/撤退清空（dungeon.clear_entry_ap）。
+             "dungeon_ap_paid_key",
+             # 2026-11-01 用户第 8 条：探索地内**已击破怪 / 已用交互点**
+             # （按楼层名记账）。以前只在内存里，重登后层号还在（续层到
+             # BOSS）但上一层击破数丢了 → 通关评价只算当前层。新一局 /
+             # 通关 / 撤退 / 离本都会清（dungeon S_ENTER _same 判定）。
+             "dead_mobs", "used_interacts",
+             # 探索地 CP 继承账（2026-11-01 用户第 2 条）：{role_id: cp}。
+             # 同一探索地内下一场战斗恢复；新探索地/离本/通关/撤退时清空。
+             # 存盘是为了断线重登后仍能延续上一场结束时的 CP。
+             "dungeon_cp",
              # 模式图副本（宝物庫/みっしぃ 中/究）进本抽中的布局名（2026-10-13
              # 晚⑧）：同一次访问重进/断线恢复沿用同一张图（dungeon_floor_name）。
              # ③⁶⁰：探索地**多层**跑法（中1/上2/究3 层）的每层抽签名单
              # （dungeon_floor_names=[...]）。
              "dungeon_floor_name", "dungeon_floor_names",
+             # 2026-10-29 断线续玩（resume_state.py）：探索地/副本恢复点。
+             # in_dungeon 标记当前在副本内；resume_state 是完整快照（instance/
+             # section/floor/已用交互/已杀怪/队伍 HP/CP/EP）。断线 flush 时由
+             # quests.persist 调 resume_state.snapshot 生成。
+             "in_dungeon", "resume_state",
              # イベント探索解锁账（2026-10-13 晚⑥）：{event_id: {节idx: 截止epoch}}。
              # 面板重开必拉列表，不存=刚开的锁立刻被覆盖回去（用户实机）。
              "evt_unlock",
+             # 私人活动副本（2026-10-31）：当前参加中的 eventKey。
+             # 断线/重启后仍能识别房间，通关时把进度记回房间账本。
+             "event_dungeon_key", "event_dungeon_instance",
              # AP 上限（energy.py 分隊升级抬的）与报告结算 BC 的"已发"标记。
              # 2026-10-10 深夜补：忘了放这里 → 重启后上限回落 100 而 AP 是
              # 101（101/100 显示错）+ BC 可能重发。get_cap 也有自愈兜底。
@@ -683,9 +783,17 @@ SAVE_KEYS = ("quests", "quest_reward_paid", "daily_cycle",
              # 深夜11）：不存 → 重启后价格档位回 50（已买过 N 次也按首档算）。
              # 2026-10-21：同存 buy_ap_day（JST 06:00 业务日序号）→ 跨日重置档位。
              "buy_ap_times", "buy_ap_day",
+             # 无限之塔 BC 买钥匙的次数档位（BuyApTimes；2026-11-02）。
+             # 设计表 _towerAp 首行 50、后续 -1 → 恒 50 BC/把，但档位
+             # 仍要落盘：Sync 4098 回给客户端，跨会话保持。
+             "tower_buy_ap_times",
              # 抽卡盒已抽次数（gacha_box._boxLimited；2026-10-21 用户第 9 条：
              # 限 1 回的盒抽完要从列表消失，重登也不能再出现）。
              "gacha_draws",
+             # 每个盒/每个角色的累计抽取数（2026-11-01）：登录 cmd3 回给
+             # 客户端，跨会话保持「残り 0/X」；否则重登历史清零，超抽角色
+             # 又显示满库存/黑剪影。
+             "gacha_role_draws",
              # 登录奖励（③⁸⁴ 2026-10-21）：{cycle: JST 06:00 日序号,
              # groups: {组: {day, checked}}}。不存 → 重启后每天都能重复领。
              "login_bonus",
@@ -693,11 +801,13 @@ SAVE_KEYS = ("quests", "quest_reward_paid", "daily_cycle",
              "star_line_bp_v1",
              # 成就计数（2026-10-11：train_count 之前不在名单 → 训练后重启
              # 丢失，"训练角色成就没计数"的隐蔽元凶之一）：
-             #   train_count      = 熟練度訓練回数（3121/9505 系）
-             #   char_train_count = キャラクター訓練回数（3101 系，现同源近似）
+             #   train_count      = 熟練度（装备 +値）訓練回数（3121/9505 系）
+             #   char_train_count = キャラクター訓練回数（3101 系）
              #   qb_clear_count   = 战斗训练通关次数（3471 系）
              #   achv_daily       = 日間 13 条计数（逐日重置）
              #   achv_pct_snapshot= 进度百分比去抖快照（防重复推 PercentageChanged）
+             # 2026-11-02：prof_split_v1 = train_count 拆分迁移标记（策略 A，
+             #   旧版被角色训练污染的计数已归零；只执行一次）。
              # 2026-10-11 成就全表挂钩批次追加：
              #   achv_weekly / achv_monthly = 週間/月間挑战计数（逐周/逐月重置）
              #   raid_all                  = レイド累计（总伤害/场数/单场最高）
@@ -706,7 +816,7 @@ SAVE_KEYS = ("quests", "quest_reward_paid", "daily_cycle",
              #                               这个 dict 里——SAVE_KEYS 只放一个键；
              #                               含 cum_daily_done/cum_weekly_done）
              "train_count", "char_train_count", "qb_clear_count",
-             "achv_daily", "achv_pct_snapshot",
+             "prof_split_v1", "achv_daily", "achv_pct_snapshot",
              "achv_weekly", "achv_monthly", "raid_all", "dgn_cleared",
              # 探索地评价账（⑮⁸ 2026-10-15）：{section: 历史最佳评价 S/A/B/C}。
              # 只升不降；旧档已通关但无记录 → rank_of 按 grandfather 视作 S。
@@ -721,6 +831,10 @@ SAVE_KEYS = ("quests", "quest_reward_paid", "daily_cycle",
              #   monster_book  = 魔獣図鑑 meet/watch 表（手帳「情報記録数」）
              #   orbments      = 回路面板插的石英记账（uid -> slots）
              "combat_stats", "monster_book", "orbments",
+             # 男女主默认普通石英已补标记（2026-11-01；只补一次，玩家
+             # 之后自己拔掉/换掉不会再次塞回）。见 player_data.
+             # ensure_default_quartz。
+             "default_quartz_done",
              # 星盘（メディカルクォーツ，③⁷⁹i）：{roleUid: StarPlateData 账本}
              # ——LINE 组选择 / 开放组 / 插着的星石 uid。没有它重登后星盘
              # 又回到"无数据"（面板 NRE）。
@@ -732,6 +846,12 @@ SAVE_KEYS = ("quests", "quest_reward_paid", "daily_cycle",
              #     下次开训练面板照样补发）
              #   dungeon_loot    = 本次副本战利品账（通关报告的"获得物"）
              "bag_v2_migrated", "qb_pending", "dungeon_loot",
+             # 背包/倉庫/角色栏位容量账（2026-10-26）：以前没进白名单，
+             # 买的容量和旧档自动扩容一重启就丢（A01 登录时扩到 285/80，
+             # persist 写不进去）。{bp: cap} / {bp: 已购次数} / 角色扩充。
+             "backpack_caps", "backpack_buys", "role_max_extra",
+             # 2026-11-01：角色栏位一次性旧档迁移标记（严格上限后不再自动扩）
+             "role_fit_migrated",
              # 礼盒幂等账（2026-10-11：exec_trigger 礼盒动作改为即时发放，
              # 这个列表记 "tid:gid" 防链播/重复点火双发；老档积压由
              # rewards.settle_pending_giftboxes 一次性迁移）。
@@ -747,6 +867,8 @@ SAVE_KEYS = ("quests", "quest_reward_paid", "daily_cycle",
              "equip_lv", "equip_ovr", "equip_items",
              # レイドボス討伐（conquering.py，2026-10-17）：回合/队伍/credit/进度。
              "conquering",
+             # 飞行船（airship.py，2026-10-20）：船等级 / 舱室 / 仓库 / 已开放舱位。
+             "airship",
              # ③⁷⁷⑧ 身分証明（改名 275 / 自己紹介 274）——玩家档案。
              # ⚠️ 2026-10-16 晚：改名落盘最初漏加此三键——内存里有、persist
              # 白名单外 → 重启即丢（用户实测时当场发现）。加入后 restore 也带回。
@@ -766,12 +888,32 @@ def persist(conn):
     真人存档覆盖成测试桩状态（window 6/丢 fired/丢 energies）——差点毁档。"""
     if not hasattr(conn, "addr"):
         return
-    if not conn.state.get("quests"):
+    # 线上新账号刚建号时 quests 还是空的；用 _account_ready 放行，
+    # 否则 welcome mail / player_name 等初始状态永远不落盘。
+    if not conn.state.get("quests") and not conn.state.get("_account_ready"):
         return
     try:
+        # 断线续玩：先把当前探索地状态整理进 resume_state（在副本外会自动清掉）
+        try:
+            import resume_state as _RS
+            _RS.snapshot(conn)
+        except Exception:
+            pass
         data = {k: conn.state.get(k) for k in SAVE_KEYS if conn.state.get(k)}
-        with open(SAVE_PATH, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
+        try:
+            import server_config as _SC
+            _online = bool(
+                (_SC.ONLINE or getattr(conn, "dev_multi", False))
+                and (getattr(conn, "account_uid", None)
+                     or conn.state.get("account_uid")))
+        except Exception:
+            _online = False
+        if _online:
+            import save_store as _SS
+            _SS.save(conn, data)
+        else:
+            with open(SAVE_PATH, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
     except Exception:
         pass
 
@@ -779,8 +921,20 @@ def persist(conn):
 def restore(conn):
     """登录时把上次的进度装回这个连接。"""
     try:
-        with open(SAVE_PATH, encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            import server_config as _SC
+            _online = bool(
+                (_SC.ONLINE or getattr(conn, "dev_multi", False))
+                and (getattr(conn, "account_uid", None)
+                     or conn.state.get("account_uid")))
+        except Exception:
+            _online = False
+        if _online:
+            import save_store as _SS
+            data = _SS.load(conn)
+        else:
+            with open(SAVE_PATH, encoding="utf-8") as f:
+                data = json.load(f)
         for k in SAVE_KEYS:
             if data.get(k):
                 conn.state[k] = data[k]
@@ -797,6 +951,8 @@ def restore(conn):
     try:
         import battlestats as _BS
         _BS.backfill(conn)
+        # 2026-10-25：旧存档図鑑键是 booktabs 行 id，客户端要 role id
+        _BS.migrate_book_ids(conn)
     except Exception:
         pass
 
@@ -875,6 +1031,19 @@ def start(conn, qid):
 
 
 def set_step(conn, qid, n):
+    # ★ 2026-10-26：156 第2步是「六店铺子任务」窗口，不是普通 pending 步。
+    #   设计里店铺 AVG 的尾触发器 115646-651 条件是 quest156
+    #   **Ctype3 step2（无 pending / completed=2）**；用 set_step 进
+    #   pending2 时客户端自查永远失败（output_log: can not trigger 115646）。
+    #   这里改用 complete_step 进窗口，子任务/店面光点由 q156_ensure_shops 接。
+    if int(qid) == 156 and int(n) == 2:
+        complete_step(conn, qid, 2)
+        try:
+            q156_ensure_shops(conn)
+        except Exception:
+            pass
+        _log("> [任务 156] 第 2 步进入 completed=2 窗口（六店铺子任务）")
+        return
     # 步骤推进 = 战斗胜利后的收尾 AVG 已经走到尾触发器 → 解除光点守卫
     try:
         conn.state.get("post_battle_guard", {}).pop(str(qid), None)
@@ -1234,6 +1403,29 @@ def _avg_tail_less(avg_id):
     return int(rec.get("tail") or 0) == 0 and not (rec.get("options") or [])
 
 
+def _avg_has_decline_option(avg_id):
+    """该 AVG 是否有“选完什么触发器都不发”的选项（通常是否决/やめる）。
+
+    2026-11-01 实机（quest 104 步2 拒绝出航）：
+    完成场景 110428/AVG 20014「リーベル王国ボース市行き…出発しますか？」，
+    选项 20015（搭乗）尾 110429；选项 20016（やめる）尾 **0**。
+    选“やめる”后客户端不发任何包，任务停在 between(completed=2/无 pending)；
+    再点同一光点必须**重播确认**，不能 advance_after 直接跳到步3（跳过出航）。
+    """
+    if not avg_id:
+        return False
+    graph = _avg_graph()
+    rec = graph.get(int(avg_id)) or {}
+    for o in (rec.get("options") or []):
+        try:
+            orec = graph.get(int(o)) or {}
+        except (TypeError, ValueError):
+            continue
+        if int(orec.get("tail") or 0) == 0:
+            return True
+    return False
+
+
 def clear_scene_guard_for_trigger(conn, tid):
     """客户端上报的触发器若正好是当前步场景 AVG 的尾触发器，清除防跳步守卫。
 
@@ -1267,6 +1459,13 @@ def clear_scene_guard_for_trigger(conn, tid):
                 tails.add(int(o))
             except (TypeError, ValueError):
                 pass
+        # ★ 2026-10-26：156 步1 的 AVG 12102 是带选项的分支
+        #   （avg_graph options = 12103/12104），客户端播完实际回报的是
+        #   通用 115627（无动作）——不在 graph 的 tail/options 里。不补这条，
+        #   守卫一直挂到 30 秒超时，玩家点 115602 全被"场景播放中"忽略
+        #   （用户重置 156 后实报"第二步还是卡住"）。
+        if int(avg) == 12102:
+            tails.add(115627)
         if tail in tails:
             g.pop(qk, None)
             _log("· [任务 %s] 场景 AVG %s 尾触发器 %s 已回，清除防跳步守卫"
@@ -1526,6 +1725,130 @@ def advance_after(conn, qid, n):
         set_step(conn, qid, n + 1)
 
 
+def rescue(conn, qid, mode="step"):
+    """主线/支线卡关兜底（2026-10-27 用户第 3 条）。
+
+    客户端自查失败时服务器收不到 AVG 尾触发器，任务会永久停在
+    pending/completed 窗口。这里提供三种**人工确认后**的救援：
+
+      soft/resync：只清掉本任务的 post_battle_guard，重推当前步骤
+                   528/530 和当前场景，不推进步骤；
+      step（默认）：把当前 pending 步补成 completed（发 530），再走
+                   advance_after 正常推进/播下一段；between 态直接推进；
+      quest：强制完成整个任务（会走正常完成/奖励流程）；
+      reset：重置为未接取（删状态、清已播场景）。
+
+    返回 dict 供 GM 日志；不吞异常，调用方需 try/except。
+    """
+    qid = int(qid)
+    mode = (mode or "step").lower()
+    row = D.quest(qid) or {}
+    if not row:
+        return {"ok": False, "qid": qid, "error": "unknown quest"}
+    st = status(conn, qid)
+    q = _qstate(conn).get(str(qid)) or {}
+    pending = int(q.get("pending_step") or 0)
+    completed = int(q.get("completed_step") or 0)
+    step_n = int((conn.state.get("q%s" % qid) or {}).get("step") or 0)
+    sc = max(1, int(row.get("_stepCount") or 1))
+    actions = []
+    if mode == "reset":
+        info = reset_quest(conn, qid)
+        return {"ok": True, "qid": qid, "mode": mode,
+                "actions": ["reset"], "detail": info}
+    if st == 4:
+        return {"ok": True, "qid": qid, "mode": mode,
+                "actions": ["already completed"]}
+    if st == 0:
+        if mode in ("start", "auto"):
+            start(conn, qid)
+            return {"ok": True, "qid": qid, "mode": mode,
+                    "actions": ["start"]}
+        return {"ok": False, "qid": qid, "mode": mode,
+                "error": "quest not started"}
+
+    # 只清本任务的收尾守卫；真正在战斗时不碰。
+    if not conn.state.get("in_battle"):
+        pbg = conn.state.get("post_battle_guard")
+        if isinstance(pbg, dict) and str(qid) in pbg:
+            pbg.pop(str(qid), None)
+            actions.append("clear post_battle_guard")
+
+    if mode in ("soft", "resync"):
+        # 不推进，只把客户端拉回当前窗口；场景重播可能重复，管理员确认后使用。
+        if pending > 0:
+            n = min(pending, sc)
+            _push_quest(conn, 528, qid, n)
+            tid = pending_scene_trigger(qid, n)
+            if tid:
+                D.fire_scene(conn, tid)
+                actions.append("replay pending scene %s" % tid)
+        elif completed > 0:
+            n = min(completed, sc)
+            _push_quest(conn, 530, qid, n)
+            tid = D.scene_trigger_for_step(qid, n)
+            if tid:
+                D.fire_scene(conn, tid)
+                actions.append("replay completed scene %s" % tid)
+        persist(conn)
+        _push_resync(conn)
+        return {"ok": True, "qid": qid, "mode": "soft",
+                "pending": pending, "completed": completed,
+                "step": step_n, "actions": actions}
+
+    if mode == "quest":
+        complete(conn, qid)
+        actions.append("force complete quest")
+        return {"ok": True, "qid": qid, "mode": mode,
+                "actions": actions}
+
+    # step（默认）：补当前步的完成窗口，再交给正常推进链。
+    n = pending or completed
+    if n <= 0:
+        n = min(sc, max(1, completed + 1))
+        set_step(conn, qid, n)
+        actions.append("recover to step %s" % n)
+        return {"ok": True, "qid": qid, "mode": "step",
+                "pending": pending, "completed": completed,
+                "step": step_n, "actions": actions}
+    if n > sc:
+        n = sc
+        actions.append("clamp step to %s" % sc)
+    if pending > 0:
+        complete_step(conn, qid, n)
+        actions.append("complete step %s" % n)
+    advance_after(conn, qid, n)
+    actions.append("advance after %s" % n)
+    persist(conn)
+    _push_resync(conn)
+    return {"ok": True, "qid": qid, "mode": "step",
+            "pending": pending, "completed": completed,
+            "step": step_n, "actions": actions}
+
+
+def audit(conn):
+    """列出进行中任务的步骤状态，供 GM `questaudit` 排障。"""
+    out = []
+    for key, q in (_qstate(conn) or {}).items():
+        try:
+            qid = int(key)
+        except (TypeError, ValueError):
+            continue
+        st = int(q.get("status") or 0)
+        if st not in (3,):
+            continue
+        row = D.quest(qid) or {}
+        out.append({
+            "qid": qid,
+            "name": D.quest_name(qid) or "",
+            "step": int(q.get("completed_step") or 0),
+            "pending": int(q.get("pending_step") or 0),
+            "step_input": int((conn.state.get("q%s" % qid) or {}).get("step") or 0),
+            "step_count": int(row.get("_stepCount") or 0),
+        })
+    return out
+
+
 def complete(conn, qid, run_reward=True):
     try:
         conn.state.get("post_battle_guard", {}).pop(str(qid), None)
@@ -1549,6 +1872,16 @@ def complete(conn, qid, run_reward=True):
     except Exception as e:
         _log("! [抽卡] 解锁推送失败：%s %s" % (type(e).__name__, e))
     _log("> [任务 %s] 完成！" % qid)
+    # 2026-11-01 用户第 3 条（成就不计数）：每日任务（quest type=16）
+    # 完成时累计 9119「毎日クエスト 2回」/ 週間 9241。旧版这两个计数键
+    # 从未自增，玩家做多少次进度都停在 0%。
+    if int(row.get("_type") or 0) == 16:
+        try:
+            import achv as _Adq
+            _Adq.on_daily_quest(conn)
+        except Exception as e:
+            _log("! [成就] 每日任务计数失败：%s %s"
+                 % (type(e).__name__, e))
     # 2026-10-17：奖励已由旧流程（探索地通关即 complete）提前发过的任务，
     # 回退成"等报告"后再次 complete 时不能再发一次（quest_reward_paid 标记）。
     _paid = conn.state.get("quest_reward_paid") or []
@@ -1624,7 +1957,14 @@ def exam_flags_apply(conn, push=True):
     # 高亮（_90181 系列）全复活。已领取过奖励（achv_rewarded 非空）的档，
     # 官方上 9018 早已完成 → 这里直接还原为完成（缺的 9046 等由
     # tutorial_chain_heal 补）。
-    if not done(conn, EXAM_TUTORIAL) and conn.state.get("achv_rewarded"):
+    # 2026-10-31：引导回退专用。存档里 guide_replay_after_102=True 时，
+    # 玩家是**主动要求从 102 之后重走**，不能被下面"领过奖就当作 9018
+    # 已完成"的老档自愈直接跳过 9018。9018 完成后清掉旗标，恢复原行为。
+    if done(conn, EXAM_TUTORIAL) and conn.state.pop("guide_replay_after_102", None):
+        _log("> [气泡] 9018 已完成，清除引导回退旗标（guide_replay_after_102）")
+    if (not done(conn, EXAM_TUTORIAL)
+            and conn.state.get("achv_rewarded")
+            and not conn.state.get("guide_replay_after_102")):
         _qstate(conn).setdefault(str(EXAM_TUTORIAL), {"id": EXAM_TUTORIAL}).update(
             {"status": 4, "completed_step": 1, "pending_step": 0,
              "pending_step_data": {}})
@@ -1943,7 +2283,19 @@ def _fire_pending_scene(conn, qid, n, on_click=False):
     if q.get("pending_scene_fired") == n:
         import time as _t
         fresh = (_t.time() - float(q.get("pending_scene_at") or 0)) < RETRY_GRACE
-        if q.get("check_fired") == n or conn.state.get("battle_mobs") or fresh:
+        # ★ 2026-10-26（用户：302 异常事故调查2 剧情战斗打了两遍）：
+        #   本步的进行中场景已经开过剧情战 → 结算到 after_story_battle 之间
+        #   再点光点不能重播（否则 AVG 尾的战斗触发器会再开一场）。
+        #   story_battle_trigger = 战斗已开未收尾（胜利后保留到收尾链开始）；
+        #   story_battle_clearing = 107 结算后到收尾链结束的窗口
+        #   （battle.push_end_reward 设、_after_story_battle 清）。
+        #   实机 20:39:27 结算 → 20:39:32 点 53205 → 50099 重播 →
+        #   20:39:34 又发 60301，就是这条路径。
+        if (q.get("check_fired") == n
+                or conn.state.get("battle_mobs")
+                or conn.state.get("story_battle_trigger")
+                or conn.state.get("story_battle_clearing")
+                or fresh):
             return False
     q["pending_scene_fired"] = n
     import time as _t
@@ -1964,8 +2316,22 @@ def _fire_pending_scene(conn, qid, n, on_click=False):
         _davg = int((D.trigger(_done_tid) or {}).get("_aAvgId") or 0)
         if _pavg and _pavg == _davg:
             complete_step(conn, qid, n)
+            # ★ 2026-10-26（用户重玩 302 后实报"第一步的剧情动画播了2遍"）：
+            #   进行中场景（130202）与完成场景（130226）是同一段 AVG 10048，
+            #   这里只播进行中这一遍。必须把完成场景触发器记进"已播名单"，
+            #   否则 set_step(2) 里的 _fire_done_scene_without_plate(qid, 1)
+            #   会把它当成没播过再补一遍 → 同段 AVG 播两遍（实机 21:13:58）。
+            #   仅 302 步1 会走到（PENDING_SCENE_QUESTS 里其它任务没有
+            #   进行中/完成同 AVG 的步）。
+            try:
+                _fired = conn.state.setdefault("fired_interact_triggers", [])
+                if _done_tid not in _fired:
+                    _fired.append(_done_tid)
+            except Exception:
+                pass
             _log("> [任务 %s] 进行中场景与完成场景同 AVG %s → 先推完成窗口"
-                 "（尾触发器需要 completed_step=%s）" % (qid, _pavg, n))
+                 "（尾触发器需要 completed_step=%s；完成场景记已播）"
+                 % (qid, _pavg, n))
     _log("> [任务 %s] 第 %s 步进行中场景：推 trigger %s（AVG 链开始）"
          % (qid, n, tid))
     persist(conn)
@@ -2060,15 +2426,30 @@ Q151_BATTLE = 60151
 def _q151_start_battle(conn):
     """151 第 2 步点公寓入口：开魔獣战。返回 True = 认领该事件。"""
     import battle as B
-    if conn.state.get("battle_mobs"):
-        # 已在战斗中：可能是上次 StartBattle 推送没被客户端消费（比如点击
-        # 同时弹了「場所選択」挡住了）——再点 = 重推一次（客户端防重）。
-        B.push_start_battle(conn)
-        _log("> [任务 151] 重推 StartBattle（battle_mobs 已挂，客户端可能漏收）")
-        return True
+    _bm = conn.state.get("battle_mobs")
+    if _bm:
+        # ★ 2026-10-26 用户实报「手配魔獣无限战斗循环」：普通战斗结束后
+        #   battle_mobs 会残留（旧 push_end_reward 不清），这里以前只看
+        #   "有没有值" → 把上一场训练战/杂鱼战的 spec 当成 151 再推，
+        #   结算时又被误判成训练战（不补 115107）→ 步 2 永远不过。
+        #   只有 trigger_id 正是 60151 才重推；其他残留一律丢弃重开。
+        if int((_bm or {}).get("trigger_id") or 0) == Q151_BATTLE:
+            B.push_start_battle(conn)
+            _log("> [任务 151] 重推 StartBattle（battle_mobs 已挂，客户端可能漏收）")
+            return True
+        conn.state.pop("battle_mobs", None)
+        _log("> [任务 151] 丢弃上一场残留的 battle_mobs（trigger=%s）→ 重开 151 战"
+             % (_bm.get("trigger_id") if isinstance(_bm, dict) else "?"))
     q = _qstate(conn).setdefault("151", {"id": 151})
     if q.get("check_fired") == 2:
         return True                       # 已打赢过（after_story_battle 记的）
+    # ★ 2026-10-26 用户：151 的怪改为 100 HP（原设计约 1170，前期打太久）。
+    #   客户端血条上限来自 RoleData.attribute（设计表 888×等级），spec.hps
+    #   只在 hp_override 时进服务器账本；只改 hps 会出现"服务器 100 / 客户端
+    #   1170"的错位。所以这里走 enemy_roles（resume=true + attribute[1/2]=100），
+    #   并把 client_mob_ids 置空，避免 mob_ids 再克隆出第二只。
+    import training_tuning as _TT
+    _er = _TT._role_data(106024, "tmob-60151-1", {}, 100, 13, 41, 15.0)
     conn.state["battle_mobs"] = {
         "roles": [106024],                # スペリオルヤ・カー
         "uids": ["tmob-60151-1"],
@@ -2079,13 +2460,21 @@ def _q151_start_battle(conn):
         "group": 1501,
         "lv": 3,
         "spds": [15.0],
-        "hps": [150.0],
+        "hps": [100.0],
+        "strs": [13.0],
+        "atss": [40.0],
+        "defs": [41.0],
+        "adfs": [64.0],
         "atk": 9302,                      # 106024._commonAtk
         "atk_list": [9302],
         "cls": 0,
         "scene": 221,
         "deployment": 0,
         "trigger_id": Q151_BATTLE,
+        "hp_override": True,
+        "client_mob_ids": [],
+        "total_mob_ids": [106024],
+        "enemy_roles": [_er],
     }
     B.push_start_battle(conn)
     _log("> [任务 151] 公寓入口（115103）-> 开剧情战：スペリオルヤ・カー"
@@ -2483,6 +2872,42 @@ def push_step_data(conn, qid, data):
               strings=[[json.dumps(data, separators=(",", ":"))]])
 
 
+def _heal_q102_first_kill(conn):
+    """补记第 1 场考试魔獣的 killed_mobs（2026-10-26 回归修复）。
+
+    旧版 push_end_reward 先 `pop("battle_mobs")` 再调 `_remove_dungeon_mob`，
+    notify 里 `on_kill` 拿到 group=None → `int(None)` 抛异常被静默吞掉，
+    第 1 场只走通用 `on_enemy_killed` 记 killed_mobs=1（110206 要求 2×100101）
+    → 第 1 步永远不完成，后续蓝光点/第二层剧情全部不播。
+    已经打过至少 1 只考试魔獣（killed_mobs[100101] >= 1）的存档：进副本/
+    楼层就绪时按设计补推 2，并补 fire 110206。只在窗口 1 生效，幂等。
+    """
+    try:
+        if not started(conn, Q102):
+            return False
+        q = _qstate(conn).get(str(Q102)) or {}
+        if int(q.get("status") or 0) != 3:
+            return False
+        if int(q.get("pending_step") or 0) != WIN_INTRO:
+            return False
+        st = conn.state.setdefault("q102", {})
+        if st.get("first_kill_healed"):
+            return False
+        km = ((q.get("pending_step_data") or {}).get("killed_mobs") or {})
+        if int(km.get(str(EXAM_MOB_GROUP)) or 0) < 1:
+            return False
+        st["first_kill_healed"] = True
+        data = {"killed_mobs": {str(EXAM_MOB_GROUP): 2}}
+        q.setdefault("pending_step_data", {}).update(data)
+        push_step_data(conn, Q102, data)
+        persist(conn)
+        _log("> [任务 102] 补记第 1 场考试魔獣 killed_mobs 2（旧 bug 只记 1）")
+        threading.Timer(2.0, _fallback_step1, args=(conn,)).start()
+        return True
+    except Exception:
+        return False
+
+
 def _fallback_step1(conn):
     """兜底：客户端没自己触发 110206 的话，服务器 2 秒后直接 fire。
 
@@ -2497,6 +2922,38 @@ def _fallback_step1(conn):
             _log("> [任务 102] 第 1 场后客户端未自行触发，服务器兜底 fire 110206")
     except Exception:
         pass
+
+
+def recover_exam_intro(conn):
+    """考点开场 AVG 尾触发器丢失时，在玩家下一次打开迷宫/探索界面时恢复。
+
+    2026-10-31 线上实报：点 5003 后服务器推了 110226，但客户端始终没回
+    110227，玩家卡在"米歇尔开始考试的提示有了，准备面板不弹"。恢复路径：
+      * 再点一次 5003（quests.on_district_event）→ 直接接 102 + 面板；
+      * 玩家不点光点、而是去开探索/迷宫界面（S_DUNGEON GetList 等）→
+        本函数在 h_dungeon 入口调用，同样接 102 + 面板。
+    AVG 面板会挡住城镇输入；能发出迷宫请求 = 玩家已经不在 AVG 里，
+    所以这里不会打断正在看的剧情。30 秒内不动（防刚点完就被误判）。
+    """
+    try:
+        import time as _t
+        if not done(conn, Q101) or started(conn, Q102) or done(conn, Q102):
+            return False
+        # 只在城镇空档恢复：副本/战斗中不推准备面板（避免把正在打本的人
+        # 弹去考试）。h_dungeon 的请求在副本里也会走到这里，必须挡住。
+        if conn.state.get("in_battle") or conn.state.get("dungeon_instance") is not None:
+            return False
+        intro = conn.state.get("exam_intro") or {}
+        fired = float(intro.get("fired_ts") or 0)
+        if not fired or (_t.time() - fired) < EXAM_INTRO_RETRY_SECONDS:
+            return False
+        conn.state.pop("exam_intro", None)
+        D.exec_trigger(conn, 110227)
+        _log("> [任务 102] 开场 AVG 未回报尾触发器 → 探索/迷宫界面请求时"
+             "自动接取 102 + 推送准备面板")
+        return True
+    except Exception:
+        return False
 
 
 def fire_exam_prepare(conn):
@@ -2520,6 +2977,7 @@ def on_dungeon_enter(conn):
     遭遇对话板 104000219（50015 条件 CheckPendingStep(1)）靠它才能踩。"""
     if not started(conn, Q102):
         return
+    _heal_q102_first_kill(conn)
     conn.state.setdefault("q102", {})["boss"] = False
     q = _qstate(conn).setdefault(str(Q102), {"id": Q102})
     if (int(q.get("completed_step") or 0) < WIN_INTRO
@@ -2545,8 +3003,16 @@ def on_floor_ready_102(conn):
     已经播过的（含玩家从蓝光点播的）由 fired_interact_triggers 去重。"""
     if not started(conn, Q102):
         return
+    _heal_q102_first_kill(conn)
     idx = int(conn.state.get("dungeon_floor_idx") or 0)
     comp = completed_of(conn, Q102)
+    # ★ 2026-10-26：窗口 2（アーツ教学）进本时补播 50017/AVG 20004。
+    # 玩家在窗口 2 离开副本再进来时，原版会重新走到アーツ教学板；我们的
+    # 单层 mock 没有承载板，若不补播，玩家看不到"普通攻击无效、请用アーツ"
+    # 的提示，只会觉得普攻/战技坏了（实机 01:13 就是这样）。
+    if (comp == WIN_ARTS
+            and int(conn.state.get("dungeon_instance") or 0) in (11, 12)):
+        _fire_scene_if_unplayed(conn, 50017, "（进本补播アーツ教学）")
     if comp == WIN_RESCUE and idx >= 2:
         _fire_scene_if_unplayed(conn, 50026, "（救出 10124）")
         D.fire_trigger(conn, 110230)          # 窗口 4 -> 5
@@ -2840,6 +3306,31 @@ def on_floor_ready_455(conn):
     return _q455_stage(conn, n)
 
 
+def _q102_first_group(conn):
+    """第 1 战那只怪的 group（101/102/103）；旧档没有 first_group 时按 uid 反查。
+
+    2026-10-31：窗口 2 只认 group 102（100102）。如果玩家第 1 战先打了
+    100102（group 102），那只已经不在了，窗口 2 允许任意アーツ击破推进，
+    避免旧档/乱序打法卡死。"""
+    st = conn.state.get("q102") or {}
+    try:
+        if st.get("first_group") is not None:
+            return int(st.get("first_group"))
+    except (TypeError, ValueError):
+        pass
+    uid = st.get("first_uid")
+    if not uid:
+        return 0
+    try:
+        import dungeon as _D
+        info = (_D.FLOOR_MOBS.get(_D._cur_floor(conn)) or {}).get(str(uid))
+        if info:
+            return int(info.get("group") or 0)
+    except Exception:
+        pass
+    return 0
+
+
 def on_kill(conn, group, mob_class=0, is_arts=False, is_craft=False, uid=None):
     """副本战斗打赢一只怪。group = mob_group id。quest 102 按窗口模型推进
     （见模块 docstring；窗口值 = 客户端 CheckCompletedStep 的精确值）。
@@ -2864,9 +3355,27 @@ def on_kill(conn, group, mob_class=0, is_arts=False, is_craft=False, uid=None):
                  % (group, uid))
             return
         st["kills"] = int(st.get("kills", 0)) + 1
+        # ★ 2026-10-26：记下第 1 战那只怪的 uid。窗口 2 的「普攻/战技无效」
+        # 只针对真正的アーツ教学对象；离开副本/服务器重启后同一只静态怪
+        # 会重新长出来，它是第 1 战的普通杂鱼，不该被弹开（见
+        # battle._quest_arts_only）。uid 存在 q102（SAVE_KEYS），跨重启保留。
+        if uid is not None:
+            st["first_uid"] = str(uid)
+        try:
+            st["first_group"] = int(group)
+        except (TypeError, ValueError):
+            pass
         _log("> [任务 102] 第 1 场考试魔獣击破（group %s uid %s，推 killed_mobs 2）"
              % (group, uid))
-        push_step_data(conn, Q102, {"killed_mobs": {str(EXAM_MOB_GROUP): 2}})
+        # 服务器账本也写成 2（原来只推 529，q102.pending_step_data 还是旧的
+        # 1；重登/补记判断都会用到它）。2026-10-26。
+        _q = _qstate(conn).get(str(Q102)) or {}
+        _data = dict(_q.get("pending_step_data") or {})
+        _km = dict(_data.get("killed_mobs") or {})
+        _km[str(EXAM_MOB_GROUP)] = 2
+        _data["killed_mobs"] = _km
+        _q["pending_step_data"] = _data
+        push_step_data(conn, Q102, _data)
         persist(conn)
         import threading
         threading.Timer(2.0, _fallback_step1, args=(conn,)).start()
@@ -2875,14 +3384,29 @@ def on_kill(conn, group, mob_class=0, is_arts=False, is_craft=False, uid=None):
     if pend:
         return                      # 其他 pending 态不推进
     if comp == WIN_ARTS:
-        # 窗口 2 = "普通攻撃が効かない魔獣"（battle._quest_arts_only 强制只有
-        # アーツ能打动）——アーツ击破 → 110228 → 窗口 3。
+        # 窗口 2 = "普通攻撃が効かない魔獣"（battle._quest_arts_only 只对
+        # group 102 / role 100102 生效）——アーツ击破 → 110228 → 窗口 3。
+        # ★ 2026-10-31：只认 group 102（100102）；如果第 1 战先打了 100102，
+        # 它已经不在了，允许任意アーツ击破推进，避免旧档/乱序打法卡死。
+        try:
+            _g = int(group)
+        except (TypeError, ValueError):
+            _g = 0
+        if _q102_first_group(conn) != 102 and _g != 102:
+            _log("· [任务 102] 窗口 2：不是 100102（group %s），不计" % group)
+            return
         if not is_arts:
             _log("· [任务 102] 窗口 2：不是アーツ击破（group %s），不计" % group)
             return
         st["arts"] = int(st.get("arts", 0)) + 1
         _log("> [任务 102] アーツ击破（窗口 2 -> 3）")
-        _fire_scene_if_unplayed(conn, 50017, "（アーツ板没踩到，补播）")
+        # ★ 2026-10-26：**不要在击破后立刻补播 50017/AVG 20004**。
+        # 实机 01:35:28：窗口 2 的 20142（110206）因为战斗被客户端排队，
+        # 到第二战结束后才播；服务器在这时又推 20004，两段 AVG 叠播 →
+        # OnAvgPlayComplete 只走一次、画面输入锁死（用户实报「打完第二战
+        # 卡住了」，13 秒后只能选「撤退しますか？」）。
+        # 20004 已由 50017 教学板 / 蓝光点 / on_floor_ready_102 进本补播
+        # 覆盖；这里只推进窗口，不再推场景。
         D.fire_trigger(conn, 110228)
     elif comp == WIN_CRAFT:
         # 窗口 3 = "しつこい魔獣"（クラフト推荐；不限手段，防呆）→ 110229 → 窗口 4。
@@ -2947,6 +3471,11 @@ def on_guild_report(conn):
 #   并收掉子任务；六个都完 → 播 AVG 22115 + 156 进第 3 步。不再依赖客户端
 #   把中间触发器发回来（客户端的 IsTriggerable 自查会因状态窗口对不上而拒发）。
 Q156_SHOPS = (25101, 25102, 25103, 25104, 25105, 25106)
+# AVG 尾触发器（客户端 OnAvgPlayComplete 发回）→ 子任务
+Q156_SHOP_TAILS = {115646: 25101, 115647: 25102, 115648: 25103,
+                   115649: 25104, 115650: 25105, 115651: 25106}
+# AVG 尾迟迟不回（玩家跳过/丢包）的兜底；必须比 AVG 本身长（店铺 AVG 约 8-12s）
+Q156_SHOP_WAIT_SECONDS = 30.0
 
 
 def q156_ensure_shops(conn):
@@ -2954,9 +3483,58 @@ def q156_ensure_shops(conn):
     q = _qstate(conn).get("156")
     if not q or int(q.get("status") or 0) != 3:
         return False
-    if int(q.get("pending_step") or 0) != 2:
-        return False
+    _pend = int(q.get("pending_step") or 0)
+    _done = int(q.get("completed_step") or 0)
     changed = False
+    if _pend == 2:
+        # 旧档/旧逻辑的 pending2：迁到 completed=2 窗口（店铺 AVG 尾
+        # 115646-651 的 Ctype3 step2 才过得了客户端自查）。
+        complete_step(conn, 156, 2)
+        _pend, _done = 0, 2
+        changed = True
+    elif not (_pend == 0 and _done == 2):
+        return False
+    # ★ 2026-10-26 用户实报「重置 156 后连任务点都没了」：旧版 GM 重置
+    #   只清父任务 156，六个子任务 25101-25106 仍是 Completed →
+    #   q156_ensure_shops 认为都做完了、不重接，客户端也不画店面光点；
+    #   而 q156_finish 只由店铺点击/尾触发器调用 → 父任务永远停在 step2。
+    #   这里检测「step2 + 六子任务全 done」= 旧 reset 遗留，重开六店铺
+    #   （清状态/触发器 + 重新 Start），让玩家能完整重玩。
+    if (all(done(conn, s) for s in Q156_SHOPS)
+            and not conn.state.get("q156_finishing")):
+        drop = set()
+        for sq in Q156_SHOPS:
+            try:
+                drop |= _quest_trigger_ids(sq)
+            except Exception:
+                pass
+        drop |= {115632, 115634, 115636, 115638, 115641, 115642, 115644,
+                 115646, 115647, 115648, 115649, 115650, 115651, 115663}
+        kept = []
+        for x in (conn.state.get("fired_interact_triggers") or []):
+            try:
+                if int(x) in drop:
+                    continue
+            except (TypeError, ValueError):
+                pass
+            kept.append(x)
+        conn.state["fired_interact_triggers"] = kept
+        for sq in Q156_SHOPS:
+            _qstate(conn).pop(str(sq), None)
+            conn.state.pop("q%s" % sq, None)
+            g = conn.state.get("quest_scene_guard")
+            if isinstance(g, dict):
+                g.pop(str(sq), None)
+            _push_quest(conn, 517, sq)      # Reset：客户端删旧条目
+            qq = _qstate(conn).setdefault(str(sq), {"id": sq})
+            qq.update({"status": 3, "completed_step": 0,
+                       "pending_step": 1, "pending_step_data": {}})
+            conn.state.setdefault("q%s" % sq, {})["step"] = 1
+            _push_quest(conn, 513, sq)      # Start：重新接取，画店面光点
+        conn.state.pop("q156_shop_wait", None)
+        changed = True
+        _log("> [任务 156] 第2步子任务全部完成但父任务未收尾（旧 reset 遗留）"
+             "→ 重开六店铺（25101-25106）")
     for sq in Q156_SHOPS:
         if not started(conn, sq) and not done(conn, sq):
             start(conn, sq)
@@ -2985,41 +3563,168 @@ def _q156_shop_avg_trigger(conn, qid):
     return 0
 
 
-def _q156_shop_click(conn, qid, evid):
-    """点六店铺光点：播该店调查 AVG（115632+k / AVG 12108+k）→ 收子任务；
-    六店全完 → q156_finish（AVG 22115 收尾 + 156 进第 3 步）。"""
-    q156_ensure_shops(conn)
+def _q156_complete_shop(conn, qid, why=""):
+    """店铺调查子任务收尾（AVG 尾回来 / 超时兜底）。"""
+    if not qid or done(conn, qid):
+        return False
     if completed_of(conn, qid) < 1:
-        complete_step(conn, qid, 1)              # 530：先入"窄窗口"
+        complete_step(conn, qid, 1)
+    # 最后一家：complete() 内部会 _push_resync -> visible_quests ->
+    # q156_ensure_shops；此时六家都 done、156 还没到 step3，会被误判成
+    # "旧 reset 遗留"而重开六店铺。先挂 finishing 旗标压住自愈。
+    _will_all = all(done(conn, s) or int(s) == int(qid)
+                    for s in Q156_SHOPS)
+    if _will_all:
+        conn.state["q156_finishing"] = True
+    complete(conn, qid, run_reward=False)       # 子任务整体收掉（推 514）
+    if not all(done(conn, s) for s in Q156_SHOPS):
+        conn.state.pop("q156_finishing", None)
+    _log("> [任务 156] 店铺 %s 调查完成（%s）" % (qid, why or "AVG 尾"))
+    return True
+
+
+def _q156_shop_wait(conn):
+    return conn.state.get("q156_shop_wait") or {}
+
+
+def _q156_clear_wait(conn, qid=0):
+    w = _q156_shop_wait(conn)
+    if not w:
+        return
+    if qid and int(w.get("qid") or 0) != int(qid):
+        return
+    conn.state.pop("q156_shop_wait", None)
+
+
+def q156_shop_timeout(conn, qid, tid):
+    """AVG 尾没回来（跳过/丢包）的超时兜底：收掉子任务，继续下一步。"""
+    w = _q156_shop_wait(conn)
+    if (int(w.get("qid") or 0) != int(qid)
+            or int(w.get("tid") or 0) != int(tid)):
+        return
+    conn.state.pop("q156_shop_wait", None)
+    _q156_complete_shop(conn, qid, "AVG 尾超时")
+    persist(conn)
+    if all(done(conn, s) for s in Q156_SHOPS):
+        q156_finish(conn)
+
+
+def q156_on_shop_avg_tail(conn, tid):
+    """客户端店铺 AVG 播完的尾触发器（115646-651）。
+
+    ★ 2026-10-26 用户实报「剧情动画弹出来太慢、整个流程出问题」：
+      旧实现点完店铺立刻 complete(251xx)，并在第六家时马上把 156 推到
+      step3；但六段 AVG 被 8 秒场景闸门排队（点击间隔 3-4s），真正播完时
+      156 已不在 step2 → 尾触发器（条件 = quest156 Ctype3 step2）客户端
+      自查失败（output_log: can not trigger 115646…），剧情与状态错位。
+      现在：一次只允许一段店铺 AVG；尾触发器回来才收子任务；六家全 done
+      才 q156_finish。156 始终停在 step2 直到最后一段 AVG 播完。
+    """
+    qid = Q156_SHOP_TAILS.get(int(tid or 0))
+    if not qid:
+        return False
+    _q156_clear_wait(conn, qid)
+    _q156_complete_shop(conn, qid, "AVG 尾 %s" % tid)
+    persist(conn)
+    if all(done(conn, s) for s in Q156_SHOPS):
+        q156_finish(conn)
+    return True
+
+
+def _q156_shop_click(conn, qid, evid):
+    """点六店铺光点：一次只播一段调查 AVG；尾触发器回来才收子任务。"""
+    q156_ensure_shops(conn)
+    import time
+    w = _q156_shop_wait(conn)
+    if w:
+        if time.time() - float(w.get("ts") or 0) < Q156_SHOP_WAIT_SECONDS:
+            _log("> [任务 156] 店铺 %s 的 AVG 还在播放（wait=%s）→ 忽略点击 %s"
+                 % (qid, w.get("qid"), evid))
+            return True
+        # 超时：先把上一家收掉，再处理本次点击
+        conn.state.pop("q156_shop_wait", None)
+        _q156_complete_shop(conn, int(w.get("qid") or 0), "点击时超时")
+    if done(conn, qid):
+        _log("> [任务 156] 店铺 %s 已调查过，忽略重复点击" % qid)
+    else:
+        if completed_of(conn, qid) < 1:
+            complete_step(conn, qid, 1)          # 530：AVG 触发条件窗口
         tid = _q156_shop_avg_trigger(conn, qid)
         fired = conn.state.setdefault("fired_interact_triggers", [])
         if tid and tid not in fired:
             fired.append(tid)
-            D.fire_scene(conn, tid)              # 带场景闸门（防叠播）
-            _log("> [任务 156] 店铺 %s 调查：播 AVG（trigger %s）" % (qid, tid))
+            # 上一段 AVG 已结束（wait 已清）→ 跳过 8 秒闸门，立即播
+            D.fire_scene(conn, tid, force=True)
+            conn.state["q156_shop_wait"] = {
+                "qid": int(qid), "tid": int(tid), "ts": time.time()}
+            import threading
+            _tm = threading.Timer(Q156_SHOP_WAIT_SECONDS, q156_shop_timeout,
+                                  args=(conn, int(qid), int(tid)))
+            _tm.daemon = True
+            _tm.start()
+            _log("> [任务 156] 店铺 %s 调查：播 AVG（trigger %s），等尾触发器"
+                 % (qid, tid))
+        elif tid:
+            # AVG 本场已播过（重启/丢尾）→ 直接结算，避免卡死
+            _q156_complete_shop(conn, qid, "AVG 已播过")
         else:
-            _log("> [任务 156] 店铺 %s 无新场景可播（tid=%s）" % (qid, tid))
-        if not done(conn, qid):
-            complete(conn, qid, run_reward=False)   # 子任务整体收掉（推 514）
+            _q156_complete_shop(conn, qid, "无 AVG")
         persist(conn)
-    else:
-        _log("> [任务 156] 店铺 %s 已调查过，忽略重复点击" % qid)
-    if all(completed_of(conn, s) >= 1 for s in Q156_SHOPS):
+    if all(done(conn, s) for s in Q156_SHOPS):
         q156_finish(conn)
     return True
 
 
 def q156_finish(conn):
-    """六店铺全完 → 收尾场景（AVG 22115 / trigger 115663）+ 156 进第 3 步。"""
+    """六店铺全 done → 收尾场景（AVG 22115 / trigger 115663）+ 156 进第 3 步。"""
+    conn.state.pop("q156_shop_wait", None)
     fired = conn.state.setdefault("fired_interact_triggers", [])
     if 115663 not in fired:
         fired.append(115663)
         D.fire_scene(conn, 115663)
         _log("> [任务 156] 六店铺调查完成 → 播 AVG 22115（trigger 115663）")
-    if pending_of(conn, 156) == 2:
+    _p156 = pending_of(conn, 156)
+    _c156 = completed_of(conn, 156)
+    if _p156 == 2 or (_p156 == 0 and _c156 == 2):
         set_step(conn, 156, 3)
         _log("> [任务 156] -> 第 3 步（回警察本部报告）")
+    conn.state.pop("q156_finishing", None)
     persist(conn)
+
+
+def q254_after_step3_scene(conn):
+    """254 第3步场景（50125 / AVG 22144）播完后自动接回城剧情。
+
+    2026-10-26 用户实报「安全性调查最后一步卡住了」：
+      * 16:07:16 第3步完成 -> 播 50125（AVG 22144）
+      * 16:07:18 AVG 尾 **125426** 自查失败（条件是 Ctype3 step4，
+        但此刻任务还在 completed=3 窗口）→ 客户端不发
+      * 旧逻辑只能等 30 秒场景守卫过期后再点一次 125403，才由
+        complete_step(254,4) 收尾——玩家看到"最后一步卡住"。
+    设计链：22144 → 125428（步3→4）→ 125426（AVG 29024
+    「それじゃ、街に戻るとするか」→ 59922 DgnEnd 回王都）。
+    这里在场景开播 3 秒后（AVG 22144 实测约 2 秒）由服务器补推，
+    玩家不用再点第二次。
+    """
+    try:
+        if not started(conn, 254) or done(conn, 254):
+            return
+        if not (completed_of(conn, 254) == 3
+                and not pending_of(conn, 254)):
+            return
+        conn.state.get("quest_scene_guard", {}).pop("254", None)
+        advance_after(conn, 254, 3)      # 125428 -> 第 4 步（报告）
+        D.fire_scene(conn, 125426)       # AVG 29024 -> 59922 回王都
+        _log("> [任务 254] 第3步场景 22144 播完 -> 自动推进步4 + "
+             "回城 AVG 29024（125426）")
+        persist(conn)
+    except Exception as e:              # noqa: BLE001
+        _log("! [任务 254] 自动回城失败：%s %s" % (type(e).__name__, e))
+
+
+def schedule_q254_return(conn):
+    """50125 开播后 3 秒补推 125428/125426（见 q254_after_step3_scene）。"""
+    threading.Timer(3.0, lambda: q254_after_step3_scene(conn)).start()
 
 
 # ---------------------------------------------------------------------------
@@ -3086,12 +3791,27 @@ def on_district_marker(conn, evid):
     if isinstance(_sg, dict):
         import time as _tsg
         _cur = pending_of(conn, qid) or completed_of(conn, qid)
+        _age = _tsg.time() - float(_sg.get("ts") or 0)
         if (int(_sg.get("step") or 0) == int(_cur or 0)
-                and _tsg.time() - float(_sg.get("ts") or 0) < 30.0):
-            _log("> [任务 %s] 第 %s 步场景播放中（trigger %s）→ 忽略光点 %s"
-                 "（防跳步/乱序）" % (qid, _cur, _sg.get("tid"), evid))
-            return True
-        conn.state.get("quest_scene_guard", {}).pop(str(qid), None)
+                and _age < 30.0):
+            # 2026-11-01 实机（quest 104 步2 拒绝出航后）“30 秒内点光点全被
+            # 忽略，玩家以为出航点永久失效”。带“拒绝分支”（某选项尾触发器=0）
+            # 的确认场景：客户端选拒绝时不会回报任何包；玩家能再次点到光点，
+            # 说明选项框已经关闭 → 清守卫，落到下面 between 分支重播确认。
+            # 3 秒内仍按“场景播放中”忽略：AVG 刚推出去的瞬间可能还没到选项，
+            # 防止窗式 AVG 下世界点击穿透造成重复排队。
+            _savg = int(_sg.get("avg") or 0)
+            if (_age >= 3.0 and _savg
+                    and _avg_has_decline_option(_savg)):
+                conn.state.get("quest_scene_guard", {}).pop(str(qid), None)
+                _log("> [任务 %s] 第 %s 步确认场景 AVG %s 含拒绝分支 → "
+                     "允许重按（重播确认）" % (qid, _cur, _savg))
+            else:
+                _log("> [任务 %s] 第 %s 步场景播放中（trigger %s）→ 忽略光点 %s"
+                     "（防跳步/乱序）" % (qid, _cur, _sg.get("tid"), evid))
+                return True
+        else:
+            conn.state.get("quest_scene_guard", {}).pop(str(qid), None)
 
     # ——《エインセル号》"出航"光点（2026-10-13 用户两次反馈）——
     # 全表 20 个"《エインセル号》出航"停泊点（district_event 扫描）：
@@ -3350,6 +4070,8 @@ def on_district_marker(conn, evid):
         #   battle.push_end_reward 清 story_battle_trigger → 允许重新接战。
         if _btid and (conn.state.get("in_battle")
                       or int(conn.state.get("story_battle_trigger") or 0)
+                      == _btid
+                      or int(conn.state.get("story_battle_clearing") or 0)
                       == _btid):
             _log("> [任务 %s] 光点 %s（第 %s 步）：剧情战斗 %s 已开过，"
                  "忽略重复点击（不重播场景/不重开战斗）"
@@ -3559,6 +4281,13 @@ def on_district_marker(conn, evid):
                     "step": n, "ts": _tg2.time(), "tid": tid, "avg": _avg}
             _log("> [任务 %s] 第 %s 步完成 -> 场景触发器 %s（AVG %s）"
                  % (qid, n, tid, _avg))
+            # ★ 2026-10-26 用户实报「安全性调查最后一步卡住了」：
+            #   254 第3步场景 50125（AVG 22144）的尾 125426 条件 =
+            #   Ctype3 step4，AVG 播完时任务还在 completed=3 窗口，
+            #   客户端自查不过（can not trigger 125426）。3 秒后由
+            #   服务器补 125428（步3→4）+ 125426（AVG 29024 回王都）。
+            if int(qid) == 254 and int(n) == 3 and int(tid) == 50125:
+                schedule_q254_return(conn)
             # ★ ③⁹³（2026-10-20 用户实报 455 "点两次才出动画"）：
             #   无尾触发器的完成场景（_avg_tail_less，如 455 的
             #   12313/12314/12315/22316）客户端播完不会回报，旧逻辑只能等
@@ -3596,6 +4325,26 @@ def on_district_marker(conn, evid):
             _log("> [任务 251] 点灯点 between-5 -> 推 125135（步 6）+ 播「街に戻る」"
                  "（125131），随后送王都")
             return True
+        # 2026-11-01 实机（quest 104 步2 拒绝出航后只能走任务页签）：
+        # 该步完成场景 110428/AVG 20014 是带「やめる」分支的确认框；
+        # 拒绝后客户端不发任何包，任务停在 between(completed=2)。再点同一
+        # 光点原逻辑 advance_after 直接跳步3（跳过出航），必须重播确认。
+        _rtid = D.scene_trigger_for_step(qid, num)
+        _ravg = (int((D.trigger(_rtid) or {}).get("_aAvgId") or 0)
+                 if _rtid else 0)
+        if _rtid and _ravg and _avg_has_decline_option(_ravg):
+            import time as _tr
+            _tsr = conn.state.setdefault("scene_fire_ts", {})
+            _kr = "opt_retry_%s_%s" % (qid, num)
+            if _tr.time() - float(_tsr.get(_kr) or 0) < 2.0:
+                return True              # 连点保护
+            _tsr[_kr] = _tr.time()
+            D.fire_trigger(conn, _rtid)
+            conn.state.setdefault("quest_scene_guard", {})[str(qid)] = {
+                "step": num, "ts": _tr.time(), "tid": _rtid, "avg": _ravg}
+            _log("> [任务 %s] between-%s 重按 -> 重播确认场景 %s（AVG %s）"
+                 % (qid, num, _rtid, _ravg))
+            return True
         advance_after(conn, qid, num)   # between 态重按：把链子接上
         # 战斗后的第一次点击：推进下一步后，把下一步的"战斗后剧情"
         # （check 触发器=纯 AVG）直接播出来，避免"点了没反应"。
@@ -3627,6 +4376,9 @@ def on_district_event(conn, evid):
             if not started(conn, Q101):
                 # 还没做过 101：先引导去公会把 101 开出来
                 ensure_q101_started(conn)
+            # 101 没完成时不存在"考试开场"；清掉可能残留的恢复标记
+            # （GM 回档/重置后不会误跳过 102 的开场 AVG）。
+            conn.state.pop("exam_intro", None)
             return False
         if started(conn, Q102) or done(conn, Q102):
             return True                  # 已接/已完成（此光点本应已不可见）
@@ -3634,6 +4386,20 @@ def on_district_event(conn, evid):
         ts = conn.state.setdefault("scene_fire_ts", {})
         if _t.time() - float(ts.get("110226") or 0) < 30.0:
             return True                  # 防连点：场景播放期间重复点击忽略
+        # ★ 2026-10-31 恢复路径（见 EXAM_INTRO_RETRY_SECONDS 注释）：
+        #   已经点过一次 5003 → 说明上次 110226 推过但尾触发器 110227 没回来
+        #   （客户端 AVG 丢队列/卡住）。这次点击时玩家已不在 AVG 里（AVG 面板
+        #   会挡住城镇点击），直接走 110227 的服务器侧动作 = 接取 102 + 2s 后
+        #   弹「出击准备」面板，不再重播 AVG。
+        _intro = conn.state.get("exam_intro") or {}
+        if float(_intro.get("fired_ts") or 0):
+            conn.state.pop("exam_intro", None)
+            ts["110226"] = _t.time()
+            D.exec_trigger(conn, 110227)
+            _log("> [任务 102] 考点光点 5003 重试：上次 AVG 未回报尾触发器，"
+                 "直接接取 102 + 推送准备面板（不重播 AVG）")
+            return True
+        conn.state["exam_intro"] = {"fired_ts": _t.time(), "tries": 1}
         ts["110226"] = _t.time()
         D.fire_scene(conn, 110226)
         _log("> [任务 102] 考点光点 5003 -> 播考点场景 AVG 10003"
@@ -4013,6 +4779,15 @@ def reset_quest(conn, qid):
     quests = conn.state.setdefault("quests", {})
     old = quests.pop(str(qid), None)
     drop = _quest_trigger_ids(qid)
+    # ★ 2026-10-26：重置 156 必须连带重置六个店铺子任务 25101-25106。
+    #   旧版只清父任务 → 第2步的子任务仍是 Completed，客户端不画店面光点，
+    #   父任务永远停在 step2（用户实报"连任务点都没了"）。
+    _child_ids = Q156_SHOPS if qid == 156 else ()
+    for _cq in _child_ids:
+        try:
+            drop |= _quest_trigger_ids(_cq)
+        except Exception:
+            pass
     fired = conn.state.get("fired_interact_triggers") or []
     kept, removed = [], []
     for x in fired:
@@ -4034,6 +4809,16 @@ def reset_quest(conn, qid):
         g = conn.state.get(gk)
         if isinstance(g, dict):
             g.pop(str(qid), None)
+    for _cq in _child_ids:
+        quests.pop(str(_cq), None)
+        conn.state.pop("q%s" % _cq, None)
+        for gk in ("quest_scene_guard", "post_battle_guard"):
+            g = conn.state.get(gk)
+            if isinstance(g, dict):
+                g.pop(str(_cq), None)
+        _push_quest(conn, 517, _cq)  # Reset 子任务
+    if qid == 156:
+        conn.state.pop("q156_shop_wait", None)
     _push_quest(conn, 517, qid)     # Reset：客户端删条目 → 重新可接
     # 2026-10-20（用户"回退 606 验证 607 会不会自然出现"）：重置后立刻
     # 全量重同步，让面板按新状态重算。否则客户端手里还留着上一个 512 里
@@ -4092,6 +4877,13 @@ def on_exploration_quest(conn, evid, qid=0):
         conn.state["dungeon_instance"] = inst
     if sec:
         conn.state["dungeon_section"] = sec
+    # ★ 2026-10-26：客户端实例列表有缓存（HasList 为真就不再发 GetList）。
+    #   点任务光点/接取 105xx 时主动推一份最新列表，见 dungeon.push_instance_list_all。
+    try:
+        import dungeon as _DG
+        _DG.push_instance_list_all(conn, inst)
+    except Exception:
+        pass
     sel = _select_panel_trigger(qid, inst)
     fire = sel or trig or EXAM_PREPARE_TRIGGER
     D.fire_trigger(conn, fire)

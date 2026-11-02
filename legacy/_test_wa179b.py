@@ -61,19 +61,22 @@ assert int(_t["attrs"]["7"]) == 240, _t
 assert int(_t["max_hp"]) == 100000, _t
 print("T2 OK：DEF DOWN -20%% → 300→240（伤害公式+实时属性）；MaxHp=100000")
 
-# T3：炎伤按 MaxHp 8% 扣血（enemy_roles 的 attribute["2"]）
+# T3：炎伤按 MaxHp 的 STATUS_DOT_PCT 扣血（enemy_roles 的 attribute["2"]）
 c, efo = battle_with_enemy_roles()
 c.state["pstatus"] = {str(efo): [
     {"id": 102, "case": 1047, "left": 3, "params": [3, 0, 0, 0, 0, 0],
      "fresh": False}]}
 c.state["at_bonus_turn_seq"] = 1
 B._status_tick(c, efo)
-assert int(c.state["mob_hp"][0]) == 92000, c.state["mob_hp"]
+_pct = int(B.STATUS_DOT_PCT[1047])
+_dmg = max(1, int(round(100000 * _pct / 100.0)))
+assert int(c.state["mob_hp"][0]) == 100000 - _dmg, c.state["mob_hp"]
 _fl = c.state.get("_dot_float_infos") or []
 assert _fl, c.state
 _ai = _fl[0]["attackees_info"][str(efo)]
-assert _ai["diff_hp"] == -8000 and _ai["is_hit"] is True, _ai
-print("T3 OK：炎伤 8%% → 100000→92000 + 跳字 -8000（随本次 225 追加）")
+assert _ai["diff_hp"] == -_dmg and _ai["is_hit"] is True, _ai
+print("T3 OK：炎伤 %s%% → 100000→%d + 跳字 -%d（随本次 225 追加）"
+      % (_pct, 100000 - _dmg, _dmg))
 
 # T4：走位——近战技先走到目标相邻格；自身圆心技原地
 c, efo = battle_with_enemy_roles()

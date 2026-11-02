@@ -54,6 +54,9 @@ print("P1 OK：518 DEF+10% → _attr_mods pct[7]=10")
 
 # P2：695 CP 消耗率 -6%（50 → 47）
 c, efo = battle()
+# 2026-10-27 wa305：原版开局 CP=25，肯定不够 50 消耗；测试折扣本身，
+# 先给足 100（不改生产逻辑）。
+c.state.setdefault("cp", {})[0] = 100
 c.state["pstatus"]["0"] = [{"id": 221, "case": 695,
                             "params": [0, 2, 6, 0, 0, 0], "left": 99}]
 assert B._cp_skill_charge(c, 0, 2004) == 47, B._cp_skill_charge(c, 0, 2004)

@@ -28,9 +28,12 @@
 import json
 import os
 import random
+import threading
+import world_boss as WB
 
 import game_server as GS
 import rpc_ids as R
+import server_config as SC
 
 _FREE_PER_DAY = 3
 # ③⁷⁹o：官方追加挑战费用（akatuki.swiki.jp「レイドバトル」实锤）：
@@ -55,9 +58,26 @@ def _paid_cost(paid_count):
 # 每个曜日不同 BOSS。role 行的 250 万是「基准值」，上位的 990310-990316 是
 # 2019 改版的 3000 万同族 —— 所以 1000 万由服务器用 enemy_roles 的 attribute
 # 覆盖（RoleData.OnDeserialized resume=true 时先 SetMobRole 再恢复 JSON 属性）。
-BOSS_HP_MAX = 10000000       # 1000 万（第五版世界BOSS 血量）
+BOSS_HP_MAX = 3000000        # 300 万（2026-10-28 用户指定）
 BOSS_LV = 1                  # 固定 1 级（hpr=0，等级不影响 HP；只影响小数值成长）
 BOSS_UID = "challenge-boss-1"
+# ★ 2026-10-28 用户指定：七只世界BOSS统一基础属性（截图值）。
+# 这些值同时写进 enemy_roles.attribute（客户端显示/敌方伤害）和
+# spec["defs"]/["adfs"]（player_damage 的减伤基数）——只改一边不够：
+# player_damage 优先读 spec["defs"]，不读 enemy_roles。
+BOSS_BASE_ATTRS = {
+    1: 3000000.0,   # Hp
+    2: 3000000.0,   # MaxHp
+    6: 3800.0,      # Str（2026-10-28 用户第 9 条：七只统一 3800）
+    7: 0.0,         # Def
+    8: 3800.0,      # Ats（同上）
+    9: 0.0,         # Adf
+    10: 95.0,       # Spd
+    11: 6.0,        # Mov
+    12: 77.0,       # Dex
+    13: 15.0,       # Agl
+    14: 0.0,        # Rng
+}
 # weekday()：月=0 … 日=6。role / commonAtk / spd / 显示名（= 模型名）。
 # ③⁷⁹（2026-10-17 用户实图标注）：按游戏内七只世界BOSS图标逐曜日对位——
 #   月=ダークレジェンド・アルファ（棕色恶魔 bm007）
@@ -68,15 +88,36 @@ BOSS_UID = "challenge-boss-1"
 #   土=ゴールデンスターク（黄机器人 bm005）
 #   日=ブランバット（白兔 bm002）
 # 图标文件实锤 = servers/_worldboss7_icons/<曜日>_<role>_bmXXX_NN.png。
+# 2026-10-28：全部 SPD 统一 95（用户指定基础属性）。
 WEEKDAY_BOSSES = [
-    (990300, 24601, 104.0, "ダークレジェンド・アルファ"),  # 月
-    (990302, 24609, 106.0, "レッドヴィラージ"),          # 火
-    (990301, 24605, 104.0, "デスムーン・アルファ"),      # 水
-    (990303, 24613, 102.0, "ルジョウ"),                  # 木
-    (990304, 24617, 100.0, "アークデーモン"),            # 金
-    (990305, 24621, 100.0, "ゴールデンスターク"),        # 土
-    (990306, 24625, 108.0, "ブランバット"),              # 日
+    (990300, 24601, 95.0, "ダークレジェンド・アルファ"),  # 月
+    (990302, 24609, 95.0, "レッドヴィラージ"),          # 火
+    (990301, 24605, 95.0, "デスムーン・アルファ"),      # 水
+    (990303, 24613, 95.0, "ルジョウ"),                  # 木
+    (990304, 24617, 95.0, "アークデーモン"),            # 金
+    (990305, 24621, 95.0, "ゴールデンスターク"),        # 土
+    (990306, 24625, 95.0, "ブランバット"),              # 日
 ]
+
+# 2026-10-25 用户指定：世界BOSS战斗背景（battle_scene 表行 id，不是 bNN 数字：
+#   行 18=b08 / 19=b09 / 20=b10 / 21=b11 / 22=b12 / 23=b13 / 24=b14）
+# 曜日：月=b08 / 火=b10 / 水=b09 / 木=b11 / 金=b12 / 土=b13 / 日=b14
+WORLD_BOSS_SCENES = (18, 20, 19, 21, 22, 23, 24)
+
+
+def boss_scene(idx):
+    """曜日下标（0=月…6=日）→ battle_scene 行 id。"""
+    return int(WORLD_BOSS_SCENES[int(idx) % 7])
+
+
+def scene_for_role(role):
+    """世界BOSS role → 对应曜日的背景；未知 role 用当前曜日。"""
+    role = int(role or 0)
+    for i, row in enumerate(WEEKDAY_BOSSES):
+        if int(row[0]) == role:
+            return int(WORLD_BOSS_SCENES[i])
+    return int(WORLD_BOSS_SCENES[_game_weekday()])
+
 
 _NAME_POOL = ["ケビン", "オリビエ", "ジン", "ミュラー", "クローゼ", "キール",
               "アネラス", "ティータ", "エステル", "ヨシュア", "アガット",
@@ -131,13 +172,138 @@ def _cycle_remain():
         (time.time() + _JST_OFFSET - _DAY_START_OFFSET) % CYCLE_SECONDS)
 
 
-def _game_day():
-    """免费出击次数的「一天」= 早上 6 时更新（swiki：ボス更新 6時）。
+# ---------------------------------------------------------------------------
+# 2026-10-31 用户：世界目标（シェア）改为**全服玩家合计**（swiki 官服语义：
+# 「チャレンジしたプレイヤー全員が与えた累積ダメージ」）。每个账号的
+# challenge.total 仍保留（个人统计/ベスト用），但 784 的 totalDamage 和周期
+# 结算的シェア档位改用共享账本。账本按 JST 06:00 周期累积、跨账号/跨重启
+# 保留在 data/world/raid_ledger.json；历史保留最近 20 个有进度的周期，
+# 供晚登录的玩家按参加周期查当时的全服合计。
+# 离线版冻结：不启用账本，仍是个人累计（OnlineRules 才生效）。
+# ---------------------------------------------------------------------------
+_LEDGER_LOCK = threading.RLock()
+_LEDGER = None
+_LEDGER_PATH = None          # 测试可覆盖成临时文件
 
-    ⚠️ ③⁷⁹e 起这个只用于每日 3 次免费；BOSS 血量/奖励进度改用 10 分钟周期。
+
+def _ledger_path():
+    global _LEDGER_PATH
+    if _LEDGER_PATH:
+        return _LEDGER_PATH
+    return os.path.join(SC.DATA_DIR, "world", "raid_ledger.json")
+
+
+def _ledger_load():
+    global _LEDGER
+    if _LEDGER is not None:
+        return _LEDGER
+    d = None
+    try:
+        with open(_ledger_path(), encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = None
+    if not isinstance(d, dict):
+        d = {}
+    hist = []
+    for h in d.get("history") or []:
+        try:
+            hist.append({"cycle": int(h.get("cycle") or 0),
+                         "total": int(h.get("total") or 0)})
+        except (TypeError, ValueError):
+            continue
+    _LEDGER = {
+        "cycle": int(d.get("cycle") or 0),
+        "total": int(d.get("total") or 0),
+        "history": hist[-20:],
+    }
+    return _LEDGER
+
+
+def _ledger_save(d):
+    p = _ledger_path()
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, p)
+    except OSError as e:                    # noqa: BLE001
+        GS.log("! [レイド] 共享账本写入失败：%s %s" % (type(e).__name__, e))
+
+
+def _ledger_sync_locked(cur):
+    """把账本推进到 cur 周期；上一个有进度的周期进 history。"""
+    d = _ledger_load()
+    cur = int(cur)
+    if int(d["cycle"]) != cur:
+        old_cycle = int(d["cycle"])
+        old_total = int(d["total"])
+        if old_cycle and old_total > 0:
+            hist = [h for h in d["history"]
+                    if int(h.get("cycle") or 0) != old_cycle]
+            hist.append({"cycle": old_cycle, "total": old_total})
+            d["history"] = sorted(
+                hist, key=lambda h: int(h.get("cycle") or 0))[-20:]
+        d["cycle"] = cur
+        d["total"] = 0
+        _ledger_save(d)
+    return d
+
+
+def _ledger_add(score):
+    """战斗伤害计入全服合计（score = 原始伤害/1000）。返回新合计。"""
+    score = max(0, int(score or 0))
+    if score <= 0:
+        return _ledger_total()
+    with _LEDGER_LOCK:
+        d = _ledger_sync_locked(_cycle_index())
+        d["total"] = int(d["total"]) + score
+        _ledger_save(d)
+        return int(d["total"])
+
+
+def _ledger_total():
+    with _LEDGER_LOCK:
+        return int(_ledger_sync_locked(_cycle_index())["total"])
+
+
+def _ledger_total_for(cycle):
+    """指定周期的全服合计（当前周期或 history；找不到返回 0）。"""
+    cycle = int(cycle or 0)
+    if cycle <= 0:
+        return 0
+    with _LEDGER_LOCK:
+        d = _ledger_sync_locked(_cycle_index())
+        if cycle == int(d["cycle"]):
+            return int(d["total"])
+        for h in d["history"]:
+            if int(h.get("cycle") or 0) == cycle:
+                return int(h.get("total") or 0)
+    return 0
+
+
+def _game_day():
+    """游戏内「今天」= JST 06:00 换日（swiki：ボス更新 6時）。
+
+    ⚠️ 2026-10-24 用户实报「世界BOSS怎么现在就换了」：旧实现用**本地时间**
+    -6h（中国 UTC+8），而官服是 JST 06:00 = 中国 05:00，提前了 1 小时；
+    更严重的是 `_boss_state` 直接用本地 `weekday()`，中国 00:00 就换 BOSS，
+    比 JST 06:00 早 5 小时。统一改用 epoch + JST/6 时偏移。
     """
-    import datetime
-    return (datetime.datetime.now() - datetime.timedelta(hours=6)).strftime("%Y%m%d")
+    import time
+    return time.strftime(
+        "%Y%m%d", time.gmtime(
+            time.time() + _JST_OFFSET - _DAY_START_OFFSET))
+
+
+def _game_weekday():
+    """游戏内曜日（JST 06:00 换日；周一=0 … 周日=6）。"""
+    import time
+    days = int((time.time() + _JST_OFFSET - _DAY_START_OFFSET)
+               // CYCLE_SECONDS)
+    # Unix epoch 1970-01-01 = 周四（Python weekday 3）
+    return (days + 3) % 7
 
 
 def _daily(conn):
@@ -152,13 +318,16 @@ def _daily(conn):
     return st
 
 
-def _snapshot_cycle(st):
-    """把刚结束的 10 分钟周期成绩固化为可领取奖励（③⁷⁹e）。
+def _snapshot_cycle(st, share_total=None):
+    """把刚结束的周期成绩固化为可领取奖励（③⁷⁹e）。
 
-    只按**周期结束时**的 total / guild_total 判定档位（之后进度清零）。
+    只按**周期结束时**的成绩判定档位（之后进度清零）。
+    `share_total`：世界（シェア）档位用的合计；None = 用个人 st.total
+    （离线版）。在线/开发版由调用方传共享账本里该周期的全服合计。
     返回快照 dict（没达成任何档位则 None）。
     """
-    total = int(st.get("total") or 0)
+    total = int(st.get("total") or 0) if share_total is None \
+        else int(share_total or 0)
     guild = int(st.get("guild_total") or 0)
     cfg = _reward_cfg()
     share_ids = [int(t["id"]) for t in (cfg.get("share") or [])
@@ -209,7 +378,23 @@ def _tick(conn):
         return
     if cur <= int(old):
         return
-    _snapshot_cycle(st)
+    if SC.ONLINE_RULES:
+        # 全服合计：只有**参加过的玩家**才有シェア/ギルド档位
+        # （swiki「参加が条件」）。合计取共享账本里该周期的成绩。
+        part = int(st.get("participated_cycle") or 0)
+        legacy = False
+        # 旧档没有 participated_cycle：有本周期个人进度就视为参加过。
+        if not part and int(st.get("total") or 0) > 0:
+            part = int(old)
+            legacy = True
+        if part and part == int(old):
+            stotal = _ledger_total_for(part)
+            # 账本上线前的旧周期没有共享合计（=0）→ 不补发旧档位，
+            # 避免降档后把以前的个人进度一次性兑成奖励。
+            if not legacy or stotal > 0:
+                _snapshot_cycle(st, share_total=stotal)
+    else:
+        _snapshot_cycle(st)
     st["cycle"] = cur
     st["total"] = 0
     st["guild_total"] = 0
@@ -228,15 +413,19 @@ def _boss_state(conn):
     """本周期 BOSS：返回 (role, commonAtk, spd, name, 剩余HP)。
 
     HP 跨场次保留（世界BOSS = 全体玩家共享血条；离线单人 = 你自己）。
-    **每日 JST 06:00 周期**（_tick）或击杀后 → 回满 1000 万。
+    **每日 JST 06:00 周期**（_tick）或击杀后 → 回满 300 万。
     """
     import datetime
     _tick(conn)
     st = _st(conn)
+    # 旧存档的 boss_hp 可能还是 1000 万：新上限 300 万，超出即夹到上限。
+    if int(st.get("boss_hp") or 0) > BOSS_HP_MAX:
+        st["boss_hp"] = BOSS_HP_MAX
     if int(st.get("boss_hp") or 0) <= 0:
         st["boss_hp"] = BOSS_HP_MAX       # 已讨伐 → 下一只满血
         st["boss_killed"] = False
-    idx = datetime.datetime.now().weekday()
+    # 2026-10-24：按游戏内曜日（JST 06:00 换日），不再用本地 weekday()
+    idx = _game_weekday()
     role, atk, spd, name = WEEKDAY_BOSSES[idx]
     return role, atk, spd, name, max(0, int(st.get("boss_hp") or 0))
 
@@ -257,11 +446,17 @@ _ROBOT_HS_SCORE = (9000, 5000, 2000)
 
 
 def _my_rank_for_best(best):
-    """玩家在个人榜的名次（0 基）。没打（best=0）→ 0（客户端显示 --）。"""
+    """玩家在个人榜的名次（0 基）。没打（best=0）→ 0（客户端显示 --）。
+
+    2026-10-31 用户：**在线版排行榜剔除机器人**，只剩真实玩家 →
+    有成绩就是第 1（rank 0）。离线版冻结，仍与三个固定机器人比较。
+    """
     best = int(best or 0)
     if best <= 0:
         return 0
-    # 同分时机器人排前面，保证名次唯一
+    if SC.ONLINE_RULES:
+        return 0
+    # 离线版（冻结）：同分时机器人排前面，保证名次唯一
     return sum(1 for hs in _ROBOT_HS if int(hs) >= best)
 
 
@@ -301,12 +496,17 @@ def _reward_cfg():
 
 
 def _grant_items(conn, pairs):
-    """发物品并返回 ArenaRewardItem 列表 [{id,count}]（客户端 785/786 用）。"""
+    """发物品并返回 ArenaRewardItem 列表 [{id,count}]（客户端 785/786 用）。
+
+    ⚠️ 2026-11-02 玩家反馈（世界BOSS 结算奖励"重启后才在鉴定栏看到"）：
+    旧实现 `push=False` —— 物品只进服务器账本，客户端背包/鉴定列表不刷新，
+    必须重登（重新全量同步）才显示。领取 785 的奖励必须**即时**推 145。
+    """
     granted = []
     for iid, cnt in pairs or []:
         try:
             import items as IT
-            IT.grant(conn, int(iid), int(cnt), push=False)
+            IT.grant(conn, int(iid), int(cnt), push=True)
             granted.append({"id": int(iid), "count": int(cnt)})
         except Exception:
             pass
@@ -376,6 +576,11 @@ def _grant_fight(conn):
     return _grant_items(conn, _reward_cfg().get("fight"))
 
 
+def _world_total(st):
+    """784 的 totalDamage：在线/开发 = 全服合计；离线 = 个人累计。"""
+    return _ledger_total() if SC.ONLINE_RULES else int(st.get("total") or 0)
+
+
 def push_784(conn):
     st = _daily(conn)
     _tick(conn)                     # ③⁷⁹e：跨周期先结算+清零
@@ -393,10 +598,10 @@ def push_784(conn):
                             else 50), int(st.get("best") or 0),
                        int(st.get("free") or 0),
                        1 if pending > 0 else 0,
-                       int(st.get("total") or 0),
-                       # ③⁷⁹o：cashCount = 本次追加挑战要花的 BC（官方阶梯
-                       # 50→100→200→350→500），不是已付费次数。
-                       _paid_cost(st.get("paid") or 0),
+                       _world_total(st),
+                       # 2026-10-27 用户第 3 条：BC 追加挑战已禁用 → 恒 0，
+                       # 客户端不会显示 BC 追加确认的花费。
+                       0,
                        _reset_seconds(),
                        int(st.get("guild_total") or 0)]],
               strings=[[str(st.get("key") or "season-1")]])
@@ -413,6 +618,9 @@ def add_progress(conn, amount):
     score = max(0, int(amount)) // 1000
     st["total"] = int(st.get("total") or 0) + score
     st["guild_total"] = int(st.get("guild_total") or 0) + score
+    if SC.ONLINE_RULES and score:
+        _ledger_add(score)                       # GM 加的进度也进全服合计
+        st["participated_cycle"] = _cycle_index()
     push_784(conn)
     return int(st["total"]), int(st["guild_total"])
 
@@ -428,8 +636,13 @@ def _rankings(conn):
     #   * 玩家名用 conn.state["player_name"]（275 改名写入），不再写死 "Player"。
     my_best = int(st.get("best") or 0)
     my_name = str(conn.state.get("player_name") or "Player")
-    entries = [(int(ro["hs"]), ro) for ro in
-               (_robot(r) for r in range(len(_ROBOT_HS)))]
+    # 2026-10-31 用户：在线版排行榜剔除机器人（只剩真实玩家/公会）；
+    # 离线版冻结，保留原三个固定机器人。
+    if SC.ONLINE_RULES:
+        entries = []
+    else:
+        entries = [(int(ro["hs"]), ro) for ro in
+                   (_robot(r) for r in range(len(_ROBOT_HS)))]
     if my_best > 0:
         entries.append((my_best, {"uid": "challenge-me",
                                   "playername": my_name,
@@ -458,28 +671,45 @@ def _rankings(conn):
     # .settingItem：Split('@') 必须 4 段，array[2] 要能 Convert.ToInt32）。
     # 公会榜走 GetChallengeTotalDamageText（td/10 显示"万"）→ 机器人用
     # _ROBOT_HS_SCORE（9000/5000/2000 = 900/500/200万）；自家公会有分才上榜。
-    g_total = int(st.get("guild_total") or 0)   # 离线单人：公会合计=个人累计
+    g_total = int(st.get("guild_total") or 0)   # 本服公会=单人，合计=个人累计
     gentries = []
-    try:
-        import guild as _G
-        for rk, npg in enumerate((_G._npcs() or [])[:len(_ROBOT_HS_SCORE)]):
-            gentries.append((int(_ROBOT_HS_SCORE[rk]), npg))
-    except Exception:
-        pass
+    if not SC.ONLINE_RULES:                     # 在线版剔除 NPC 公会机器人
+        try:
+            import guild as _G
+            for rk, npg in enumerate(
+                    (_G._npcs() or [])[:len(_ROBOT_HS_SCORE)]):
+                gentries.append((int(_ROBOT_HS_SCORE[rk]), npg))
+        except Exception:
+            pass
+    # 旧 g-local-1 -> g-0001 等唯一 ID（排行榜第二行 guildId 段）
+    if SC.ONLINE_RULES:
+        try:
+            import guild as _Gh
+            _Gh.heal_guild_uid(conn)
+        except Exception:
+            pass
     g = conn.state.get("guild")
     if g and g_total > 0:
         gentries.append((g_total, {"name": str(g.get("name") or "Guild"),
-                                   "uid": str(g.get("uid") or "g-local-1")}))
+                                   "uid": str(g.get("uid") or "g-local-1"),
+                                   "master": (str(conn.state.get("player_name")
+                                                  or "")
+                                              if SC.ONLINE_RULES else "")}))
     gentries.sort(key=lambda e: -e[0])
     g_ints, g_strs = [], []
     for rk, (hs, npg) in enumerate(gentries):
         g_ints += [rk, int(hs)]
-        g_strs.append("%s@%s@0@"
-                      % (str(npg["name"]).replace("@", "#"), npg["uid"]))
+        # 2001621 = "{0} [[92FF00]{1}[-]]"（guildId [PSN ID]）。
+        # PC 没有 PSN，dev/online 第 4 段改为会长名；客户端 PName 补丁
+        # 放行非空 pid。离线版冻结，保持空第 4 段。
+        _master = str(npg.get("master") or "").replace("@", "#")
+        g_strs.append("%s@%s@0@%s"
+                      % (str(npg["name"]).replace("@", "#"),
+                         npg["uid"], _master))
     conn.push(R.C_CHALLENGE, uint32=[[789]], sint32=[g_ints], strings=[g_strs])
 
 
-def _enemy_role_data(role, hp, hp_max=None):
+def _enemy_role_data(role, hp, hp_max=None, lv=None, attrs=None):
     """enemy_roles 用的完整 RoleData JSON（hp_max 缺省 = BOSS_HP_MAX）。
 
     ★ 关键：resume=true。客户端 RoleData.OnDeserializedMethod 在 resume 时
@@ -488,6 +718,8 @@ def _enemy_role_data(role, hp, hp_max=None):
       attribute 的完整键集也一起给（LuaTableConverter 会**替换**整个字典，
       缺键的 getter 会 KeyNotFoundException —— 例如 SetBattleRole 里的
       Cp += PlusCpEnemy 就要求 key 5 必须存在）。
+    `attrs`（可选）：{RoleAttribute: value}，用于战斗设置工具的 DEF/ADF/
+      SPD 覆盖（7=Def / 9=Adf / 10=Spd，见反编译 RoleAttribute 枚举）。
     """
     attr = {
         "1": float(hp),           # Hp
@@ -505,9 +737,21 @@ def _enemy_role_data(role, hp, hp_max=None):
         "51": 0.0, "52": 0.0, "53": 0.0, "54": 0.0,
         "55": 0.0, "56": 0.0, "57": 0.0,
     }
+    # 世界BOSS统一基础属性（2026-10-28）。HP/MaxHP 由 hp / hp_max 参数决定，
+    # 这里只补其余键；GM 战斗设置工具的覆盖最后再叠上去。
+    if WB.is_boss_role(role):
+        for _k, _v in BOSS_BASE_ATTRS.items():
+            if int(_k) in (1, 2):
+                continue
+            attr[str(int(_k))] = float(_v)
+    for _k, _v in (attrs or {}).items():
+        try:
+            attr[str(int(_k))] = float(_v)
+        except (TypeError, ValueError):
+            continue
     return {
         "id": int(role),
-        "level": BOSS_LV,
+        "level": int(BOSS_LV if lv is None else max(1, int(lv))),
         "uid": BOSS_UID,
         "resume": True,
         "appear": True,
@@ -523,15 +767,106 @@ def _enemy_role_data(role, hp, hp_max=None):
     }
 
 
+def _boss_override(role):
+    """战斗设置工具对世界BOSS的覆盖（楼层键 worldboss:<role> / uid wb-<role>）。"""
+    try:
+        import mob_overrides as MO
+        return MO.get("worldboss:%d" % int(role), "wb-%d" % int(role)) or {}
+    except Exception:
+        return {}
+
+
+_RB_INFO = None
+
+
+def _rb_info(role):
+    """role_battle_info.json 的 _commonAtk/spd（替换 BOSS 角色时兜底用）。"""
+    global _RB_INFO
+    if _RB_INFO is None:
+        import io
+        import json as _j
+        import os
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "role_battle_info.json")
+        try:
+            with io.open(p, encoding="utf-8") as f:
+                _RB_INFO = _j.load(f) or {}
+        except (OSError, ValueError):
+            _RB_INFO = {}
+    return _RB_INFO.get(str(int(role))) or {}
+
+
+def _apply_boss_override(role, atk, spd, hp, name, ov):
+    """把 mob_overrides 的覆盖合并到世界BOSS战斗参数（可离线测试）。
+
+    返回 dict：role/atk/spd/hp/hp_max/lv/def/adf/name/overridden。
+    * `lv` 同时改 spec 和 enemy_roles.level（客户端按该级算基础属性）；
+    * `def`/`adf` 直接写 spec["defs"]/["adfs"]（player_damage 优先读）；
+    * `hp` 是**每场固定起始血量**（覆盖共享血条读数；结算仍按该场扣账本）；
+    * `atk` 是普攻技能 id（必须属于目标 role 的预载技能，否则演出卡住）。
+    """
+    out = {"role": int(role), "atk": int(atk), "spd": float(spd),
+           "hp": float(hp), "hp_max": float(BOSS_HP_MAX),
+           "lv": int(BOSS_LV), "def": None, "adf": None, "name": name,
+           "overridden": bool(ov)}
+    if not ov:
+        return out
+    r = int(ov.get("role") or 0)
+    if r and r != out["role"]:
+        out["role"] = r
+        rb = _rb_info(r)
+        if rb.get("atk"):
+            out["atk"] = int(rb["atk"])
+        if rb.get("spd") is not None:
+            out["spd"] = float(rb["spd"])
+        out["name"] = "role %d" % r
+    if ov.get("lv") is not None:
+        out["lv"] = max(1, int(ov["lv"]))
+    if ov.get("hp") is not None:
+        out["hp"] = float(ov["hp"])
+        out["hp_max"] = max(out["hp"],
+                            float(ov.get("hp_max") or out["hp"]))
+    if ov.get("spd") is not None:
+        out["spd"] = float(ov["spd"])
+    if ov.get("atk"):
+        out["atk"] = int(ov["atk"])
+    if ov.get("def") is not None:
+        out["def"] = float(ov["def"])
+    if ov.get("adf") is not None:
+        out["adf"] = float(ov["adf"])
+    return out
+
+
 def _start_battle(conn):
-    """推 StartBattle：本日曜日的世界BOSS 1 只（battle type=2 = Challenge）。"""
+    """推 StartBattle：本日曜日的世界BOSS 1 只（battle type=2 = Challenge）。
+
+    2026-10-23：读战斗设置工具的世界BOSS覆盖（mob_overrides.json
+    floors["worldboss:<role>"]["wb-<role>"]）。可改 role/lv/hp/spd/atk/
+    def/adf；保存后下一场挑战生效，不需要重启服务器。
+    """
     import battle as B
     role, atk, spd, name, hp = _boss_state(conn)
+    ov = _boss_override(role)
+    cfg = _apply_boss_override(role, atk, spd, hp, name, ov)
+    role = cfg["role"]
+    atk = cfg["atk"]
+    spd = cfg["spd"]
+    hp = cfg["hp"]
+    hp_max = cfg["hp_max"]
+    lv = cfg["lv"]
+    name = cfg["name"]
+    attrs = {}
+    if cfg["def"] is not None:
+        attrs[7] = cfg["def"]
+    if cfg["adf"] is not None:
+        attrs[9] = cfg["adf"]
+    if ov.get("spd") is not None:
+        attrs[10] = spd
     conn.state["battle_type"] = 2
     conn.state["challenge_battle"] = True
     conn.state["challenge_dmg"] = 0
     conn.state["challenge_boss"] = {"role": role, "name": name,
-                                    "hp_before": hp, "hp_max": BOSS_HP_MAX,
+                                    "hp_before": hp, "hp_max": hp_max,
                                     "cycle": _cycle_index()}
     spec = {
         "roles": [role],
@@ -544,7 +879,7 @@ def _start_battle(conn):
         # 中断、战斗永不开始（面板已关、啥也没发生）。mob_group 表 18475 行
         # 无 999001（无任何 ≥900000 行）。用 MOB_GROUP_ID(1)（野外战斗实测值）。
         "group": B.MOB_GROUP_ID,
-        "lv": BOSS_LV,
+        "lv": lv,
         "spds": [spd],
         "hps": [float(hp)],
         "hp_override": True,          # 服务器血量账本直接按剩余 HP 起
@@ -554,30 +889,60 @@ def _start_battle(conn):
         "atk_list": [int(atk)],
         "enemy_art_rate": 0,          # 世界BOSS 只用普攻（技能演出后续再做）
         "cls": 0,
-        "scene": 0,
+        # 2026-10-25 用户指定：按曜日换世界BOSS背景（月 b08 … 日 b14）
+        "scene": boss_scene(_game_weekday()),
         "trigger_id": 0,
         # enemy_roles 直传：客户端不再按 mob_ids 克隆（否则场上两只）
         "client_mob_ids": [],
         "total_mob_ids": [int(role)],  # PreLoadRoleID：预载模型/技能/反击
-        "enemy_roles": [_enemy_role_data(role, hp)],
+        "enemy_roles": [_enemy_role_data(role, hp, hp_max, lv=lv,
+                                         attrs=attrs)],
+        # 七曜日世界BOSS 机制（battle.py 按 role 读 world_boss.PROFILES）
+        "world_boss_role": int(role) if WB.is_boss_role(role) else 0,
+        "world_boss_hp_max": float(hp_max),
+        # 旧字段保留（部分测试/工具还在读）
+        "monday_boss": int(role) == int(B.MONDAY_BOSS_ROLE),
+        "monday_hp_max": float(hp_max),
     }
+    # player_damage 优先读 spec["defs"]/["adfs"]（与 roles 同下标）。
+    # ★ 2026-10-28：世界BOSS 基础 DEF/ADF = 0。只改 enemy_roles 不够——
+    # player_damage 读不到 spec 的 defs/adfs 时才会回落 _mob_attrs（4587/1800）。
+    if WB.is_boss_role(role):
+        spec["defs"] = [float(cfg["def"] if cfg["def"] is not None else 0.0)]
+        spec["adfs"] = [float(cfg["adf"] if cfg["adf"] is not None else 0.0)]
+    else:
+        if cfg["def"] is not None:
+            spec["defs"] = [float(cfg["def"])]
+        if cfg["adf"] is not None:
+            spec["adfs"] = [float(cfg["adf"])]
     B.run_auto_battle(conn, spec)
-    GS.log("> [レイド] 本日 BOSS %s（role %s / spd %s）剩余 HP %s / %s"
-           % (name, role, spd, hp, BOSS_HP_MAX))
+    GS.log("> [レイド] 本日 BOSS %s（role %s / lv %s / spd %s）剩余 HP %s / %s"
+           % (name, role, lv, spd, hp, hp_max)
+           + ("　[战斗设置覆盖 %s]" % ov if ov else ""))
 
 
 def on_battle_end(conn):
     """战斗结算收尾（battle.push_end_reward 调）：落账 + 推 786。"""
     st = _st(conn)
-    dmg = int(conn.state.pop("challenge_dmg", 0) or 0)
+    raw_dmg = int(conn.state.pop("challenge_dmg", 0) or 0)
     boss = conn.state.pop("challenge_boss", None)
     conn.state.pop("challenge_battle", None)
     conn.state.pop("battle_type", None)
+    # ★ 2026-10-26 用户："世界BOSS1000万的血能打出1200万分数"。
+    #   累计伤害会超过 BOSS 剩余 HP（最后一击 overkill）。有效伤害必须
+    #   夹到本场开战时的剩余 HP；分数 / ベストレコード / 成就计数都只算
+    #   实际打掉的血量。原始伤害仅用于日志。
+    hp_before = int((boss or {}).get("hp_before") or 0)
+    dmg = raw_dmg
+    if boss and hp_before > 0:
+        dmg = min(raw_dmg, hp_before)
     # ③⁷⁹e：先推进 10 分钟周期。战斗跨过周期边界时，这场伤害算到**新周期**
     # （旧周期成绩已在 _tick 里结算完、进度已清零）。
     start_cycle = int((boss or {}).get("cycle") or _cycle_index())
     _tick(conn)
     _sync_best_day(st)
+    # 2026-10-31：本场算「参加过」本周期（周期结算发シェア/ギルド档的条件）
+    st["participated_cycle"] = _cycle_index()
     crossed = _cycle_index() != start_cycle
     if dmg > 0:
         # ③⁷⁹o：挑战分数 = 原始伤害 / 1000。客户端 GetChallengeTotalDamageText
@@ -587,6 +952,9 @@ def on_battle_end(conn):
         # 进度条（シェア / ギルド）：本周期累计。离线单人：公会合计=个人累计。
         st["total"] = int(st.get("total") or 0) + score
         st["guild_total"] = int(st.get("guild_total") or 0) + score
+        if SC.ONLINE_RULES:
+            # 世界目标（シェア）= 全服玩家合计，写共享账本。
+            _ledger_add(score)
         # ベストレコード：单场原始伤害（客户端 mHighScore 直接 n0 显示）
         if dmg > int(st.get("best") or 0):
             st["best"] = dmg
@@ -612,6 +980,12 @@ def on_battle_end(conn):
     granted = _grant_fight(conn)
     conn.push(R.C_CHALLENGE, uint32=[[786]], sint32=[[]],
               strings=[[json.dumps(granted, ensure_ascii=False)]])
+    # 2026-10-28 用户第 3 条：撤退/败北后回面板时剩余挑战次数要跟着刷新
+    # （786 只负责重开面板，次数显示读 784 的 free）。
+    try:
+        push_784(conn)
+    except Exception:
+        pass
     # ③⁷⁹o：公会的「メンバー」排名读 GuildMember.Contribution
     # （challenge 面板 Refresh_RankGuildMember）→ 战后刷新一次 562，
     # 否则工会个人排名里自己的分数一直是 0。
@@ -626,9 +1000,12 @@ def on_battle_end(conn):
         Q.persist(conn)
     except Exception:
         pass
+    _dmg_txt = ("%s（有效 %s，overkill %s）"
+                % (raw_dmg, dmg, raw_dmg - dmg)
+                if dmg != raw_dmg else "%s" % dmg)
     GS.log("> [レイド] 一场结束：伤害 %s（累计 %s / 最高 %s / 第 %s 位 / BOSS 剩余 %s）奖励 %s"
-           % (dmg, st.get("total"), st.get("best"), int(st.get("rank") or 0) + 1,
-              st.get("boss_hp"), granted))
+           % (_dmg_txt, st.get("total"), st.get("best"),
+              int(st.get("rank") or 0) + 1, st.get("boss_hp"), granted))
     # 战后面板重开：客户端靠 786 自己 RefreshUIChallenge(4)
 
 
@@ -644,24 +1021,25 @@ def handle(conn, u32, u64, s32, strs):
         st = _daily(conn)
         paid = bool(int((s32[0] or [0])[0])) if s32 and s32[0] else False
         if paid:
-            import currency as C
-            cost = _paid_cost(st.get("paid") or 0)
-            if C.get(conn, 1) < cost:
-                conn.push(R.C_CHALLENGE, uint32=[[65535]], sint32=[[2557]])
-                GS.log("> [レイド] BC 不足（%s < %s），拒绝付费挑战"
-                       % (C.get(conn, 1), cost))
-                return
-            C.spend(conn, [(1, cost)])
-            st["paid"] = int(st.get("paid") or 0) + 1
-            GS.log("> [レイド] 付费挑战 #%s：花费 %s BC"
-                   % (st["paid"], cost))
-        else:
-            if int(st.get("free") or 0) <= 0:
-                conn.push(R.C_CHALLENGE, uint32=[[65535]], sint32=[[2555]])
-                GS.log("> [レイド] 免费次数用尽，拒绝")
-                return
-            st["free"] = int(st["free"]) - 1
+            # 2026-10-27 用户第 3 条：**世界BOSS 不允许 BC 购买追加次数**，
+            # 每天只有 3 次免费。即使客户端仍发 paid=1 也一律拒绝，
+            # 用 text 155「本日の挑戦回数が上限に達しました。」提示。
+            conn.push(R.C_CHALLENGE, uint32=[[65535]], sint32=[[155]])
+            GS.log("> [レイド] BC 追加挑战已禁用（每天仅 3 次免费），拒绝")
+            return
+        if int(st.get("free") or 0) <= 0:
+            conn.push(R.C_CHALLENGE, uint32=[[65535]], sint32=[[155]])
+            GS.log("> [レイド] 免费次数用尽，拒绝（无 BC 追加）")
+            return
+        st["free"] = int(st["free"]) - 1
         _start_battle(conn)
+        # 2026-10-28 用户第 3 条（撤退不扣挑战次数）：次数是**出击瞬间**扣的，
+        # 但面板上的数字只来自 784；以前这里不推 → 撤退/败北回面板仍显示旧
+        # 次数（看起来像没扣）。出击后立刻补一条 784（free 已是扣后的值）。
+        try:
+            push_784(conn)
+        except Exception:
+            pass
         GS.log("> [レイド] 出击（%s）剩余免费 %s"
                % ("付费" if paid else "免费", st.get("free")))
         return

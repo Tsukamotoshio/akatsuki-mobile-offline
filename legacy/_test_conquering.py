@@ -61,6 +61,25 @@ for e in data["enemy_data"]:
 print("1) Sync ok（%d 包，%d 字节，prototype %d 人，enemy 4 人×9）"
       % (len(ps), len(blob), len(data["roles_prototype"])))
 
+# ---- 1b) 初始 team_data 必须为空 -----------------------------------------
+# ★ 2026-10-26 用户截图：没进过试炼，克罗艾却提示「《試練の道》挑戦中」，
+#   不能当训练素材。根因是旧 _team_uids 自动从前 12 个角色切 3 队。
+for _i in range(3):
+    _td = data["team_data"][str(_i + 1)]
+    assert _td["ori_role_uids"] == [], _td
+    assert _td["cur_role_uids"] == [], _td
+print("1b) Sync team_data 初始为空 ok（不再误锁前 12 个角色）")
+
+# ---- 1c) 未编成不允许出击；编成第 1 队 4 人 --------------------------------
+H.h_conquering(c, [[3], [1, 2]], [[100]], [], [])
+_deny = pushes_of(c, 19)
+assert _deny and _deny[-1][1][1][0] == 1, "空队伍应拒绝出击: %s" % (_deny,)
+_uids = [u for _p, u, _r in PD.role_instances(c)][:4]
+assert len(_uids) == 4, _uids
+H.h_conquering(c, [[7], []], [[101]], [], [[",".join(_uids), "", ""]])
+assert c.state["conquering"]["teams"]["1"] == _uids, c.state["conquering"]
+print("1c) 空队伍拒绝出击 + TeamEdit 编成第 1 队 ok（%d 人）" % len(_uids))
+
 # ---- 2) BattleStart（3）：credit 减、开战 type=3、出战队替换 -----------------
 old_deploy = list(PD.deploy_ids(c))
 H.h_conquering(c, [[3], [1, 1]], [[100]], [], [])
@@ -97,8 +116,8 @@ assert d2["cur_credit"] == 4, "restart 消耗 1 次重置（5→4）"
 print("4) Restart ok（队 credit 3，重置次数 4）")
 
 # ---- 5) TeamEdit（7）：23 + team_data JSON ---------------------------------
-H.h_conquering(c, [[7], []], [[102]], [["role-local-201,role-local-302",
-                                       "", ""]], [])
+H.h_conquering(c, [[7], []], [[102]], [],
+               [["role-local-201,role-local-302", "", ""]])
 p23 = pushes_of(c, 23)
 assert p23 and "team_data" in p23[-1][3][0][0], "23 应带 team_data"
 d3 = json.loads(p23[-1][3][0][0])

@@ -264,6 +264,14 @@ def migrate_bags(conn):
             continue                         # 装备类每件独立一格，不合并
         if is_starstone(iid):
             continue                         # 星石每颗独立实例，不合并
+        if item_class(iid) in QUARTZ_CLASSES:
+            # 2026-11-02（ed49567034 实报"装备/强化防御1一直报错 65"）：
+            # 石英自 ③⁷⁹ 起是**一份一条记录/一个槽**（split_one/replace_item
+            # 都按槽操作）。旧迁移把 "iid@slot" 并回首条，会在登录后把客户端
+            # 已看到的槽位删掉；中途没有 145 删除信号时客户端留下"幽灵槽"，
+            # 272/274 拿旧槽来找 iid=0 → Error(65535,1/3) → 客户端统一显示
+            # 错误代码 65。这里不再合并石英，保留每个实例自己的槽。
+            continue
         base = st.get(str(iid))
         if base is None:
             st.pop(key)
@@ -438,6 +446,32 @@ def migrate_bags(conn):
                 n += 1
         conn.state["bag_v2_migrated"] = True
         _log("[背包] v2 迁移：石英合并 + 獲得物搬入倉庫（改动 %s）" % n)
+    # ④ 装备中的石英数量>1 → 拆出未装备份（wa244，幂等）
+    # 旧 grant 把邮件/奖励的新份并进 master_sid 指向的记录；该槽在装备中
+    # → `push_types` 只推类型 8，核心回路列表（读类型 2..5 副本）看不到。
+    for key in list(st.keys()):
+        rec = st.get(key)
+        if not rec:
+            continue
+        if int(rec.get("bp") or 0) != _TYPE_QUARTZ:
+            continue
+        if int(rec.get("slot") or 0) not in eq:
+            continue
+        a = int(rec.get("a") or 0)
+        if a <= 1:
+            continue
+        try:
+            iid = _key_iid(key)
+        except (TypeError, ValueError):
+            continue
+        rec["a"] = 1
+        s2 = _next_slot(conn)
+        st["%s@%s" % (iid, s2)] = {
+            "a": a - 1, "slot": s2, "bp": _TYPE_QUARTZ,
+            "loc": _CBT_STORAGE_N}
+        n += 1
+        _log("[背包] 装备中石英 %s 拆出 %s 份到仓库（槽 %s → %s）"
+             % (iid, a - 1, rec.get("slot"), s2))
     return n
 
 
@@ -692,6 +726,54 @@ def _next_slot(conn):
     return n
 
 
+def split_one(conn, slot):
+    """从 slot 的**叠层**里拆出 1 个，返回新槽号；a<=1 时原槽原样返回。
+
+    2026-11-01 用户第 1 条（"堆叠的回路一装备就全装备上了"）：
+    石英同名叠成一条（a=N）。导力器 272 装备时旧实现直接把整条记录当成
+    "装备中"（push_types 只留类型 8、撤掉整叠的展示镜像）→ 玩家看到
+    整叠从背包消失，拔下又整叠回来。这里先把 1 份拆成独立记录：
+      * 原叠层 a=N-1 留在原槽继续显示；
+      * 新记录 a=1 用新槽，只推类型 8（马上装备，不做 loc 展示）；
+      * 返回新槽给 272 的 528 回包 / 导力器账本使用。
+    非叠层（a<=1）返回原槽，行为与旧版一致。
+    """
+    st = _store(conn)
+    key, rec = _rec_by_slot(conn, slot)
+    if rec is None:
+        return None
+    try:
+        n = int(rec.get("a") or 0)
+    except (TypeError, ValueError):
+        return slot
+    if n <= 1:
+        return int(slot)
+    try:
+        iid = _key_iid(key)
+    except (TypeError, ValueError):
+        return int(slot)
+    loc = rec.get("loc")
+    rec["a"] = n - 1
+    # 原叠层：类型 8 + 所在处镜像都更新成 N-1
+    _push_change(conn, push_types(conn, iid, rec), int(slot), iid, n - 1)
+    s2 = _next_slot(conn)
+    newrec = {"a": 1, "slot": s2, "bp": _TYPE_QUARTZ}
+    if loc is not None:
+        newrec["loc"] = loc
+    if rec.get("attr"):
+        newrec["attr"] = dict(rec["attr"])
+    k2 = str(iid)
+    if k2 in st:
+        k2 = "%s@%s" % (iid, s2)
+    st[k2] = newrec
+    # 新单件只推类型 8（客户端 528 按 GetQuartzByBackpackSlotId(8, sid) 反查）
+    _push_change(conn, [_TYPE_QUARTZ], s2, iid, 1)
+    _persist(conn)
+    _log("> [物品] 从叠层拆出石英 %s ×1（原槽 %s 余 %s → 新槽 %s）"
+         % (iid, slot, n - 1, s2))
+    return s2
+
+
 def _item_json(slot, item_id, amount, attr=None):
     return {"sid": slot, "iid": int(item_id), "amount": int(amount),
             "uid": "item-%s" % slot, "attr": attr or {}}
@@ -814,14 +896,36 @@ def grant(conn, item_id, amount=1, push=True, bp=None, attr=None):
     amount = int(amount or 0)
     if not item_id or amount <= 0:
         return 0
+    # P0-1：新装备统一滚原生随机词条 + 套装标签。attr 已给的旧装备
+    # （脱下归还/重铸保留）只补缺失的套装标签，不重滚词条。
+    try:
+        import equip_affix as _EA
+        if item_class(item_id) in _EA._EQ_CLASSES:
+            attr = _EA.ensure_item_attr(
+                item_id, attr, new_item=(attr is None))
+    except Exception:
+        pass
     st = _store(conn)
     if bp is None and bag_for_item(item_id) == _TYPE_QUARTZ:
-        key = str(item_id)
-        rec = st.get(key)
+        # wa244：**装备中的同名石英不能并进同一条记录**。旧实现把新份
+        # 加到 master_sid 指向的那条上，`push_types` 见槽在装备中 →
+        # 只推类型 8、不推仓库副本 → 邮件/奖励发来的核心回路在背包/
+        # 核心回路列表里看不到（用户实报）。
+        eq = _equipped_sids(conn)
+        rec = None
+        for _k, _r in _recs(conn, item_id):
+            if int(_r.get("slot") or 0) not in eq:
+                rec = _r
+                break
         if rec is None:
-            rec = {"a": int(amount), "slot": _next_slot(conn),
+            _slot_q = _next_slot(conn)
+            key = str(item_id)
+            if key in st:
+                key = "%s@%s" % (item_id, _slot_q)
+            rec = {"a": int(amount), "slot": _slot_q,
                    "bp": _TYPE_QUARTZ,
-                   "loc": _TYPE_DUNGEON if in_dungeon(conn) else _CBT_STORAGE_N}
+                   "loc": _TYPE_DUNGEON if in_dungeon(conn) else
+                          _CBT_STORAGE_N}
             st[key] = rec
         else:
             rec["a"] = int(rec.get("a") or 0) + int(amount)
@@ -1037,6 +1141,117 @@ def remove(conn, item_id, amount=None, push=True):
                 _push_change(conn, types, slot, item_id, rec["a"])
     _persist(conn)
     return n
+
+
+# GM 工具「清空仓库道具」：只清这些客户端背包页（倉庫/装备/素材/未鉴定/
+# 饰品/石英/灵魂/星石），保留任务道具页(1)与リュック(2)。
+_WAREHOUSE_CLEAR_PAGES = (3, 4, 5, 6, 7, 8, 9, 16)
+
+
+def _socketed_star_slots(conn):
+    """星盘上已镶嵌星石的背包槽集合（star_plates[*].star_stone_list）。"""
+    out = set()
+    for e in (conn.state.get("star_plates") or {}).values():
+        if not isinstance(e, dict):
+            continue
+        for uid in (e.get("star_stone_list") or {}).values():
+            try:
+                slot = int(str(uid).rsplit("-", 1)[-1])
+            except (TypeError, ValueError):
+                continue
+            if slot:
+                out.add(slot)
+    return out
+
+
+def clear_warehouse(conn):
+    """清空仓库页道具（GM 工具用）。返回 (删除条数, 剩余条数, 移除星石数)。
+
+    保留：
+      * 任务道具页(1)、リュック(2)；
+      * 已穿装备（equip_items，本来就不在 items 里）；
+      * 已装备核心回路/普通回路（orbments 的 master_sid / slots）；
+      * 已镶嵌星石（star_plates / attr.star_stone.insert_plate_role_uid）；
+      * 石英等以 loc=2 显示在リュック里的记录；
+      * class 1 任务道具（即使被旧数据放在仓库页）。
+    """
+    st = _store(conn)
+    protected = _equipped_sids(conn) | _socketed_star_slots(conn)
+    removable = []
+    for key, rec in list(st.items()):
+        if not isinstance(rec, dict):
+            continue
+        if _bp_of(rec) not in _WAREHOUSE_CLEAR_PAGES:
+            continue
+        try:
+            slot = int(rec.get("slot") or 0)
+        except (TypeError, ValueError):
+            slot = 0
+        if slot and slot in protected:
+            continue
+        try:
+            if int(rec.get("loc") or 0) == _TYPE_DUNGEON:
+                continue
+        except (TypeError, ValueError):
+            pass
+        try:
+            iid = _key_iid(key)
+        except (TypeError, ValueError):
+            continue
+        if item_class(iid) == 1:
+            continue
+        _ss = (rec.get("attr") or {}).get("star_stone") or {}
+        if isinstance(_ss, dict) and _ss.get("insert_plate_role_uid"):
+            continue
+        removable.append((key, slot, iid, push_types(conn, iid, rec)))
+    if not removable:
+        return 0, len(st), 0
+    # 先删账，再推 145（backpack_info 用删除后的数量）。
+    for key, _slot, _iid, _types in removable:
+        st.pop(key, None)
+    _persist(conn)
+    try:
+        import rpc_ids as R
+        import handlers as H
+        batch = {}
+        n = 0
+        for _key, slot, _iid, types in removable:
+            for t in types:
+                batch.setdefault(str(t), {}).setdefault("sid", {})[
+                    str(slot)] = _item_json(slot, 0, 0, {})
+                n += 1
+                if n >= 300:
+                    conn.push(R.C_BACKPACK, uint32=[[145], [0, 1]],
+                              uint64=[[0]],
+                              strings=[[json.dumps(
+                                  {"backpack_type": batch},
+                                  ensure_ascii=False,
+                                  separators=(",", ":")),
+                                  H.backpack_info_json(conn)]])
+                    batch, n = {}, 0
+        if n:
+            conn.push(R.C_BACKPACK, uint32=[[145], [0, 1]],
+                      uint64=[[0]],
+                      strings=[[json.dumps(
+                          {"backpack_type": batch},
+                          ensure_ascii=False,
+                          separators=(",", ":")),
+                          H.backpack_info_json(conn)]])
+    except Exception:
+        pass
+    # 星石另有一份客户端注册表，145 不会清它；逐颗推 removeStarStoneData。
+    stones = 0
+    try:
+        import starstone as SS
+        for _key, slot, iid, _types in removable:
+            if is_starstone(iid):
+                SS.push_remove(conn, SS.uid_of_slot(slot))
+                stones += 1
+    except Exception:
+        pass
+    _log("> [仓库] GM 清空仓库：删除 %d 条（剩余 %d 条，星石 %d 颗）"
+         % (len(removable), len(st), stones))
+    return len(removable), len(st), stones
 
 
 def get_attr_xp(conn, iid, slot=None):

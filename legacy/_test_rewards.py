@@ -66,16 +66,22 @@ for _ in range(120):
 assert len(picks) >= 3, picks               # 随机性（不是每次同一格）
 print("2) itemdrop 99 抽池 OK，120 次命中", len(picks), "种推荐状")
 
-# ---- 3) giftbox drops 挑一个池：29101 每日补给盒 --------------------------
+# ---- 3) giftbox 多池语义（2026-11-02 鉴定审计） --------------------------
+# 29101 每日补给盒：说明「以下補給品を獲得」→ 四个池**全部**发放
+r = RW.resolve_group(29101, force=1)
+assert r["currency"] and r["items"] and r["roles"], r
+print("3a) giftbox 29101 全部池 OK:", r["currency"], r["items"], r["roles"])
+
+# 29119 装備パック：说明「緑武器か緑防具を1つ」→ 仍然只从两个池里挑一个
 random.seed(3)
-seen_cat = set()
+seen = set()
 for _ in range(60):
-    r = RW.resolve_group(29101, force=1)
-    cats = tuple(k for k in ("currency", "items", "roles") if r[k])
-    assert len(cats) == 1, r                # 只命中一个池
-    seen_cat.add(cats[0])
-assert len(seen_cat) >= 2, seen_cat         # 不同池都被抽到过
-print("3) giftbox 29101 挑池 OK，命中类别:", sorted(seen_cat))
+    r = RW.resolve_group(29119, force=1)
+    got = [i for i, n in r["items"].items() if n]
+    assert len(got) == 1, r                 # 只出一件
+    seen.add(got[0])
+assert len(seen) >= 2, seen                 # 两个池都被抽到过
+print("3b) giftbox 29119 择一 OK，命中:", sorted(seen))
 
 # ---- 4) 容器鉴定：75551 琥耀色のキューブⅠ -> itemdrop 20701 --------------
 # 2026-10-12 深夜9：itemdrop 改**全条目发放**（用户报"原木破片鉴定产出有点少"）

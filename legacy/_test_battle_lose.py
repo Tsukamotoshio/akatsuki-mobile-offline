@@ -44,6 +44,10 @@ print("L1 常量 OK：即死 50% / 玩家血量下限 0")
 # 固定 4 人先发（空 FakeConn 的默认队伍人数不稳定，测试要可控）
 N = 4
 B.enemy_first_order = lambda conn=None: N
+# 2026-10-31：败北判定改为只看先发（网页反馈 #6），这里连队伍函数一起固定，
+# 否则空 FakeConn 的 deploy 只有 1 人，L2a 会被当成"先发全灭 + 替补活人"。
+B.player_starter_roles = lambda conn=None: [201, 302, 62112, 62006][:N]
+B.bench_roles = lambda conn=None: []
 B.player_battle_orders = lambda conn: list(range(N))
 B._alive_player_orders = lambda conn: [o for o in range(N)
                                        if int((conn.state.get("role_hp") or [0] * N)[o]) > 0] or [0]

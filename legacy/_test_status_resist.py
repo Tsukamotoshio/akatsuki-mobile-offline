@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """③⁹⁰ 异常状态抗性 / RESIST 飘字 / 战技倾向 自测。
 
-R1 status_resist.json：role 100021 组 200101 对基础状态 100%；
-R2 _status_resist_chance / _status_resisted：100021 抵抗，62112（0 组）不抵抗；
+R1 status_resist.json：role 100021 组 200101 对基础状态**有効率 100%**
+   （= 抵抗率 0，2026-10-25 修正了旧版的「100=抵抗」方向）；
+R2 _status_resist_chance / _status_resisted：100021 不抵抗，62112（0 组）不抵抗；
 R3 attack_info 的 is_resistant 能传给客户端（ResistFTHandler）；
 R4 _skill_instakill_add 识别爆雷符 132231；
 R5 GM spec enemy_craft_rate 进 mobs。
@@ -34,16 +35,16 @@ c.state["passive_fx"] = {}
 c.state["pstatus"] = {}
 
 # R1/R2
-assert B._status_resist_chance(c, 0, 101, 1046) == 100, \
+assert B._status_resist_chance(c, 0, 101, 1046) == 0, \
     B._status_resist_chance(c, 0, 101, 1046)
 assert B._status_resist_chance(c, 1, 101, 1046) == 0, \
     B._status_resist_chance(c, 1, 101, 1046)
-assert B._status_resisted(c, 0, 101, 1046) is True
+assert B._status_resisted(c, 0, 101, 1046) is False
 assert B._status_resisted(c, 1, 101, 1046) is False
-# 即死映射：141/case1056 → 200001
-assert B._status_resist_chance(c, 0, 141, 1056) == 100
-assert B._status_resist_chance(c, 0, 200001, 1056) == 100
-print("R1/R2 OK：100021 全基础抗性 100%%；62112 无抗性组（仅靠 8244 即死无效）")
+# 即死映射：141/case1056 → 200001；100021 组 200101 有効率 100 → 抵抗 0
+assert B._status_resist_chance(c, 0, 141, 1056) == 0
+assert B._status_resist_chance(c, 0, 200001, 1056) == 0
+print("R1/R2 OK：100021 有効率 100%%（抵抗率 0）；62112 无抗性组")
 
 # R3
 info = B.attack_info(0, 8012, [4], (0, 0), 10, kill=False,
@@ -77,10 +78,11 @@ assert B._status_resisted(c2, efo, 141, 1056) is True
 # 未在覆盖表里的状态仍走该 role 的设计组（role 100128 查表）
 _gid = (B._status_resist_data().get("roles") or {}).get("100128", 0)
 _ch = B._status_resist_chance(c2, efo, 102, 1047)
-_exp = max([int(r.get("chance") or 0)
+_eff = max([int(r.get("chance") or 0)
             for r in (B._status_resist_data().get("groups") or {}
                       ).get(str(_gid)) or []
             if int(r.get("id") or 0) == 102] or [0])
+_exp = max(0, 100 - _eff)
 assert _ch == _exp, (_ch, _exp, _gid)
 # GM mobstat 解析：resist 101:100,200001:0
 _spec = GS._gm_test_mobs({"role": 7507, "resist": {"101": 100, "200001": 0}})

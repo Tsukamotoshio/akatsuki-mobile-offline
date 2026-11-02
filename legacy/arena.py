@@ -42,18 +42,48 @@ def _st(conn):
 
 
 def _my_team(conn):
-    """大会队伍 [(uid, rid), ...]（最多 4）。没设置过就用出战队前 4。"""
+    """大会队伍 [(uid, rid), ...]（最多 4）。没设置过/失效时用出战队补足。
+
+    ⚠️ wa243：保存的 `team` 里的 uid 可能在「测试阵容删除角色/解雇」后
+    失效（uid_to_role 里没有）。旧实现只过滤失效项 → 可能返回空列表 →
+    786 的 `ateams` 为空 → 客户端 `MyArenaTeam.teams.Count==0` →
+    `UIColosseumTeamEditor.Init` 的 `uiCrewInfo.UpdateRole(nowTeam[0])`
+    抛 IndexOutOfRange → 编成界面卡住退不出来（用户实报「进去后出不来」）。
+    """
     import player_data as PD
     st = _st(conn)
-    if not st.get("team"):
-        dep = PD.deploy_ids(conn)[:4]
-        st["team"] = [PD.base_uid_of(conn, r) for r in dep]
-    out = []
     u2r = PD.uid_to_role(conn)
-    for u in st.get("team") or []:
-        rid = u2r.get(u)
-        if rid:
-            out.append((u, int(rid)))
+    saved = list(st.get("team") or [])
+    out = []
+    seen = set()
+    for u in saved:
+        rid = u2r.get(str(u))
+        if rid and str(u) not in seen:
+            seen.add(str(u))
+            out.append((str(u), int(rid)))
+    # 保存的队伍里仍有效的部分（补足前）。旧实现把补足后的 4 人写回
+    # st["team"]，玩家故意保存的 2 人队会被静默改成 4 人。
+    saved_valid = list(out)
+    # 用当前出战队补足到 4 人（换过队/删过角色也能自愈）
+    if len(out) < 4:
+        for rid in PD.deploy_ids(conn):
+            u = PD.base_uid_of(conn, int(rid))
+            if u and u not in seen:
+                seen.add(u)
+                out.append((u, int(rid)))
+            if len(out) >= 4:
+                break
+    # 出战队也空（异常存档）：从角色仓库补
+    if not out:
+        for rid in PD.roles_owned(conn)[:4]:
+            u = PD.base_uid_of(conn, int(rid))
+            if u and u not in seen:
+                seen.add(u)
+                out.append((u, int(rid)))
+    # 只把「确实修掉了失效/重复项」的结果写回，绝不把补足出来的
+    # 临时 3/4 人写进存档；没有保存过队伍时也保持空，等玩家自己保存。
+    if saved and len(saved_valid) != len(saved):
+        st["team"] = [u for u, _r in saved_valid]
     return out[:4]
 
 
@@ -141,20 +171,16 @@ def _scores(st):
 
 
 def _reset_seconds():
-    """到明晨 6 点还有几秒（784 的 resetCount = **负数**）。"""
-    import datetime
-    now = datetime.datetime.now()
-    nxt = now.replace(hour=DAY_RESET_HOUR, minute=0, second=0, microsecond=0)
-    if now >= nxt:
-        nxt += datetime.timedelta(days=1)
-    return -int((nxt - now).total_seconds())
+    """到明晨 JST 06:00 还有几秒（784 的 resetCount = **负数**）。"""
+    import server_time as _ST
+    return -_ST.next_reset_seconds()
 
 
 def _daily(conn):
-    """跨天重置免费挑战次数（3/日）。"""
-    import datetime
+    """跨天重置免费挑战次数（3/日，JST 06:00 换日）。"""
+    import server_time as _ST
     st = _st(conn)
-    today = datetime.datetime.now().strftime("%Y%m%d")
+    today = _ST.day_key()
     if st.get("day") != today:
         st["day"] = today
         st["free"] = 3

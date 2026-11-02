@@ -78,6 +78,8 @@ def has_status_141(item):
 
 
 # ---- D1：玩家 AT 即死打敌人 ----
+# wa251：AT 即死只被**完全即死免疫**（抵抗率 100）挡下；100128 默认
+# 200001 有効率 30（抵抗 70）→ AT 奖励仍然必杀。
 c = make_conn()
 efo = B.enemy_first_order(c)
 assert efo == 4, efo

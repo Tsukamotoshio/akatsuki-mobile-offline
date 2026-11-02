@@ -108,6 +108,8 @@ assert gained[0]["type"] == 1 and gained[0]["data"]["id"] == 100020, gained
 achv.handle(c, [[18], []], [[302]], [], [])
 assert c.pushes[-1][1] == [[35], [0]], c.pushes[-1]
 # 领奖：回 36 + 裸整数 id
+# （2026-10-30 安全审计：领奖必须已达成；测试先授予 100001）
+achv.grant(c, [100001], silent=True)
 achv.handle(c, [[19], [100001]], [[303]], [], [])
 assert c.pushes[-1][1] == [[36], [0]] and c.pushes[-1][4] == [["100001"]]
 assert 100001 in c.state["achv_rewarded"]

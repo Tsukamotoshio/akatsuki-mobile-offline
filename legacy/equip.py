@@ -6,12 +6,13 @@
          状态 conn.state["equip_lv"] = {rid: [武器lv, 防具lv]} / ["equip_ovr"] 转生覆写。
   97/98  装備強化：投入 ≤5 个装备素材 → 目标物品 attr.enhancement 涨经验/升级
          （经验值 = item_exp 表按素材强化 lv 查）。先推 145 再回 98[lvUp]。
-  99/100 装備錬成：满级装备 + 素材 → 随机上位稀有度装备（design next_item 全 0，
-         "適正タイプランダム"本来就是原版语义 → 从 pick 池随机）。
+  99/100 装備錬成：满级装备 + 素材 → 同系上位装备（design `synthetic_box`
+         是 itemdrop 池 id，例 410000→110003→420xxx 同系 ★3 武器）。
 
 协议实锤（_scout 2026-10-17）：应答 = C_BACKPACK u32=[[rply],[errno...]] +
 u64=[[请求 AsyncOp id]] 回显 + strings 桶（缺 u64/strings 整条 poll 会丢）。
 """
+import copy
 import json
 import os
 import random
@@ -439,6 +440,7 @@ def _recreate(conn, u32, u64, s32, strs):
         GS.log("! [装备錬成] 拒绝：strs 缺目标（%s）" % uids)
         return _reply(conn, _REPLY_RECREATE, rid_req, 0, E_FAIL)
     import items as IT
+    import currency as C
     role_uid = str(uids[0] or "")
     tiid, trec, mode, tslot, owner = _find_target(conn, uids[1], role_uid)
     if not trec:
@@ -447,12 +449,126 @@ def _recreate(conn, u32, u64, s32, strs):
         return _reply(conn, _REPLY_RECREATE, rid_req, 0, E_FAIL)
     T = _tables()
     tinfo = (T.get("items") or {}).get(str(tiid)) or {}
+    enh = (T.get("enh") or {}).get(str(tiid)) or {}
     lvmax, _caps = _lv_limits(tiid)
     _a, _e, clv, _x = _enh_attr(trec)
+    # keepAttr：0/1 = 官方錬成；20+slot（21..24）= 改造。
+    #   slot 1-3 = 只重滚第 N 条词条（无则追加）
+    #   slot 4   = 只重滚套装（eq_set_id / 文本 / 名称）
+    reforge = keep_attr >= 20
+    slot = max(1, min(4, keep_attr - 20)) if reforge else 0
+    if reforge:
+        import equip_affix as EA
+        if not getattr(EA, "TRAITS_ENABLED", True):
+            GS.log("! [装备改造] 在线版已关闭特殊词条改造")
+            return _reply(conn, _REPLY_RECREATE, rid_req, 0, E_FAIL)
+        sprice = int(enh.get("sprice") or 0)
+        cost = (T.get("costs") or {}).get(str(sprice)) or {}
+        # 2026-10-29 改定：不再按档位倍率，所有改造槽位统一费用。
+        cost_curr = [(int(a), int(b)) for a, b in (cost.get("curr") or [])]
+        cost_item = [(int(a), int(b)) for a, b in (cost.get("item") or [])]
+        # 空槽不能改造：只有实际存在的词条才能重滚；否则每件装备都能被
+        # 刷成 3 词条。校验在扣费之前，失败不消耗任何材料。
+        if slot <= 3:
+            _attr0 = trec.get("attr")
+            if not isinstance(_attr0, dict) \
+                    or not EA.has_slot(_attr0, slot - 1):
+                _have = len(EA._entries(_attr0)) \
+                    if isinstance(_attr0, dict) else 0
+                GS.log("! [装备改造] 拒绝：槽位%s无词条（当前 %s 条，item=%s）"
+                       % (slot, _have, tiid))
+                return _reply(conn, _REPLY_RECREATE, rid_req, 0, E_FAIL)
+        if IT.count(conn, 96) < 1:
+            GS.log("! [装备改造] 拒绝：缺 item96（item=%s slot=%s）"
+                   % (tiid, slot))
+            return _reply(conn, _REPLY_RECREATE, rid_req, 0, E_ITEM)
+        if not all(C.get(conn, a) >= b for a, b in cost_curr):
+            GS.log("! [装备改造] 拒绝：货币不足（slot=%s %s）"
+                   % (slot, cost_curr))
+            return _reply(conn, _REPLY_RECREATE, rid_req, 0, E_CURR)
+        if not all(IT.count(conn, a) >= b for a, b in cost_item):
+            GS.log("! [装备改造] 拒绝：费用素材不足（slot=%s %s）"
+                   % (slot, cost_item))
+            return _reply(conn, _REPLY_RECREATE, rid_req, 0, E_ITEM)
+        # 扣费：1 个安定剤 + 米拉
+        IT.take(conn, 96, 1)
+        if cost_curr:
+            C.spend(conn, cost_curr)
+        for a, b in cost_item:
+            IT.take(conn, a, b)
+        a = trec.get("attr")
+        if not isinstance(a, dict):
+            a = {}
+            trec["attr"] = a
+        if slot <= 3:
+            EA.reroll_slot(tiid, a, slot - 1)
+        else:
+            EA.reroll_set(a)
+        if "eq_set_id" not in a:
+            a["eq_set_id"] = EA._new_set_id()
+        if "eq_set_text" not in a:
+            a["eq_set_text"] = EA.set_text(a.get("eq_set_id"), 0)
+        EA.refresh_texts(a)
+        IT._persist(conn)
+        _push_after_enh(conn, trec, mode, tslot, tiid, owner)
+        # intargs 布局与官方錬成一致：[0]=0、[1]=errno、[2]=结果 item id。
+        # 少一个 0 会让客户端把 tiid 当 errno（"handle recreate eq error:..."）。
+        _reply(conn, _REPLY_RECREATE, rid_req, 0, 0, tiid)
+        GS.log("> [装备改造] %s（%s）slot%s -> %s"
+               % (tiid, mode, slot,
+                  "重滚套装" if slot >= 4 else "重滚词条%d" % slot))
+        return
     if clv < lvmax:
         GS.log("! [装备錬成] 拒绝：未满级（item=%s Lv%s/%s）"
                % (tiid, clv, lvmax))
         return _reply(conn, _REPLY_RECREATE, rid_req, 0, E_FAIL)
+    # 产出：官方 `synthetic_box` 是 itemdrop 池 id（410000→110003→420xxx
+    # 同系 ★3 武器）。旧实现错误地用了全稀有度 pick 池，会炼成任意部位。
+    # 必须先定结果再消耗目标——池为空时不能把目标/素材吃掉。
+    rar = int(tinfo.get("rar") or 1)
+    sbox = int(enh.get("sbox") or 0)
+    result = 0
+    if sbox:
+        try:
+            import rewards as RW
+            out = {"currency": {}, "items": {}, "roles": {}}
+            RW.roll_itemdrop_into(sbox, out)
+            for _iid, _n in (out.get("items") or {}).items():
+                if int(_n) > 0:
+                    result = int(_iid)
+                    break
+        except Exception as _ex:
+            GS.log("! [装备錬成] synthetic_box 抽取失败（%s）：%s"
+                   % (sbox, _ex))
+    if not result:
+        # 兜底：老档/缺表时用 pick 池，保证功能不至于完全不可用。
+        pick = T.get("pick") or {}
+        pool = pick.get(str(rar + 1)) or pick.get(str(min(6, rar + 1))) or []
+        if not pool:
+            pool = pick.get(str(rar)) or []
+        result = int(random.choice(pool)) if pool else 0
+    if not result:
+        GS.log("! [装备錬成] 拒绝：没有可产出的装备池（item=%s ★%s sbox=%s）"
+               % (tiid, rar, sbox))
+        return _reply(conn, _REPLY_RECREATE, rid_req, 0, E_FAIL)
+    # 錬成费：`synthetic_price` 是 cost 行 id（410000=205020 → ミラ 30000）。
+    # 客户端 IsResourceEnough 会置灰按钮，服务器仍要实扣。
+    sprice = int(enh.get("sprice") or 0)
+    cost = (T.get("costs") or {}).get(str(sprice)) or {}
+    cost_curr = [(int(a), int(b)) for a, b in (cost.get("curr") or [])]
+    cost_item = [(int(a), int(b)) for a, b in (cost.get("item") or [])]
+    if not all(C.get(conn, a) >= b for a, b in cost_curr):
+        GS.log("! [装备錬成] 拒绝：货币不足（cost=%s %s）"
+               % (sprice, cost_curr))
+        return _reply(conn, _REPLY_RECREATE, rid_req, 0, E_CURR)
+    if not all(IT.count(conn, a) >= b for a, b in cost_item):
+        GS.log("! [装备錬成] 拒绝：费用素材不足（cost=%s %s）"
+               % (sprice, cost_item))
+        return _reply(conn, _REPLY_RECREATE, rid_req, 0, E_ITEM)
+    # 官方 96 装備属性安定剤：保留目标的随机词条组合。
+    target_attr = trec.get("attr") or {}
+    target_extra = target_attr.get("eq_extra_attr")
+    keep_extra = bool(keep_attr and isinstance(target_extra, dict))
     # 扣 keepAttr 道具（96 装備属性安定剤）
     if keep_attr:
         if IT.count(conn, 96) < 1:
@@ -465,6 +581,11 @@ def _recreate(conn, u32, u64, s32, strs):
             IT.take_slot(conn, ms, 1)
     if keep_attr:
         IT.take(conn, 96, 1)
+    # 錬成费实扣（货币 16 = ミラ）
+    if cost_curr:
+        C.spend(conn, cost_curr)
+    for a, b in cost_item:
+        IT.take(conn, a, b)
     # 目标本体消耗（背包 → 扣槽；穿着中 → 从 **owner（真实归属键）** 的
     # equip_items 摘掉并刷 role——客户端给的複製体 uid 会落错账，用 owner）
     if mode == "worn":
@@ -482,20 +603,20 @@ def _recreate(conn, u32, u64, s32, strs):
             pass
     else:
         IT.take_slot(conn, tslot, 1)
-    # 产出：随机上位稀有度装备
-    rar = int(tinfo.get("rar") or 1)
-    pick = T.get("pick") or {}
-    pool = pick.get(str(rar + 1)) or pick.get(str(min(6, rar + 1))) or []
-    if not pool:
-        pool = pick.get(str(rar)) or []
-    result = int(random.choice(pool)) if pool else 0
-    if result:
-        IT.grant(conn, result, 1)
+    # 产出装备：keep_extra=1 时把旧词条组合原样带过去；否则 items.grant
+    # 会按新装备稀有度重新滚词条 + 套装标签。
+    result_attr = None
+    if keep_extra:
+        result_attr = {"eq_extra_attr": copy.deepcopy(target_extra)}
+        if isinstance(target_attr.get("eq_traits"), dict):
+            result_attr["eq_traits"] = copy.deepcopy(
+                target_attr["eq_traits"])
+    IT.grant(conn, result, 1, attr=result_attr)
     IT._persist(conn)
     _reply(conn, _REPLY_RECREATE, rid_req, 0, 0, result)
-    GS.log("> [装备錬成] %s(%s★, %s%s) + 素材 -> %s（keepAttr=%s）"
+    GS.log("> [装备錬成] %s(%s★, %s%s) + 素材 -> %s（keepAttr=%s%s）"
            % (tiid, rar, mode, (":" + owner) if owner else "", result,
-              keep_attr))
+              keep_attr, "，保留词条" if keep_extra else "，重滚词条"))
 
 
 # ---------------------------------------------------------------------------

@@ -99,7 +99,16 @@ def site_unlocked(conn, site_key):
         import quests as _Q
         rq = int(st.get("require_quest") or 0)
         if rq and not _Q.done(conn, rq):
-            return False
+            # ★ 2026-10-26 用户实报「接了東ボース街道探索任务，探索地列表空」：
+            #   离线服 h_quest 257 不校验前置，玩家可能先接了本站的【探索】
+            #   委托（site 数据里的 qid，如 10501），前置主线（104
+            #   詐欺事件の調査(2)）却还没做 → 站点门不过 → 6 个 section
+            #   全部 enable=false，客户端直接隐藏成空列表，任务卡死。
+            #   委托本身就是"去这个探索地"的邀请，已接取/已完成时放行本站；
+            #   逐级推进链仍然生效（只开第一关）。
+            oq = int(st.get("qid") or 0)
+            if not (oq and (_Q.started(conn, oq) or _Q.done(conn, oq))):
+                return False
         eq = int(st.get("extra_quest") or 0)
         if eq and not _Q.done(conn, eq):
             return False

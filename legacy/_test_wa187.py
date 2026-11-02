@@ -82,18 +82,26 @@ for o, rid in enumerate(DEP):
     sids = [int(x) for x in B._passive_skill_ids(c, rid)]
     own = [s for s in sids if s not in ENEMY]
     other4 = []
+    other3 = []
     for oo, rr in enumerate(DEP):
         if oo == o:
             continue
         for s in B._passive_skill_ids(c, rr):
             s = int(s)
-            if s not in ENEMY and _typ(s) == 4:
+            if s in ENEMY:
+                continue
+            _t = _typ(s)
+            if _t == 4:
                 other4.append(s)
-    src = own + other4
+            elif _t == 3 and B._passive_party_scope(s):
+                # wa244：type3「味方全体」的非属性效果（会心/伤害/1068）
+                # 也改记 aura → 对每个队友都生效，期望值必须一并计入。
+                other3.append(s)
+    src = own + other4 + other3
     exp_str = sum(_sum(s, (516,)) for s in src)
     exp_crit = (sum(_sum(s, (538, 678), (539, 679)) for s in src))
     exp_dmg = sum(_sum(s, (702,), (703,)) for s in src)
-    exp_ce = (50 + sum(_sum(s, (676, 1080), (677,)) for s in src))
+    exp_ce = 50 + sum(_sum(s, (676, 1080), (677,)) for s in src)
     exp_obs_dmg = exp_dmg + sum(
         max(r[2], r[3]) for s in src for r in _rows(s))
 

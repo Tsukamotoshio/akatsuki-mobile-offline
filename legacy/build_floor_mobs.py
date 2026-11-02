@@ -167,6 +167,19 @@ def main():
                 skin = fb[str(gid)]        # 旧设计缺 mob_group 行 → 楼层预载模型兜底
             lv = int(it.get("MaxLevel") or 0) + 1
             role = pick_role(skin, lv, role_rows, skin_models)
+            # 2026-10-31：計略の森 BOSS 层（mob_group 20001-20012）——
+            # 楼层 JSON 的 art/character 预载（quest_floor_map.chars）是
+            # nm004_05/nm006_05/nm007_05，对应 role 200001-200012（HP 1.1 万）。
+            # mob_group._skin 却是 nm001_05，按皮肤会错配成普通怪 100128 →
+            # 客户端模型没预载，BOSS 不显示、封门不开。
+            if 20001 <= int(gid or 0) <= 20012:
+                _brid = 200000 + (int(gid) % 10)
+                _br = next((r for r in role_rows
+                            if int(r.get("_id") or 0) == _brid), None)
+                if _br is not None:
+                    role = _br
+                    _bmi = mis.get(_br.get("_modelInfo")) or {}
+                    skin = (_bmi.get("_battleModel") or skin).split("/")[0]
             if role is None:
                 print("!! %s uid=%s group=%s skin=%s 找不到 role"
                       % (name, uid, gid, skin))

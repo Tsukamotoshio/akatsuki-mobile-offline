@@ -104,3 +104,43 @@ print("全领 OK：BC +5000，未读数归零")
 
 print()
 print("ALL OK")
+
+# ---- wa244：装备中的核心回路再领取 → 必须拆出未装备份（仓库可见）----
+print()
+print("== 装备中核心回路领取 ==")
+c4 = FakeConn({
+    "mails": [{"uid": "gm-mq-92016", "format": 1, "read": False, "ts": 1,
+               "subject": "プレゼント", "sender": "運営チーム",
+               "items": {"92016": 8}}],
+    "items": {"92016": {"a": 1, "slot": 29, "bp": 8, "loc": 3}},
+    "orbments": {"role-local-2305": {"master_iid": 92016,
+                                     "master_sid": 29}},
+    "item_slot_next": 30,
+})
+H.h_mail(c4, [[5]], [[9]], [], [["gm-mq-92016"]])
+assert IT.count(c4, 92016) == 9, IT.count(c4, 92016)
+_recs = dict(IT._recs(c4, 92016))
+_eq_rec = [r for r in _recs.values() if int(r.get("slot")) == 29]
+_st_rec = [r for r in _recs.values() if int(r.get("slot")) != 29]
+assert _eq_rec and int(_eq_rec[0]["a"]) == 1, _recs       # 装备份保持 1
+assert _st_rec and int(_st_rec[0]["a"]) == 8, _recs       # 新份独立 8
+assert int(_st_rec[0].get("slot")) != 29 and int(_st_rec[0].get("loc")) == 3
+# 145 必须带类型 3（核心回路列表读 2..5 副本），否则 UI 里看不到
+_blob = "".join(s for _, _, strs in c4.pushes if strs
+                for row in strs for s in row if isinstance(s, str))
+assert '"3":{"sid"' in _blob and '"iid":92016' in _blob, _blob[:200]
+print("领取 OK：装备份 1 + 仓库份 8，145 含类型 3")
+
+# 旧档 a=9 且槽 29 装备中 → migrate_bags 自动拆成 1 + 8
+c5 = FakeConn({
+    "items": {"92016": {"a": 9, "slot": 29, "bp": 8, "loc": 3}},
+    "orbments": {"role-local-2305": {"master_iid": 92016,
+                                     "master_sid": 29}},
+    "item_slot_next": 30, "bag_v2_migrated": True,
+})
+IT.migrate_bags(c5)
+assert IT.count(c5, 92016) == 9, IT.count(c5, 92016)
+r5 = dict(IT._recs(c5, 92016))
+assert [int(r["a"]) for r in r5.values() if int(r["slot"]) == 29] == [1], r5
+assert [int(r["a"]) for r in r5.values() if int(r["slot"]) != 29] == [8], r5
+print("旧档迁移 OK：装备份 1 + 仓库份 8")

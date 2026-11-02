@@ -20,12 +20,14 @@ EnergyType：Action=1（主 AP）, Arena=16, Arena_Re=17, EventAP=256, EndlessTo
 文本 998=「イベントの鍵」——EventAP 就是探索地解锁用的"鍵"（UIEventAP 组件
 显示 "{cur} / {cap}"）。原版实机资料 [itumo 博客 2016-11-20]："鍵は時間で
 1ずつ、**最大で3まで回復**し、実績などで貰える場合は上限を超えて加算"。
+**2026-10-30 用户改版（仅线上）：上限 3→10，回复 6h→3h**
+（见下方 CAP_OF/FILL_IVAL；离线保持原版 3 把 / 6h）。
 CAP_OF 其余值来自客户端 EnergyDefine 硬编码 capMax（Arena 8 / Arena_Re 3 /
-EndlessTower 10；都是 energyCapExceedable=true，超上限仅限发放）。
+EndlessTower 原 10、线上改 30；都是 energyCapExceedable=true，超上限仅限发放）。
 Action 上限 = get_cap（随分隊升级 +1/级 的 energy_cap）。
 回复周期（客户端本地倒计时，EnergyDefine.energyAutofillIval）：
-    Action 360s / Arena 3600s / Arena_Re 3600s / EventAP **21600s(6h)** /
-    EndlessTower 900s。
+    Action 360s / Arena 3600s / Arena_Re 3600s /
+    EventAP **线上 10800s(3h) / 离线 21600s(6h)** / EndlessTower 900s。
 
 ⚠️ 2026-10-14 晚⑫（用户："我明明有1把钥匙，但是开不了锁，提示钥匙不够"）：
 **服务器必须实现自然回复**——客户端 Energy.Refresh（反编译 325648）是真的会
@@ -44,6 +46,8 @@ Action 上限 = get_cap（随分隊升级 +1/级 的 energy_cap）。
 import json
 import time
 
+import server_config as SC
+
 _TYPES = (1, 16, 17, 256, 4096)
 CAP = 100
 # 分隊升级会推高 Action(AP) 上限（实机对照：分隊レベルアップ时客户端弹
@@ -53,9 +57,16 @@ CAP = 100
 ACTION = 1
 EVENTAP = 256
 # 固定上限类型（Action 除外；来源见文件头注释）。
-CAP_OF = {16: 8, 17: 3, 256: 3, 4096: 10}
-# 自然回复周期（秒；客户端 EnergyDefine._ENERGY_SETTING.energyAutofillIval 原值）。
-FILL_IVAL = {1: 360, 16: 3600, 17: 3600, 256: 21600, 4096: 900}
+# 2026-10-30 用户口径：本任务只改开发版/在线版；离线版规则固定。
+# 数值表放 rules_online / rules_offline，离线版不在本任务里改。
+if SC.ONLINE_RULES:
+    import rules_online as _RULES
+else:
+    import rules_offline as _RULES
+
+CAP_OF = dict(_RULES.CAP_OF)
+# 自然回复周期（秒；客户端 EnergyDefine._ENERGY_SETTING.energyAutofillIval 原值）
+FILL_IVAL = dict(_RULES.FILL_IVAL)
 
 
 def business_day(now=None):

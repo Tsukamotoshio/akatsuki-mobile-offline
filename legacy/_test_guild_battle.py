@@ -36,6 +36,13 @@ class FakeConn:
         self.pushes.append((module, uint32, sint32, strings))
 
 
+def force_hp6(state):
+    """测试固定设施 2 = HPの開発 Lv6 発動（不依赖当前存档设施状态）。"""
+    g = state.setdefault("guild", {})
+    g.setdefault("builds", {})["2"] = {"lv": 6, "xp": 0, "active": True}
+    return state
+
+
 def find_all(c, cmd, mod=None):
     out = []
     for x in c.pushes:
@@ -46,16 +53,18 @@ def find_all(c, cmd, mod=None):
 
 
 # ---- G1 当前存档：HP 設施 -------------------------------------------------
-c = FakeConn(copy.deepcopy(real))
+c = FakeConn(force_hp6(copy.deepcopy(real)))
 skills = B._guild_battle_skill_ids(c)
 assert 56051 in skills, skills              # 设施 2 Lv6 = HPが24%上昇
 bonus = B._guild_battle_bonus(c)
 assert abs(bonus["hp_pct"] - 24.0) < 1e-6, bonus
 assert bonus["ep_flat"] == 0, bonus
-print("G1 已発動 HP 设施 → 56051 / HP+24% OK")
+# 2026-11-02 HP开发追加：当前设施 Lv6 → 开场 CP+15
+assert bonus["start_cp"] == 15, bonus
+print("G1 已発動 HP 设施 → 56051 / HP+24% / 开场CP+15 OK")
 
 # ---- G2 passive_inject：41551 进状态池 ------------------------------------
-c2 = FakeConn(copy.deepcopy(real))
+c2 = FakeConn(force_hp6(copy.deepcopy(real)))
 B.passive_inject(c2)
 appends = find_all(c2, 513, R.C_STATUS)
 ids = []
@@ -67,7 +76,7 @@ assert ids.count(41551) == n_field, (ids.count(41551), n_field, ids)
 print("G2 passive_inject 挂 41551 ×%d OK" % n_field)
 
 # ---- G3 apply_guild_battle_bonus：MaxHp/Hp → 1240 ------------------------
-c3 = FakeConn(copy.deepcopy(real))
+c3 = FakeConn(force_hp6(copy.deepcopy(real)))
 n3 = B.enemy_first_order(c3)
 c3.state["role_hp"] = [1000] * n3
 c3.state["role_hp_max"] = [1000] * n3
@@ -133,5 +142,32 @@ atb = B._atb_units(c5)
 assert atb[0][1] > B.ROLE_SPD.get(B.player_starter_roles(c5)[0],
                                   B.DEFAULT_ROLE_SPD), atb[0]
 print("G5 STR/ATS 倍率、DEF/ADF 减伤、SPD ATB OK")
+
+# ---- G6 HP开发追加开场 CP：LV1-7 = +10..+16 ------------------------------
+for _lv in range(1, 8):
+    _c6 = FakeConn(copy.deepcopy(real))
+    _c6.state.setdefault("guild", {}).setdefault("builds", {})["2"] = {
+        "lv": _lv, "xp": 0, "active": True}
+    _b6 = B._guild_battle_bonus(_c6)
+    assert _b6["start_cp"] == 9 + _lv, (_lv, _b6)
+# 未发动 → 0
+_c6i = FakeConn(copy.deepcopy(real))
+_c6i.state.setdefault("guild", {}).setdefault("builds", {})["2"] = {
+    "lv": 6, "xp": 0, "active": False}
+assert B._guild_battle_bonus(_c6i)["start_cp"] == 0
+print("G6 HP开发追加 CP：LV1-7 = +10..+16 / 未発動=0 OK")
+
+# ---- G7 _apply_guild_start_cp：先发+替补全部 +10 -------------------------
+_c7 = FakeConn(copy.deepcopy(real))
+_n7 = B.enemy_first_order(_c7)
+_c7.state["cp"] = {o: 25 for o in range(_n7)}
+_n = B._apply_guild_start_cp(_c7, 10)
+assert _n == _n7
+assert all(_c7.state["cp"][o] == 35 for o in range(_n7)), _c7.state["cp"]
+_cp_push = [p[2][0] for p in find_all(_c7, B.C2_ATTR_UPDATE)
+            if p[2][0][1] == 5]
+assert len(_cp_push) == _n7, _cp_push
+assert all(v[2] == 35 for v in _cp_push), _cp_push
+print("G7 开场 CP+10 → 25→35 ×%d（含替补）OK" % _n7)
 
 print("ALL OK")

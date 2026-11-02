@@ -128,32 +128,41 @@ print("B OK：撤退 -> 259 [sec=%s, Retreat(3)]，rank=D，json 带 60/50/91"
 print()
 print("============ C) 抽卡扣费 ============")
 
-# C1 box 1（method 20，BC）：十连 -2250 / 单抽 -250
+# C1 box 13697（method 20，BC，非限定）：十连 -2250 / 单抽 -250
+# 2026-10-30：box 1 改成教学免费，价格测试改用同 method 的 13697。
 c3 = FakeConn({"currencies": {"1": [1000000, 0]}, "items": {},
                "item_slot_next": 1, "roles_owned": []})
-H.h_gacha(c3, [[1], [1, 2, 1]], [], [], [[]])
+H.h_gacha(c3, [[1], [13697, 2, 1]], [], [], [[]])
 assert CUR.get(c3, 1) == 1000000 - 2250, CUR.get(c3, 1)
-H.h_gacha(c3, [[1], [1, 1, 1]], [], [], [[]])
+H.h_gacha(c3, [[1], [13697, 1, 1]], [], [], [[]])
 assert CUR.get(c3, 1) == 1000000 - 2250 - 250, CUR.get(c3, 1)
-print("C1 OK：box1/method20 十连 -2250、单抽 -250（BC 余额 %s）" % CUR.get(c3, 1))
+print("C1 OK：box13697/method20 十连 -2250、单抽 -250（BC 余额 %s）" % CUR.get(c3, 1))
+
+# C1b 教学 box 1：0 BC 也能抽，不扣费
+c3b = FakeConn({"currencies": {"1": [0, 0]}, "items": {},
+                "item_slot_next": 1, "roles_owned": [],
+                "gacha_draws": {}})
+H.h_gacha(c3b, [[1], [1, 1, 1]], [], [], [[]])
+assert CUR.get(c3b, 1) == 0, CUR.get(c3b, 1)
+print("C1b OK：教学 box1 免费，0 BC 也能单抽")
 
 # C2 余额不足 → errno 3，不扣不抽
 c4 = FakeConn({"currencies": {"1": [100, 0]}, "items": {},
                "item_slot_next": 1, "roles_owned": []})
-H.h_gacha(c4, [[1], [1, 2, 1]], [], [], [[]])
+H.h_gacha(c4, [[1], [13697, 2, 1]], [], [], [[]])
 r2 = [u32 for _, u32, _, _ in c4.pushes
       if u32 and u32[0] and u32[0][0] == 2]
 assert r2 and r2[-1][1][1] == 3, ("应回 errno=3 NotEnoughMoney", r2)
 assert CUR.get(c4, 1) == 100, CUR.get(c4, 1)
 print("C2 OK：余额不足 -> errno 3，余额不变（100）")
 
-# C3 box 11（method 11，-2 抽卡券）：十连扣 121 x10
+# C3 box 20（method 11，-2 抽卡券；常设非限定）：十连扣 121 x10
 c5 = FakeConn({"currencies": {}, "items": {"121": {"a": 12, "slot": 2, "bp": 2}},
                "item_slot_next": 5, "roles_owned": []})
-H.h_gacha(c5, [[1], [11, 2, 1]], [], [], [[]])
+H.h_gacha(c5, [[1], [20, 2, 1]], [], [], [[]])
 assert IT.count(c5, 121) == 2, IT.count(c5, 121)
 # 券不足 10 → 拒绝
-H.h_gacha(c5, [[1], [11, 2, 1]], [], [], [[]])
+H.h_gacha(c5, [[1], [20, 2, 1]], [], [], [[]])
 assert IT.count(c5, 121) == 2, IT.count(c5, 121)
 r2b = [u32 for _, u32, _, _ in c5.pushes
        if u32 and u32[0] and u32[0][0] == 2]
@@ -555,7 +564,8 @@ assert c22.state["currencies"]["16"][0] == 100000, \
     ("米拉应扣 2 份", c22.state["currencies"])
 print("H1 OK：训练吃 2 只同角色複製体 → 全消耗（米拉 -100000，经验 2 份入账）")
 
-# H2 本体被吃且还有複製体 → 晋升（角色仍在，只是少一份）
+# H2 本体被吃且还有複製体 → 不再晋升（2026-10-27 独立 UID）：
+#    本体 UID 消失、角色仍归账号，剩下 #3/#4 各自保留。
 c23 = FakeConn({
     "items": {}, "item_slot_next": 20,
     "roles_owned": [62105, 66],
@@ -565,10 +575,15 @@ c23 = FakeConn({
     "levels": {},
 })
 H.h_role(c23, [[261], []], [], [], [["role-local-62105", "role-local-66"]])
-assert 66 in c23.state["roles_owned"], "有複製体时应晋升，不删本体"
-assert c23.state["role_dupes"]["66"] == ["role-local-66#4"], \
-    ("晋升应吃掉第一只複製体", c23.state.get("role_dupes"))
-print("H2 OK：本体被消耗 + 複製体在 → 晋升（#3 顶上，角色不消失）")
+assert 66 in c23.state["roles_owned"], "有複製体时角色应保留"
+assert c23.state["role_dupes"]["66"] == ["role-local-66#3",
+                                         "role-local-66#4"], \
+    ("本体被删不应吃掉/晋升複製体", c23.state.get("role_dupes"))
+assert "66" in (c23.state.get("role_base_gone") or []), \
+    ("应记本体已移除", c23.state.get("role_base_gone"))
+_ri23 = [u for _p, u, r in PD.role_instances(c23) if r == 66]
+assert _ri23 == ["role-local-66#3", "role-local-66#4"], _ri23
+print("H2 OK：本体被消耗 + 複製体在 → 本体 UID 消失，複製体各自保留")
 
 # H3 本体被吃且无複製体 → 角色移除（含 deploy 清理）
 c24 = FakeConn({
@@ -583,7 +598,8 @@ assert 66 not in c24.state["roles_owned"], "无複製体时角色应移除"
 assert 66 not in (c24.state.get("deploy") or []), "deploy 里也要清"
 print("H3 OK：本体被吃且无複製体 → 角色移除 + deploy 清理")
 
-# H4 同角色複製体不能当自己（本体/複製体）的素材（维持原语义）
+# H4 同角色複製体**可以**当素材（2026-11-01 原版规则：同名角色 =
+#    彩虹咪西 + 红猫 + 黑猫；训练里同名素材正常消耗/给经验并升战技）
 c25 = FakeConn({
     "items": {}, "item_slot_next": 20,
     "roles_owned": [66],
@@ -593,9 +609,10 @@ c25 = FakeConn({
     "levels": {},
 })
 ok, info = RW.train_role(c25, "role-local-66", ["role-local-66#5"])
-assert not ok, ("同角色複製体不能当素材", info)
-assert c25.state["role_dupes"]["66"] == ["role-local-66#5"], "不应被消耗"
-print("H4 OK：同角色複製体拒当素材（H4 直接调 train_role 验证）")
+assert ok, ("同名複製体应可当训练素材", info)
+assert c25.state["role_dupes"]["66"] == [], "同名素材应被消耗"
+assert "gain=0" not in info, ("同名素材应正常给经验", info)
+print("H4 OK：同名複製体可当训练素材（正常消耗/给经验）")
 
 print()
 print("============ I) 覚醒/昇格（S_ROLE 262 → 518） ============")
@@ -1027,7 +1044,7 @@ c55 = FakeConn({"items": {
 }, "item_slot_next": 9, "levels": {}})
 info55 = json.loads(H.backpack_info_json(c55))
 assert info55[0][1] == 2, ("リュック(键1) 应 2 件", info55[0])
-assert info55[1][1] == 0 and info55[1][0] == 500, ("倉庫(键2) 0/500", info55[1])
+assert info55[1][1] == 0 and info55[1][0] == 100, ("倉庫(键2) 0/100", info55[1])
 assert info55[4][1] == 1, ("石英(键5)", info55[4])
 assert info55[5][1] == 1, ("未鉴定(键6)", info55[5])
 assert info55[6][1] == 1, ("灵魂(键7)", info55[6])
@@ -1185,7 +1202,9 @@ except ValueError:
 assert len(T7.frame(T7.MSG_RPC, b"x" * 100, T7.RC4(T7.KEY_S2C))) == 104
 print("N7 OK：frame() 超限抛错、正常包完好（104 = 4 头 + 100 体）")
 
-# N8 老档迁移（深夜10）：拆份记录并回一条 + 装备中的不并 + 旧随身搬运倉庫
+# N8 老档迁移（深夜10）：石英实例保留独立记录 + 装备中的不并 + 旧随身搬运倉庫
+# 2026-11-02 ed49567034 幽灵槽：石英不再并回，否则客户端已看到的槽被删 → 272/274
+# 报错 65。合并后仍由 count() 汇总数量。
 c66 = FakeConn({
     "items": {
         "300003": {"a": 3, "slot": 10, "bp": 8},
@@ -1199,13 +1218,14 @@ c66 = FakeConn({
 })
 n66 = IT.migrate_bags(c66)
 st66 = c66.state["items"]
-assert int(st66["300003"]["a"]) == 5 and "300003@30" not in st66, st66
+assert int(st66["300003"]["a"]) == 3 and int(st66["300003@30"]["a"]) == 2, st66
+assert IT.count(c66, 300003) == 5, st66
 assert "300004@31" in st66 and "300004" in st66, ("装备中的不并", st66)
 assert int(st66["300004"]["a"]) == 1, st66
 assert st66["75051"]["bp"] == IT.bag_for_item(75051), st66["75051"]
 n66b = IT.migrate_bags(c66)
 assert n66b == 0, ("迁移应幂等（二跑零改动）", n66b)
-print("N8 OK：拆份并回（3+2=5）；装备中不并；素材搬倉庫；二跑零改动")
+print("N8 OK：石英槽 10/30 各自保留（合计 5）；装备中不并；素材搬倉庫；二跑零改动")
 
 # N9 强化合并：已有同 new_iid 的未装备记录 → 合并进原槽那条（同名一条）
 c67 = FakeConn({"items": {
@@ -1285,7 +1305,8 @@ import energy as E11
 assert H._ap_price(1) == 50 and H._ap_price(2) == 150 \
     and H._ap_price(12) == 800 and H._ap_price(13) == 800, \
     (H._ap_price(1), H._ap_price(2), H._ap_price(12), H._ap_price(13))
-c71 = FakeConn({"energies": {"1": 86}, "energy_cap": 111, "currencies": {}})
+c71 = FakeConn({"energies": {"1": 86}, "energy_cap": 111,
+                "currencies": {"1": [100000, 0]}})
 bc0 = CUR.get(c71, 1)
 H.h_shop(c71, [[262], []], [], [], [])
 sh71 = [(u, s) for m, u, _s, s in c71.pushes if m == R.C_SHOP]

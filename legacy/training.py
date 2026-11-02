@@ -9,6 +9,10 @@
         -> 回 cmd=18 [0, trainingEventID]（客户端把入场次数 +1）
         -> 同时服务器推该关的战斗（training_event._trigger，如 70010 =
            _aBattleEnable: mob_group 5010 / scene 205），复用剧情战斗管线
+    选关「自動訓練」-> cmd=4 Rush [trainingEventID, browsableTriggerID]
+        -> 回 cmd=20 [0, trainingEventID, exp] + strargs[0]=GiftBoxResultInfo；
+           要求該关 ★3 已达成 + item 98「自動訓練チケット」×1 + AP；
+           直接结算（礼盒/食材/奖励编辑/分隊经验），**不开战斗**。
     战斗胜利（battle.push_end_battle 的**胜利刹那**）-> 服务器立刻补推该关任务的
         check 触发器（quest._stepTriggersOnCheck[0]，如 41012 → 30059 =
         _aQuestAtype=1 完成 + _triggerOnReward 礼物盒）+ 授予 _stageAchv 星级；
@@ -66,6 +70,35 @@ def _load_food_drops():
     return _FOOD_DROPS
 
 
+_RECOLLECTION_SCENES = None
+_RECOLLECTION_MTIME = None
+
+
+def _recollection_scene(te):
+    """回想战斗（book1 且 chapter>0）的战斗背景覆盖（2026-10-27 用户第 2 条）。
+
+    recollection_scenes.json: {trainingEventId: battle_scene row id}，
+    按 mtime 热加载；没有配置返回 0（沿用触发器里的 _aBattleScene）。
+    """
+    global _RECOLLECTION_SCENES, _RECOLLECTION_MTIME
+    p = os.path.join(_HERE, "recollection_scenes.json")
+    try:
+        mt = os.path.getmtime(p)
+    except OSError:
+        mt = None
+    if _RECOLLECTION_SCENES is None or _RECOLLECTION_MTIME != mt:
+        try:
+            with open(p, encoding="utf-8") as f:
+                d = json.load(f)
+            _RECOLLECTION_SCENES = {
+                int(k): int(v) for k, v in d.items()
+                if str(k).lstrip("-").isdigit() and int(v) > 0}
+        except (OSError, ValueError, TypeError):
+            _RECOLLECTION_SCENES = {}
+        _RECOLLECTION_MTIME = mt
+    return int(_RECOLLECTION_SCENES.get(int(te or 0)) or 0)
+
+
 ROYALE_EXTRA_DROP_RATE = 0.30
 
 # 大乱闘 BOSS 的角色推荐状 **item id**（按章）：
@@ -84,6 +117,12 @@ def _royale_letter_iid(row):
     """大乱闘章节的角色推荐状 item id（1203/1195/1227）。"""
     ch = int(row.get("_chapter") or 0)
     return int(_ROYALE_LETTER_BY_CHAPTER.get(ch) or 0)
+
+
+def _reward_kind(row):
+    """奖励编辑器账本的类别：大乱闘 / 战斗训练。"""
+    return "royale" if int(row.get("_book") or 0) == _ROYALE_BOOK \
+        else "training"
 
 
 def _roll_royale_extra(conn, te):
@@ -137,6 +176,12 @@ def extend_reward_json(conn, out):
     extra = _roll_royale_extra(conn, te)
     if extra:
         items[extra] = items.get(extra, 0) + 1
+    # wa244：整合工具「奖励编辑」的追加物品也进结算预览（实发在回城）。
+    try:
+        import reward_overrides as RO
+        RO.merge_into(items, _reward_kind(row), te)
+    except Exception:
+        pass
 
 
 def _grant_food_drops(conn, te):
@@ -426,6 +471,46 @@ def _royale_open(row):
     return _royale_today() == want
 
 
+_ROYALE_SLOTS = None
+_ROYALE_SLOTS_MTIME = None
+
+
+def _royale_slots():
+    """大乱斗位置 -> mob_group 覆盖（tools/studio/royale_tab.py 写）。
+
+    文件 servers/royale_slots.json：
+        {"version":1, "slots": {"<chapter>:<sort>": <mob_group>, ...}}
+    按 mtime 热加载；缺键/文件不存在 = 用训练关自己的 trigger 默认组。
+    """
+    global _ROYALE_SLOTS, _ROYALE_SLOTS_MTIME
+    path = os.path.join(_HERE, "royale_slots.json")
+    try:
+        mt = os.path.getmtime(path)
+    except OSError:
+        mt = None
+    if _ROYALE_SLOTS is not None and _ROYALE_SLOTS_MTIME == mt:
+        return _ROYALE_SLOTS
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f) or {}
+        slots = d.get("slots") or {}
+        _ROYALE_SLOTS = {str(k): int(v) for k, v in slots.items()
+                         if int(v or 0)}
+    except (OSError, ValueError, TypeError):
+        _ROYALE_SLOTS = {}
+    _ROYALE_SLOTS_MTIME = mt
+    return _ROYALE_SLOTS
+
+
+def royale_mob_group(chapter, sort, default=0):
+    """该位置配置的 mob_group；没有覆盖时返回 default。"""
+    try:
+        key = "%d:%d" % (int(chapter), int(sort))
+    except (TypeError, ValueError):
+        return int(default or 0)
+    return int(_royale_slots().get(key) or default or 0)
+
+
 def royale_locked_quests(conn):
     """非当日大乱闘章节的 quest -> status=1(Unstartable)，注入任务同步。
 
@@ -458,12 +543,183 @@ def _reply(conn, cmd, uid, intargs, strargs=None):
               uint64=[[uid]], strings=[[strargs or ""]])
 
 
+def _rush_gift_json(res):
+    """Rush 回包的 strargs[0]：GiftBoxResultInfo。
+
+    客户端 `JsonSerializationUtil.DeserializeObject<GiftBoxResultInfo>`
+    直接读 currency/item/role 三个字典（`TrainingEventRushGiftEventArgs`）；
+    少一个键就是 null → 报告界面 NRE，所以三键永远给全。
+    """
+    def _d(m):
+        return {str(int(k)): int(v) for k, v in (m or {}).items()
+                if int(v)}
+    return json.dumps({"currency": _d(res.get("currency")),
+                       "item": _d(res.get("items")),
+                       "role": _d(res.get("roles"))},
+                      ensure_ascii=False, separators=(",", ":"))
+
+
+def _rush_rewards(conn, row, te):
+    """自动训练奖励：_rushGift 礼盒优先，退回 _rewardType；返回报告用 dict。
+
+    与战斗胜利的 `_grant_stage_rewards` 同一份奖励，但额外把：
+      * 说明食材（_grant_food_drops 实发）
+      * 奖励编辑器的追加物品/米拉（RO.grant 实发）
+    合并进回包报告，保证「自動訓練」的结果弹窗与实际到账一致。
+    """
+    import rewards as RW
+    res = {"currency": {}, "items": {}, "roles": {}}
+    gid = int(row.get("_rushGift") or 0)
+    got = RW.resolve_group(gid) if gid else None
+    if got:
+        RW.merge_into(res, got)
+    if not (res["currency"] or res["items"] or res["roles"]):
+        # 礼盒缺失/空壳：退回设计表的 _rewardType 数组（同 _grant_stage_rewards）
+        for t, i, a in zip(row.get("_rewardType") or [],
+                           row.get("_rewardId") or [],
+                           row.get("_rewardAmount") or []):
+            try:
+                t, i, a = int(t or 0), int(i or 0), int(a or 0)
+            except (TypeError, ValueError):
+                continue
+            if i <= 0 or a <= 0:
+                continue
+            key = {1: "currency", 2: "items", 3: "roles"}.get(t)
+            if key:
+                res[key][i] = res[key].get(i, 0) + a
+    RW.grant_result(conn, res, tag="训练自动%s" % te)
+    # 说明食材（本身就会发放；合并进报告）
+    drops = _grant_food_drops(conn, te)
+    for iid, n in (drops or {}).items():
+        res["items"][iid] = res["items"].get(iid, 0) + int(n)
+    # 奖励编辑器追加（本身就会发放；合并进报告）
+    try:
+        import reward_overrides as RO
+        kind = _reward_kind(row)
+        ov = RO.items(kind, te)
+        mira = RO.mira(kind, te)
+        if ov or mira:
+            RO.grant(conn, kind, te, tag="训练自动")
+            for iid, n in ov.items():
+                res["items"][iid] = res["items"].get(iid, 0) + int(n)
+            if mira:
+                res["currency"][16] = res["currency"].get(16, 0) + int(mira)
+    except Exception as e:
+        _log("! [训练] 自动训练 %s 追加奖励失败：%s %s"
+             % (te, type(e).__name__, e))
+    return res
+
+
+def _rollover_daily(conn):
+    """战斗训练「挑战次数」按 JST 06:00 每日复位（2026-11-02 用户第 3 条）。
+
+    客户端 `PanelQuickBattle.SetCountLabel` / `GetTrainingRemainCount`
+    显示的是 `_dailyTimes − qb_entrance[te]`；旧实现只累加、从不复位，
+    序章～终章的 1/2/3/5 次限制打完就永久为 0。
+
+    换日（energy.business_day()，与每日任务/レイド同一边界）时把
+    **有次数限制**（`_dailyTimes != -1`）的关卡计数清零；大乱闘/イベント
+    等 `-1` 的条目保持不动。首次调用（存档没有 qb_entrance_day）也复位
+    一次，避免升级前积下来的旧计数继续压着玩家。
+
+    返回是否发生了复位（调用方负责 persist）。
+    """
+    import energy as E
+    day = int(E.business_day())
+    prev = conn.state.get("qb_entrance_day")
+    if prev == day:
+        return False
+    conn.state["qb_entrance_day"] = day
+    ent = conn.state.get("qb_entrance")
+    if not isinstance(ent, dict):
+        conn.state["qb_entrance"] = {}
+        return prev is not None
+    cleared = []
+    for te in list(ent.keys()):
+        row = stage(te) or {}
+        if int(row.get("_dailyTimes") or -1) != -1:
+            ent.pop(te, None)
+            cleared.append(te)
+    if cleared:
+        _log("> [训练] 挑战次数每日复位（JST 06:00，day=%s）：清零 %s 关"
+             % (day, len(cleared)))
+    return True
+
+
+def _rush(conn, te):
+    """自动训练（Rush）：★3 已达成 + 自動訓練チケット×1 + AP → 直接结算。
+
+    客户端（PanelQuickBattle.RushButtonOnClickAction）在发送前已经检查
+    ★3、AP 和 item 98；服务器这里再校验一次，避免伪造请求刷奖励。
+    返回 (经验, 报告 dict)；任一条件不满足返回 None（调用方回 RushError）。
+    """
+    row = stage(te)
+    if not row or int(row.get("_type") or 0) != 1:
+        _log("! [训练] 自动训练 %s：关卡不存在或不是战斗关" % te)
+        return None
+    if not _royale_open(row):
+        _log("! [训练] 自动训练 %s：该大乱闘章节今天不开放" % te)
+        return None
+    stars = [int(x) for x in (row.get("_stageAchv") or []) if int(x or 0)]
+    acc = conn.state.get("achievements") or {}
+    if stars and not all(str(a) in acc for a in stars):
+        _log("! [训练] 自动训练 %s：评价★3 未达成" % te)
+        return None
+    daily = int(row.get("_dailyTimes") or -1)
+    ent0 = conn.state.get("qb_entrance") or {}
+    if daily != -1 and int(ent0.get(str(te)) or 0) >= daily:
+        _log("! [训练] 自动训练 %s：次数已用完（%s/%s）"
+             % (te, ent0.get(str(te)) or 0, daily))
+        return None
+    import energy as E
+    ap = int(row.get("_ap") or 0)
+    if ap and E.get(conn, 1) < ap:
+        _log("! [训练] 自动训练 %s：AP 不足" % te)
+        return None
+    import items as IT
+    if not IT.take(conn, 98, 1):
+        _log("! [训练] 自动训练 %s：自動訓練チケット不足" % te)
+        return None
+    if ap:
+        E.spend(conn, 1, ap)
+    ent = conn.state.setdefault("qb_entrance", {})
+    ent[str(te)] = int(ent.get(str(te)) or 0) + 1
+    res = _rush_rewards(conn, row, te)
+    xp = int(row.get("_rewardExp") or 0)
+    if xp:
+        import leveling as LV
+        LV.add_xp(conn, xp)
+        LV.push_update(conn)
+    # 自動訓練也算一次通关：戦闘訓練 3471 系 / 週間 9212 等计数照常累加。
+    try:
+        import achv as A
+        A.on_battle_clear(conn)
+        A.on_training_clear(conn, row)
+    except Exception as e:
+        _log("! [训练] 自动训练 %s 成就计数失败：%s %s"
+             % (te, type(e).__name__, e))
+    import quests as Q
+    Q.persist(conn)
+    import rewards as RW
+    _log("> [训练] 自动训练 %s：ticket-1 AP-%s exp+%s 奖励%s"
+         % (te, ap, xp, RW.result_summary(res)))
+    return xp, res
+
+
 def handle(conn, u32, u64, s32, strs):
     """S_TRAINING_EVENT：cmd = 1 Sync / 2 Execute / 3 Purchase / 4 Rush。"""
     cmd = u32[0][0] if u32 and u32[0] else 0
     uid = u64[0][0] if u64 and u64[0] else 0
     args = u32[1] if len(u32) > 1 else []
     _flush_pending(conn)                # 回到面板 = 在城镇：先结算上一场
+    # 2026-11-02 用户第 3 条：挑战次数 JST 06:00 每日复位。
+    # 放在 _flush_pending 之后：上一场的入场计数还要给补结算用。
+    if _rollover_daily(conn):
+        try:
+            import quests as _Qroll
+            _Qroll.persist(conn)
+        except Exception:
+            pass
 
     if cmd == 1:                        # Sync（面板加载；不回就转圈）
         ent = conn.state.get("qb_entrance") or {}
@@ -524,7 +780,20 @@ def handle(conn, u32, u64, s32, strs):
             import design as D
             t = D.trigger(trig) or {}
             mg = int(t.get("_aBattleMobGroup") or 0)
+            if typ == 1 and int(row.get("_book") or 0) == _ROYALE_BOOK:
+                mg = royale_mob_group(int(row.get("_chapter") or 0),
+                                      int(row.get("_sort") or 0), mg)
             scene = int(t.get("_aBattleScene") or 0)
+            # 2026-10-27 用户第 2 条：回想书页战斗使用对应探索地的战斗背景。
+            # book1 两组都覆盖：探索指南 2001-2021（chapter=0，原本没有
+            # _aBattleEnable → 默认 b01）和回想バトル 2101-2121（chapter=1）；
+            # 按 sort 1-21 对应探索地 10501-10521。普通/大乱闘训练不受影响。
+            if int(row.get("_book") or 0) == 1:
+                _rc = _recollection_scene(te)
+                if _rc:
+                    scene = _rc
+                    _log("> [训练] 回想 %s 使用探索地战斗背景 scene=%s"
+                         % (te, scene))
             import battle as B
             B.start_trigger_battle(conn, mg, scene, trigger_id=trig)
             _log("> [训练] 开战：关卡 %s -> quest %s / trigger %s（mob %s scene %s）"
@@ -552,9 +821,16 @@ def handle(conn, u32, u64, s32, strs):
         _reply(conn, 19, uid, [19])     # PurchaseError
         _log("· [训练] Purchase 未实现（cmd3）")
 
-    elif cmd == 4:                      # Rush：扫荡（没做）
-        _reply(conn, 20, uid, [20])     # RushError
-        _log("· [训练] Rush 未实现（cmd4）")
+    elif cmd == 4:                      # Rush：自动训练（掃討）
+        te = int(args[0]) if args else 0
+        got = _rush(conn, te)
+        if got is None:
+            _reply(conn, 20, uid, [20])     # RushError（客户端弹通用失败）
+            return
+        xp, res = got
+        # 客户端 HandleRushReplyCmd: intArgs=[errno, trainingEventID, exp]，
+        # strArgs[0]=GiftBoxResultInfo；随后弹 QuickBattleRush 奖励报告。
+        _reply(conn, 20, uid, [0, te, xp], _rush_gift_json(res))
 
 
 def after_battle(conn, battle_tid):
@@ -588,6 +864,17 @@ def after_battle(conn, battle_tid):
     try:
         import achv as _AT
         _AT.on_training_clear(conn, srow)
+    except Exception:
+        pass
+    # ★ 新人訓練 37「37 戦闘訓練回想バトル 2回挑戦」= cum_recollect
+    #   （2026-10-27 用户第 3 条：已完成 42101/42102/42103 三场回想但 37 不动）。
+    #   回想战斗 = training_event book=1 且 _chapter>0（探索指南是 _chapter=0）；
+    #   每胜一场 +1（"2回挑戦"，重打同一关也算）。
+    try:
+        if int(srow.get("_book") or 0) == 1 and int(srow.get("_chapter") or 0) > 0:
+            import achv as _ARC
+            _ARC.bump(conn, "cum_recollect", 1)
+            _log("> [训练] 回想战斗通关：cum_recollect +1（新人訓練 37）")
     except Exception:
         pass
     # ★ 分隊（玩家）经验 = 关卡设计行的 _rewardExp（2026-10-11 用户实机：
@@ -704,6 +991,14 @@ def _flush_pending(conn):
         _grant_food_drops(conn, te)
     except Exception as e:
         _log("! [训练] 关卡 %s 食材掉落发放失败：%s %s"
+             % (te, type(e).__name__, e))
+    # wa244：奖励编辑器的追加物品/米拉（结算里预览过，这里实发）。
+    try:
+        import reward_overrides as RO
+        _row = stage(te) or {}
+        RO.grant(conn, _reward_kind(_row), te, tag="训练关卡")
+    except Exception as e:
+        _log("! [训练] 关卡 %s 追加奖励发放失败：%s %s"
              % (te, type(e).__name__, e))
     # 大乱闘 30% 额外推荐状（结算时 roll 好、存 qb_extra_letter）
     extra = int(conn.state.pop("qb_extra_letter", 0) or 0)

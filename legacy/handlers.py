@@ -11,9 +11,12 @@ u32/u64/s32/strs 都是"桶列表"（每个逻辑参数一个桶），和 Server
 """
 import json
 import os
+import threading
+import time
 
 import player_data as PD
 import rpc_ids as R
+import server_config as SC
 
 
 def _json(mapping) -> str:
@@ -55,6 +58,9 @@ def h_session(conn, u32, u64, s32, strs):
 
 # AP 充能定价（BC 购买 AP）——progressive_price 表（2026-10-12 深夜11）
 _AP_PRICE_ROWS = None
+# 2026-10-27 用户第 2 条：**每天最多买到 800BC 那一档**（progressive_price
+# 行 11），买完即达当日上限，不能再买。行 12 的 -1 只是客户端延续价显示。
+AP_MAX_BUY_TIMES = 11
 
 
 def _ap_price(times):
@@ -245,6 +251,13 @@ def h_shop(conn, u32, u64, s32, strs):
             conn.state["buy_ap_day"] = _day
             conn.state["buy_ap_times"] = 1
         times = int(conn.state.get("buy_ap_times") or 1)
+        # 2026-10-27 用户第 2 条：800BC（第 11 档）买完 = 当日上限。
+        if times > AP_MAX_BUY_TIMES:
+            conn.push(R.C_SHOP, uint32=[[65535], [7]], strings=[[]])
+            import game_server as _GSa0
+            _GSa0.log("! [商店] BC 购买 AP 被拒：已达本日上限"
+                      "（times=%s > %s）" % (times, AP_MAX_BUY_TIMES))
+            return
         price = _ap_price(times)
         if price <= 0 or not CUR.can_pay(conn, [(1, price)]):
             conn.push(R.C_SHOP, uint32=[[65535], [7]], strings=[[]])
@@ -256,12 +269,15 @@ def h_shop(conn, u32, u64, s32, strs):
         cap = E.get_cap(conn)
         new_ap = min(E.get(conn, E.ACTION) + 100, cap)
         E.set_energy(conn, E.ACTION, new_ap)    # 推 513 → HUD 实时刷新
-        conn.state["buy_ap_times"] = times + 1
+        new_times = min(times + 1, AP_MAX_BUY_TIMES + 1)
+        conn.state["buy_ap_times"] = new_times
         conn.push(R.C_SHOP, uint32=[[518], []], strings=[[]])
-        conn.push(R.C_SHOP, uint32=[[520], [times + 1]], strings=[[]])
+        conn.push(R.C_SHOP, uint32=[[520], [new_times]], strings=[[]])
         import game_server as _GSb
-        _GSb.log("> [商店] BC 购买 AP：第 %s 次价=%s -> AP=%s（上限 %s）"
-                 % (times, price, new_ap, cap))
+        _GSb.log("> [商店] BC 购买 AP：第 %s 次价=%s -> AP=%s（上限 %s）%s"
+                 % (times, price, new_ap, cap,
+                    "　本日购买次数已达上限" if times >= AP_MAX_BUY_TIMES
+                    else ""))
         # 日間 9121「APチャージ 1 回」（挪到真正购买时——登录同步的 264
         # 查询不能算チャージ）
         try:
@@ -309,6 +325,8 @@ def h_shop(conn, u32, u64, s32, strs):
             conn.state["buy_ap_day"] = _day
             conn.state["buy_ap_times"] = 1
         times = int(conn.state.get("buy_ap_times") or 1)
+        # 已到上限（12）后不再回退；客户端显示最后一档（800BC）
+        times = min(times, AP_MAX_BUY_TIMES + 1)
         conn.push(R.C_SHOP, uint32=[[520], [times]], strings=[[]])
 
 
@@ -322,11 +340,32 @@ def h_friend(conn, u32, u64, s32, strs):
         337 use_helper(uid "")-> 回 592 use_helper_reply -> 客户端
                                  PlayerFriend.EnterDungeon() 真正进本。
                                  **不回这条就是"点开始没反应"（用户实测）**。
+
+    2026-11-02 A 方案：273/274/338/339/340/341/342/353/354/355 在
+    线上/开发多账号交给 friends.py（真好友）；离线/单人开发仍走下面的
+    旧逻辑（好友列表空、支援列表用机器人）。
     """
     cmd = u32[0][0]
+    try:
+        import friends as _FR
+        if _FR.enabled() and cmd in _FR.HANDLED:
+            return _FR.handle(conn, cmd, strs)
+    except Exception as e:
+        import game_server as _GS
+        _GS.log("! [好友] 处理 cmd %s 异常：%s %s"
+                % (cmd, type(e).__name__, e))
+        if cmd not in (273, 274):
+            return
     if cmd == 273:                      # friends
-        # string 两个桶：好友 JSON 列表 + 对应的 tag 列表，长度必须一致
-        conn.push(R.C_FRIEND, uint32=[[529], []], strings=[[], []])
+        # string 两个桶：好友 JSON 列表 + 对应的 tag 列表，长度必须一致。
+        # 2026-10-31 好友共斗：把本服玩家作为好友列表下发，房主才能
+        # 在 UICampaignHost/UIInviteMember 里选人。线上=账号库；
+        # 开发多账号=localtest + saves/dev-*.json。
+        import helpers as HP
+        players = HP.list_players(conn)
+        jsons = [HP.friend_json(p) for p in players]
+        tags = ["friend" for _ in players]
+        conn.push(R.C_FRIEND, uint32=[[529], []], strings=[jsons, tags])
         # 顺手补两个可选应答，让聊天/副本准备界面也有数据
         conn.push(R.C_FRIEND, uint32=[[530], []], strings=[[], []])
         conn.push(R.C_FRIEND, uint32=[[528], []], strings=[[], ["[]"]])
@@ -334,15 +373,31 @@ def h_friend(conn, u32, u64, s32, strs):
         conn.push(R.C_FRIEND, uint32=[[530], []], strings=[[], []])
     elif cmd == 272:                    # helpers：副本准备面板的支援列表
         conn.push(R.C_FRIEND, uint32=[[528], []],
-                  strings=[_helper_friend_json_list(), ["[]"]])
+                  strings=[_helper_friend_json_list(conn), ["[]"]])
     elif cmd == 337:                    # use_helper：玩家选了支援（uid 空=服务器自选）
+        import helpers as HP
         sel = strs[0][0] if (strs and strs[0]) else ""
-        bot = next((b for b in HELPER_ROBOTS if b["uid"] == sel), HELPER_ROBOTS[0])
-        conn.state["helper_uid"] = bot["uid"]
-        conn.state["helper_rid"] = HELPER_RID
+        entry = HP.find_player(sel) if sel else None
+        if entry is None:
+            players = HP.list_players(conn)
+            entry = players[0] if players else None
+        if entry is not None:
+            conn.state["helper_uid"] = entry["uid"]
+            conn.state["helper_rid"] = int(entry["rid"])
+            conn.state["helper_name"] = entry["name"]
+            import game_server as GS
+            GS.log("> [friend] 支援选中玩家 %s（%s / role %s Lv%s）→ 回 use_helper_reply"
+                   % (entry["uid"], entry["name"], entry["rid"], entry["rlv"]))
+        else:
+            # 没有任何其他玩家：保留旧机器人兜底
+            bot = next((b for b in HELPER_ROBOTS if b["uid"] == sel),
+                       HELPER_ROBOTS[0])
+            conn.state["helper_uid"] = bot["uid"]
+            conn.state["helper_rid"] = HELPER_RID
+            import game_server as GS
+            GS.log("> [friend] 支援选中机器人 %s（本服暂无其他玩家）→ 回 use_helper_reply"
+                   % bot["uid"])
         conn.push(R.C_FRIEND, uint32=[[592], []], strings=[[], []])
-        import game_server as GS
-        GS.log("> [friend] 支援选中 %s → 回 use_helper_reply，客户端进本" % bot["uid"])
 
 
 # 支援列表：10 个机器人（假玩家），队首角色统一クロエ（role 302 lv1）。
@@ -358,7 +413,34 @@ HELPER_ROBOTS = [
 ]
 
 
-def _helper_friend_json_list():
+def _helper_friend_json_list(conn=None):
+    """支援列表：全服真实玩家；有好友时好友排最前（2026-11-02 A 方案）。
+
+    好友即使不在「在线/最近登录」前 50 名，也会单独补进来再排到最前；
+    其余玩家顺序不变（在线 → 最近登录 → 名字）。
+    离线/单人开发没有 friends 键，顺序与旧版一致。
+    """
+    import helpers as HP
+    players = HP.list_players(conn)
+    try:
+        st = getattr(conn, "state", {}) if conn is not None else {}
+        fset = {str(x) for x in (st.get("friends") or []) if x}
+    except Exception:
+        fset = set()
+    if players and fset:
+        have = {p["uid"] for p in players}
+        for uid in fset - have:
+            entry = HP.find_player(uid)
+            if entry:
+                players.append(entry)
+        players.sort(key=lambda p: (
+            0 if p["uid"] in fset else 1,
+            0 if p.get("online") else 1,
+            -int(p.get("last_login") or 0),
+            str(p.get("name") or "").lower()))
+        players = players[:50]
+    if players:
+        return [HP.friend_json(p) for p in players]
     import json
     out = []
     for bot in HELPER_ROBOTS:
@@ -369,6 +451,54 @@ def _helper_friend_json_list():
             "updatetime": 0, "teamname": "", "context": "", "attrbonus": 0,
         }, ensure_ascii=False))
     return out
+
+
+# ---- 开服/新人礼包邮件（2026-10-26 用户指定）----------------------------
+# 礼盒 990001（box_overrides.json 自定义内容）在新存档第一次登录时发一封，
+# 相当于"开服新人礼包"（当前没有联网账号系统，按存档一人一份）。
+# 标题/正文用户拍板：标题「2026復活記念」，正文不出现 new01。
+WELCOME_MAIL_UID = "welcome-990001"
+WELCOME_GIFTBOX = 990001
+WELCOME_MAIL_SUBJECT = "2026復活記念"
+WELCOME_MAIL_CONTENT = "ギフトボックスをお届けします。受取ボタンで開封できます。"
+
+
+def ensure_welcome_mail(conn):
+    """每个存档只发一次开服新人礼包邮件（990001）。
+
+    由 game_server 在登录 restore 之后调用（真实连接才落盘；FakeConn 的
+    persist 会因缺 .addr 直接返回）。幂等：
+      * `welcome_mail_sent` 存档标记 → 已发过（即使邮件被删/领了）不再发；
+      * 旧档没有标记但信箱里已有同 uid（异常中断）→ 只补标记不重复加。
+    """
+    if conn.state.get("welcome_mail_sent"):
+        return False
+    mails = conn.state.setdefault("mails", [])
+    if not any(m.get("uid") == WELCOME_MAIL_UID for m in mails):
+        import time as _t
+        mails.append({
+            "uid": WELCOME_MAIL_UID,
+            "format": 1,
+            "read": False,
+            "ts": int(_t.time()),
+            "subject": WELCOME_MAIL_SUBJECT,
+            "sender": "運営チーム",
+            "content": WELCOME_MAIL_CONTENT,
+            "giftbox": WELCOME_GIFTBOX,
+        })
+    conn.state["welcome_mail_sent"] = True
+    try:
+        import quests as _Q
+        _Q.persist(conn)
+    except Exception:
+        pass
+    try:
+        import game_server as _GS
+        _GS.log("> 邮件 开服新人礼包：%s（礼盒 %s）"
+                % (WELCOME_MAIL_SUBJECT, WELCOME_GIFTBOX))
+    except Exception:
+        pass
+    return True
 
 
 def _mail_list_json(m):
@@ -464,6 +594,104 @@ def _mail_summary(m):
     return "、".join(parts) or "(无附件)"
 
 
+# ---- 邮箱正文附件摘要（2026-10-31 用户：GM 发邮件领取后正文看不到附件） ----
+_ITEM_NAME_CACHE = None
+_ROLE_NAME_CACHE = None
+_CUR_TEXT = {
+    1: "BC", 16: "ミラ",
+    32: "地のセピス", 33: "水のセピス", 34: "火のセピス",
+    35: "風のセピス", 36: "時のセピス", 37: "空のセピス",
+    38: "幻のセピス", 48: "友情",
+}
+
+
+def _item_name(iid):
+    """item id -> 设计表里的日文名（读 servers/item_catalog.tsv，懒加载）。"""
+    global _ITEM_NAME_CACHE
+    if _ITEM_NAME_CACHE is None:
+        _ITEM_NAME_CACHE = {}
+        try:
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "item_catalog.tsv")
+            with open(path, encoding="utf-8-sig") as f:
+                for line in f:
+                    if not line or line.startswith("#"):
+                        continue
+                    cols = line.rstrip("\n").split("\t")
+                    if len(cols) >= 3 and cols[0].isdigit():
+                        _ITEM_NAME_CACHE[int(cols[0])] = cols[2]
+        except OSError:
+            pass
+    return _ITEM_NAME_CACHE.get(int(iid), str(iid))
+
+
+def _role_name(rid):
+    """role id -> 角色名（读 servers/role_names.json，懒加载）。"""
+    global _ROLE_NAME_CACHE
+    if _ROLE_NAME_CACHE is None:
+        _ROLE_NAME_CACHE = {}
+        try:
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "role_names.json")
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            for k, v in (data.get("roles") or {}).items():
+                if isinstance(v, dict) and v.get("name"):
+                    _ROLE_NAME_CACHE[int(k)] = v["name"]
+        except (OSError, ValueError):
+            pass
+    return _ROLE_NAME_CACHE.get(int(rid), str(rid))
+
+
+def mail_attachment_text(m):
+    """邮件附件的人类可读摘要（物品名/货币/礼盒/角色名）。"""
+    parts = []
+    for iid, n in (m.get("items") or {}).items():
+        try:
+            iid_i, n_i = int(iid), int(n)
+        except (TypeError, ValueError):
+            continue
+        if n_i > 0:
+            parts.append("物品 %s x%d" % (_item_name(iid_i), n_i))
+    for cid, n in (m.get("currencies") or {}).items():
+        try:
+            cid_i, n_i = int(cid), int(n)
+        except (TypeError, ValueError):
+            continue
+        if n_i > 0:
+            parts.append("%s x%d"
+                         % (_CUR_TEXT.get(cid_i, "货币%s" % cid_i), n_i))
+    gid = int(m.get("giftbox") or 0)
+    if gid:
+        parts.append("礼盒 %d" % gid)
+    for rid, n in (m.get("role") or {}).items():
+        try:
+            rid_i, n_i = int(rid), max(int(n), 1)
+        except (TypeError, ValueError):
+            continue
+        parts.append("角色 %s x%d" % (_role_name(rid_i), n_i))
+    return "、".join(parts)
+
+
+def mail_content_with_summary(content, m):
+    """GM 邮件正文：模板有 {summary} 就替换，没有就换行追加附件摘要。
+
+    2026-10-31 用户：GM 邮件领取后正文只有「GM からのプレゼントです。」，
+    看不到附件，容易误以为空邮件。附件仍然由客户端 GetAttachmentString
+    显示物品名；这里让正文也带一份可读摘要。
+    """
+    text = content or ""
+    try:
+        summary = mail_attachment_text(m)
+    except Exception:                       # noqa: BLE001
+        summary = ""
+    if "{summary}" in text:
+        return text.replace("{summary}", summary or "(无附件)")
+    if not summary:
+        return text
+    return (text + "\n" + summary) if text else summary
+
+
 def h_mail(conn, u32, u64, s32, strs):
     """PlayerMailServerCmd(uint cmd, ulong id, List<uint> p3, List<string> p4)
     id 是客户端的托管 AsyncOp id，必须原样回传。
@@ -494,6 +722,19 @@ def h_mail(conn, u32, u64, s32, strs):
         uid = strs[0][0] if strs and strs[0] else ""
         m = next((x for x in mails if x.get("uid") == uid), None)
         if m and not m.get("read"):
+            # 2026-11-01 严格角色栏位：角色附件领取前先查栏位。
+            # 不够 → MailRpcErrno.RoleIsFull(22)（客户端弹 text 83），
+            # 邮件保持未读，整理后可再领。
+            _need = sum(int(v or 0) for v in (m.get("role") or {}).values()
+                        if int(v or 0) > 0)
+            if _need and _need > PD.role_slots_left(conn):
+                conn.push(R.C_MAIL, uint32=[[6], [22]], uint64=[[rid]],
+                          strings=[[uid]])
+                import game_server as _GSmf
+                _GSmf.log("> 邮件 %s 角色栏位不足（需 %s / 剩 %s）-> "
+                          "RoleIsFull(22)，邮件保留"
+                          % (uid, _need, PD.role_slots_left(conn)))
+                return
             m["read"] = True
             granted = _mail_grant(conn, m)
             import quests as Q
@@ -505,18 +746,37 @@ def h_mail(conn, u32, u64, s32, strs):
         conn.push(R.C_MAIL, uint32=[[6], [0]], uint64=[[rid]], strings=[[uid]])
     elif cmd == 7:                      # ReceiveAllReq
         uids = []
+        role_full = False
+        slots = PD.role_slots_left(conn)
         for m in mails:
             if not m.get("read"):
+                # 2026-10-31 好友共斗：format 31 = 活動邀請信（Type=2）。
+                # 它不是附件，客户端只能点「参加」；全领不能把它标已读，
+                # 否则 Join 按钮消失、邀请直接作废。留给玩家自己点参加。
+                try:
+                    if int(m.get("format") or 0) == 31:
+                        continue
+                except (TypeError, ValueError):
+                    pass
+                # 2026-11-01 严格栏位：角色附件装不下的邮件保持未读。
+                _need = sum(int(v or 0) for v in (m.get("role") or {}).values()
+                            if int(v or 0) > 0)
+                if _need and _need > slots:
+                    role_full = True
+                    continue
                 m["read"] = True
                 uids.append(m.get("uid", ""))
                 _mail_grant(conn, m)
+                slots -= _need
         if uids:
             import quests as Q
             Q.persist(conn)
             import game_server as GS2
-            GS2.log("> 邮件全领：%d 封" % len(uids))
-        conn.push(R.C_MAIL, uint32=[[8], [0]], uint64=[[rid]],
-                  strings=[[_json.dumps(uids)]])
+            GS2.log("> 邮件全领：%d 封%s"
+                    % (len(uids), "（角色栏位不足，部分保留）"
+                       if role_full else ""))
+        conn.push(R.C_MAIL, uint32=[[8], [22 if role_full else 0]],
+                  uint64=[[rid]], strings=[[_json.dumps(uids)]])
     elif cmd == 9:                      # DeleteReq
         uid = strs[0][0] if strs and strs[0] else ""
         conn.state["mails"] = [m for m in mails if m.get("uid") != uid]
@@ -588,14 +848,83 @@ def h_event_dungeon(conn, u32, u64, s32, strs):
         conn.push(R.C_EVENT_DUNGEON, uint32=[[18], [0, 1]], uint64=[[rid]],
                   strings=[[ED.public_list_json(conn)]])
     elif cmd == 19:                     # PrivateEventListReq
+        # 2026-10-31：好友共斗私设活动副本（private_event.py）。
+        import private_event as _PE19
         conn.push(R.C_EVENT_DUNGEON, uint32=[[20], [0, 1]], uint64=[[rid]],
-                  strings=[["{}"]])
+                  strings=[[_PE19.list_for(conn)]])
+    elif cmd == 23:                     # CreatePrivateEventReq
+        # intArgs=[itemId]；strArgs=[被邀请 uid...]
+        import private_event as _PE23
+        item_id = int(u32[1][0]) if len(u32) > 1 and u32[1] else 0
+        uids = list(strs[0]) if strs and strs[0] else []
+        errno, key = _PE23.create(conn, item_id, uids)
+        if errno == 0:
+            conn.push(R.C_EVENT_DUNGEON, uint32=[[24], [0, 0]],
+                      uint64=[[rid]], strings=[[key]])
+        else:
+            conn.push(R.C_EVENT_DUNGEON, uint32=[[24], [errno, 0]],
+                      uint64=[[rid]], strings=[[]])
+        import game_server as _GS23
+        _GS23.log("> [事件] 开私人房 item=%s uids=%s -> errno=%s key=%s"
+                  % (item_id, uids, errno, key))
+    elif cmd == 25:                     # InviteFriendsReq
+        # strArgs=[eventKey, uid...]
+        import private_event as _PE25
+        parts = list(strs[0]) if strs and strs[0] else []
+        key = parts[0] if parts else ""
+        uids = parts[1:] if len(parts) > 1 else []
+        errno, members = _PE25.invite(conn, key, uids)
+        if errno == 0:
+            conn.push(R.C_EVENT_DUNGEON, uint32=[[32], [0, 0]],
+                      uint64=[[rid]], strings=[[key, members]])
+        else:
+            conn.push(R.C_EVENT_DUNGEON, uint32=[[32], [errno, 0]],
+                      uint64=[[rid]], strings=[[]])
+        import game_server as _GS25
+        _GS25.log("> [事件] 邀请 %s uids=%s -> errno=%s"
+                  % (key, uids, errno))
+    elif cmd == 33:                     # JoinPrivateEventReq
+        # strArgs=[eventKey, mailUid]
+        import private_event as _PE33
+        parts = list(strs[0]) if strs and strs[0] else []
+        key = parts[0] if parts else ""
+        mail_uid = parts[1] if len(parts) > 1 else ""
+        errno, key2, mu2 = _PE33.join(conn, key, mail_uid)
+        if errno == 0:
+            conn.push(R.C_EVENT_DUNGEON, uint32=[[34], [0, 0]],
+                      uint64=[[rid]], strings=[[key2, mu2]])
+        else:
+            # 错误时 strArgs[0] 必须是 mailUid：客户端 JoinEventErrorHandle
+            # 会 SetMailRead(strArgs[0])。
+            conn.push(R.C_EVENT_DUNGEON, uint32=[[34], [errno, 0]],
+                      uint64=[[rid]], strings=[[mu2]])
+        import game_server as _GS33
+        _GS33.log("> [事件] 参加 %s mail=%s -> errno=%s"
+                  % (key, mail_uid, errno))
+    elif cmd == 35:                     # StartBonusReq
+        import private_event as _PE35
+        key = strs[0][0] if strs and strs[0] else ""
+        errno, end = _PE35.start_bonus(conn, key)
+        if errno == 0:
+            conn.push(R.C_EVENT_DUNGEON, uint32=[[36], [0, 0]],
+                      uint64=[[rid]], strings=[[key, str(end)]])
+        else:
+            conn.push(R.C_EVENT_DUNGEON, uint32=[[36], [errno, 0]],
+                      uint64=[[rid]], strings=[[]])
     elif cmd == 37:                     # StartEventDungeonReq（strArgs=[eventKey]）
         # 2026-10-13 晚②：回 38 [errno=0] —— 客户端只拿它关 loading 小窗 +
         # 完成 AsyncOp（OnClientCmdReceived 无 38 分支，真正的进本走 S_ENTER
         # 0 [instance, section]，见 dungeon.handler）。不回的话 AsyncOp 超时。
-        conn.push(R.C_EVENT_DUNGEON, uint32=[[38], [0]], uint64=[[rid]],
-                  strings=[[]])
+        # 2026-10-31：先校验私人活动成员，并记下 eventKey 供 S_ENTER/通关回写。
+        import private_event as _PE37
+        key37 = strs[0][0] if strs and strs[0] else ""
+        errno37, _room37 = _PE37.start(conn, key37)
+        conn.push(R.C_EVENT_DUNGEON, uint32=[[38], [errno37, 0]],
+                  uint64=[[rid]], strings=[[]])
+        if errno37:
+            import game_server as _GS37
+            _GS37.log("! [事件] 私人房开始失败 %s -> errno=%s"
+                      % (key37, errno37))
     elif cmd == 21:                     # DungeonUnlockReq（章节「アンロック」）
         # 客户端发送（SendDungeonUnlockReq L326824）：intArgs=[eventType, index+1]、
         # strArgs=[eventKey]；回包 22 的读法（OnClientCmdReceived L326947）：
@@ -744,6 +1073,14 @@ def h_notification(conn, u32, u64, s32, strs):
                   strings=[[]])
 
 
+# 公屏全服消息账本（在线/离线共用；进程内，重启清空）。
+# 在线时所有已登录连接共享；离线单人时等价于原来的会话日志。
+_CHAT_LOCK = threading.RLock()
+_CHAT_LOG = []
+_CHAT_LAST_TS = 0
+_CHAT_KEEP = 500
+
+
 def h_chatroom(conn, u32, u64, s32, strs):
     """PlayerChatRoomServerCmd(uint cmd, List<uint> p2, List<string> p3)
 
@@ -755,25 +1092,55 @@ def h_chatroom(conn, u32, u64, s32, strs):
     客户端 GChatTimestamp 初始 = LoginTime（我们下发 0），发/收消息后 = 最后
     一条 time；338/339 都带着它来要"这之后的新消息"。
 
-    离线单人：把玩家自己发的消息**回声**给他——此前 338 完全没接（"点送信
-    没反应"）；并按时间戳回放未读（重开聊天窗能看回历史）。账本 chat_msgs
-    不落盘（会话级）。"""
-    import time as _t
+    线上：338 广播给所有已登录连接（发送者也会收到回声）；339 从全服账本
+    回放。离线：只有自己一个连接，行为与旧版一致。
+    """
     cmd = u32[0][0]
+    # 2026-10-27 用户第 4 条：通信室（panel_telegram）的完整聊天室协议。
+    # 此前只接 338/339 公屏，其余（273-279/304-308/324/336/337）全部无回包。
+    if cmd not in (338, 339):
+        try:
+            import chatroom as _CR
+            _CR.handle(conn, int(cmd), u32, s32, strs)
+        except Exception as _e:
+            try:
+                import game_server as _GScr
+                _GScr.log("! [聊天室] cmd %s 处理失败：%s %s"
+                          % (cmd, type(_e).__name__, _e))
+            except Exception:
+                pass
+        return
     log = conn.state.setdefault("chat_msgs", [])
     ts = 0
     if len(u32) > 1 and u32[1]:
         ts = int(u32[1][0] or 0)
-    if cmd == 338:                      # public_msg（发送 → 回声）
+    if cmd == 338:                      # public_msg（发送 → 广播）
         text = ""
         if strs and strs[0]:
-            text = str(strs[0][0])
-        if text:
-            t_now = int(_t.time())
-            if log and t_now <= int(log[-1].get("time") or 0):
-                t_now = int(log[-1]["time"]) + 1   # 同秒多条：严格递增防漏
+            text = str(strs[0][0]).strip()
+        if not text:
+            return
+        # 线上每账号 1 条/秒，最多 200 字符（离线单人不需要限流）。
+        now = time.time()
+        try:
+            import server_config as _SCc
+            _online_chat = bool(_SCc.ONLINE)
+        except Exception:
+            _online_chat = False
+        if _online_chat:
+            last = float(conn.state.get("chat_last_sent") or 0)
+            if now - last < 1.0:
+                return
+            conn.state["chat_last_sent"] = now
+        text = text[:200]
+        global _CHAT_LAST_TS
+        with _CHAT_LOCK:
+            t_now = int(now)
+            if t_now <= _CHAT_LAST_TS:
+                t_now = _CHAT_LAST_TS + 1     # 同秒多条：严格递增防漏
+            _CHAT_LAST_TS = t_now
             msg = {
-                "uid": "uid-local-1",
+                "uid": str(conn.state.get("player_uid") or "uid-local-1"),
                 "ptype": 0,
                 "pid": "",
                 "msg": text,
@@ -781,15 +1148,40 @@ def h_chatroom(conn, u32, u64, s32, strs):
                 "time": t_now,
                 "bbcode": "[FFFFFF]",
             }
-            log.append(msg)
-            del log[:-200]              # 只留最近 200 条
-            conn.push(R.C_CHATROOM, uint32=[[769], []],
-                      strings=[[_json(msg)]])
+            _CHAT_LOG.append(msg)
+            del _CHAT_LOG[:-_CHAT_KEEP]
+        log.append(msg)
+        del log[:-200]
+        # 发送者回声
+        conn.push(R.C_CHATROOM, uint32=[[769], []],
+                  strings=[[_json(msg)]])
+        # 在线：广播给其他已登录连接
+        try:
+            import game_server as _GSb
+            with _GSb.ACTIVE_LOCK:
+                targets = list(_GSb.ACTIVE_CONNS)
+        except Exception:
+            targets = []
+        for _c in targets:
+            if _c is conn or not getattr(_c, "logged_in", False):
+                continue
+            if getattr(_c, "closing", False):
+                continue
+            try:
+                _c.push(R.C_CHATROOM, uint32=[[769], []],
+                        strings=[[_json(msg)]])
+            except Exception:
+                pass
+        try:
             import game_server as _GSch
-            _GSch.log("> [聊天] 公屏消息已回声：%r（%s）" % (text, msg["name"]))
+            _GSch.log("> [聊天] 公屏消息：%r（%s）" % (text, msg["name"]))
+        except Exception:
+            pass
         return
     if cmd == 339:                      # get_pmsg_list（轮询/进窗拉取）
-        pending = [m for m in log if int(m.get("time") or 0) > ts]
+        with _CHAT_LOCK:
+            pending = [m for m in _CHAT_LOG
+                       if int(m.get("time") or 0) > ts]
         if pending:
             conn.push(R.C_CHATROOM, uint32=[[769], []],
                       strings=[[_json(m) for m in pending[-50:]]])
@@ -829,9 +1221,33 @@ def h_monster_book(conn, u32, u64, s32, strs):
 
 
 def _data_segment(conn, push_index, cmd, payload):
-    """按 DataSegment 协议发一整块数据：先发片数，再发内容。"""
-    conn.push(push_index, uint32=[[cmd], []], strings=[["1"]])
-    conn.push(push_index, uint32=[[cmd], []], strings=[[payload]])
+    """按 DataSegment 协议发一整块数据：先发片数，再发 N 个数据片。
+
+    2026-10-25 wa244（用户登录卡在 PlayerQuest syncing）：
+    S_QUEST 任务 JSON 涨到 **65,834 字节**，超过 Titan 16 位帧长 65,535
+    → `titan.frame` 拒绝发送（只丢这一包）→ 客户端只收到片数头 "1"、
+    永远等不到数据，PlayerQuest 同步永不完成。
+    客户端 `DataSegment<T>.Recover` 本来就支持 N 片：头 = JSON 整数 N，
+    随后 N 包的字符串**顺序拼接**后再反序列化。这里按 UTF-8 字节切成
+    ≤50000 字节的片（不切断多字节字符），头写真实片数。
+
+    ★ 2026-10-31 PR #23 复审：整段必须按**连接**串行。`quests._push_resync`
+    的外层锁只保护任务这一路；Studio GM 线程推回路/角色分段时，仍可能和
+    连接线程的“片数头/数据片”交织。锁放在这里覆盖所有 DataSegment。
+    """
+    lock = getattr(conn, "_data_segment_lock", None)
+    if lock is None:
+        lock = threading.Lock()
+        try:
+            conn._data_segment_lock = lock
+        except Exception:
+            pass
+    with lock:
+        chunks = _utf8_chunks(payload, 50000)
+        conn.push(push_index, uint32=[[cmd], []],
+                  strings=[[str(len(chunks))]])
+        for part in chunks:
+            conn.push(push_index, uint32=[[cmd], []], strings=[[part]])
 
 
 def _item_iid_by_slot(conn, sid):
@@ -941,8 +1357,16 @@ def award_battle_master_xp(conn, gain=None):
         import player_data as _PD
         members = [int(r) for r in _PD.deploy_ids(conn)]
     out = {}
+    import player_data as _PD
     for rid in members:
-        uid = "role-local-%s" % rid
+        # ★ 2026-11-01：核心回路装备账本以**实例 uid** 为键
+        #   （`role-local-<rid>#<serial>` / role_uid_override）。旧实现固定
+        #   拼 `role-local-<rid>`，抽卡首只/複製体/换装角色全部查不到 →
+        #   打赢也不加 XP（在线多数玩家核心回路 XP 恒 0 的根因）。
+        try:
+            uid = _PD.base_uid_of(conn, int(rid))
+        except Exception:
+            uid = "role-local-%s" % rid
         m = (conn.state.get("orbments") or {}).get(uid) or {}
         mi = int(m.get("master_iid") or 0)
         if not mi:
@@ -1054,11 +1478,34 @@ def h_orbment(conn, u32, u64, s32, strs):
         # GetQuartzByBackpackSlotId(8, sid) 反查不到石英 → return，不发事件 4，
         # 面板 WaitForRpcEvents(超时 0f) 永久转圈。按协议回 Error(65535,1)。
         if not uid or not sid or not iid:
+            # iid=0 = 客户端拿了一个服务端已不存在的背包槽（旧迁移合并石英
+            # 后客户端残留的“幽灵槽”）。先推 145 删除，让客户端立刻刷新，
+            # 否则玩家会反复点同一个不存在的石英（错误代码 65）。
+            if sid:
+                try:
+                    import items as _ITghost
+                    _ITghost._push_change(conn, [8, 2, 3], int(sid), 0, 0)
+                except Exception:
+                    pass
             conn.push(R.C_ORBMENT, uint32=[[65535], [1]], strings=[[uid]])
             import game_server as _GS0
             _GS0.log("! [回路] 插入被拒（errno=1）：uid=%r slot=%s sid=%s iid=%s"
                      % (uid, slot, sid, iid))
             return
+        # 2026-11-01 用户第 1 条（"堆叠的回路一装备就全装备上了"）：
+        # 叠层 a=N 只能拆出 1 份去装备；否则整条记录被当"装备中"，
+        # 背包里整叠消失（拔下才整叠回来）。
+        _split = False
+        try:
+            import items as _ITsplit
+            _s2 = _ITsplit.split_one(conn, sid)
+            if _s2 and int(_s2) != int(sid):
+                sid = int(_s2)
+                _split = True
+        except Exception as _esplit:
+            import game_server as _GSs
+            _GSs.log("! [回路] 叠层拆分失败（继续按整叠）：%s %s"
+                     % (type(_esplit).__name__, _esplit))
         old_iid = 0
         if uid and sid:
             st = conn.state.setdefault("orbments", {})
@@ -1095,7 +1542,10 @@ def h_orbment(conn, u32, u64, s32, strs):
             # 2026-10-12 深夜9：按**槽**定位（同 id 多份各自独立）
             try:
                 import items as _IT
-                _IT.push_bag_mirror(conn, sid, add=False)
+                # 叠层拆分出来的新单件没有 loc 展示镜像，不必撤；
+                # 非拆分（a=1）才撤原槽的展示镜像。
+                if not _split:
+                    _IT.push_bag_mirror(conn, sid, add=False)
                 if old_sid and old_sid != sid:
                     # 换下来的旧石英回到原处展示（同槽重插不动）
                     _IT.push_bag_mirror(conn, old_sid, add=True)
@@ -1110,9 +1560,10 @@ def h_orbment(conn, u32, u64, s32, strs):
         # 重读本地 Orbment（槽位显示立即刷新）。为什么是 561 不是 513：
         # 见 push_role_update 注释（513 只派发事件 1，面板不刷新）。
         # uid → rid 反查走实例表（含覚醒变身 uid 覆写，见 _rid_by_uid）
-        _rid = _rid_by_uid(conn, uid)
-        if _rid:
-            push_role_update(conn, [_rid])
+        if not push_role_update_uid(conn, uid):
+            _rid = _rid_by_uid(conn, uid)
+            if _rid:
+                push_role_update(conn, [_rid])
         try:
             import quests as _Q3
             _Q3.persist(conn)
@@ -1157,9 +1608,10 @@ def h_orbment(conn, u32, u64, s32, strs):
                 pass
         # 同 272：SyncRole 561 重推该角色（事件 2 → 面板立即刷新"装備なし"）。
         # ⚠️ 必须走 _rid_by_uid（变身角色 uid 与 rid 不一致，见其注释）
-        _rid2 = _rid_by_uid(conn, uid)
-        if _rid2:
-            push_role_update(conn, [_rid2])
+        if not push_role_update_uid(conn, uid):
+            _rid2 = _rid_by_uid(conn, uid)
+            if _rid2:
+                push_role_update(conn, [_rid2])
         try:
             import quests as _Q4
             _Q4.persist(conn)
@@ -1216,6 +1668,13 @@ def h_orbment(conn, u32, u64, s32, strs):
                         err = 3
                         break
         if err:
+            # iid=0 同 272：清掉客户端残留的幽灵槽，避免反复强化不存在的石英。
+            if not iid and sid:
+                try:
+                    import items as _ITghost2
+                    _ITghost2._push_change(conn, [8, 2, 3], int(sid), 0, 0)
+                except Exception:
+                    pass
             conn.push(R.C_ORBMENT, uint32=[[65535], [3]], strings=[[uid]])
             _GSU.log("! [回路] 强化失败（errno=3）：uid=%s 槽%s 背包槽%s item=%s"
                      % (uid, slot, sid, iid))
@@ -1246,9 +1705,10 @@ def h_orbment(conn, u32, u64, s32, strs):
         # （否则已装备槽强化后槽位显示空）。5 对持ち物流也安全（恒存在的 8 键）。
         conn.push(R.C_ORBMENT, uint32=[[531], [slot, 5, sid]],
                   strings=[[uid]])
-        _rid3 = _rid_by_uid(conn, uid)
-        if _rid3:
-            push_role_update(conn, [_rid3])
+        if not push_role_update_uid(conn, uid):
+            _rid3 = _rid_by_uid(conn, uid)
+            if _rid3:
+                push_role_update(conn, [_rid3])
         try:
             import quests as _Q5
             _Q5.persist(conn)
@@ -1283,7 +1743,8 @@ def h_orbment(conn, u32, u64, s32, strs):
         rid = _rid_by_uid(conn, uid)    # 变身 uid 覆写安全
         oid = PD.orbment_id_of(rid) if rid else 0
         row = PD.orbment_row(oid)
-        ranks = PD.orbment_slot_ranks(rid, conn) if rid else {}
+        # 按实例 uid 读开槽进度（複製体各自独立；uid 空回退代表实例）
+        ranks = PD.orbment_slot_ranks(rid, conn, uid) if rid else {}
         cur = int(ranks.get(slot) or 0)
         err = 0
         cost_id = 0
@@ -1335,7 +1796,9 @@ def h_orbment(conn, u32, u64, s32, strs):
                 _A9b.bump(conn, "cum_slot_open", 1)
         except Exception:
             pass
-        push_role_update(conn, [rid])   # 角色 MAX EP 重算 + 面板刷新（561/事件 2）
+        # 角色 MAX EP 重算 + 面板刷新（561/事件 2）；按实例 uid 刷新
+        if not push_role_update_uid(conn, uid):
+            push_role_update(conn, [rid])
         try:
             import quests as Q2
             Q2.persist(conn)
@@ -1391,20 +1854,28 @@ def _orbment_payload(conn):
 
     st = conn.state.get("orbments") or {}
     out = {}
-    for rid in PD.roles_owned(conn):
+    seen = set()
+    # 2026-11-01 用户第 2 条（导力器只能看主角/切不到别人）：旧实现
+    # `roles_owned` + base_uid_of = **每个 rid 只发一个代表实例**——
+    # 複製体（role-local-<rid>#N）和编成选中之外的实例都没有 Orbment 条目，
+    # 客户端 HasOrbment(uid)=false → 面板切到那一只时 Orbment=null（空白/只
+    # 能看主角）。角色表 roles_payload 本来就是逐实例下发（role_instances），
+    # 导力器也必须逐实例：本体 + 全部複製体各一条，各读自己的账本/槽 rank。
+    for _pid, uid, rid in PD.role_instances(conn):
+        uid = str(uid or "")
+        if not uid or uid in seen:
+            continue
+        seen.add(uid)
         oid = PD.orbment_id_of(rid)
         if not oid:
             continue
-        # ⚠️ 2026-10-12 深夜：必须用 base_uid_of（含覚醒变身 uid 覆写）——
-        # 62106 的角色 uid 是 "role-local-62105"，这里拼 "role-local-62106"
-        # 客户端就 HasOrbment(uid)=false → Orbment null → 导力器页异常/空白
-        # （用户报"觉醒以后回路全部不见了、装备列表错乱"）。
-        uid = PD.base_uid_of(conn, rid)
+        # uid 用实例 uid（含覚醒变身覆写，role_instances 已按覆写给出）；
+        # 不能再按 rid 拼 "role-local-<rid>"，否则変身后 HasOrbment=false。
         mine = st.get(uid) or {}
         # 默认 rank + state 覆盖 + 越界钳制（rank 超过 maxRank 时客户端
         # GetSlotEp 会 IndexOutOfRange —— 见 player_data.orbment_slot_ranks）
         ranks = {str(s): int(v)
-                 for s, v in PD.orbment_slot_ranks(rid, conn).items()}
+                 for s, v in PD.orbment_slot_ranks(rid, conn, uid).items()}
         # ⚠️ 过滤 0 值：273 拔除会写 0 标记（role_def 覆盖用），但同步载荷里
         # 带 0 会让客户端 Orbment.OnDeserialized 走 GetQuartzByBackpackSlotId
         # (Quartz, 0)=null → InsertQuartz(slot, null)（HasQuartz 变 true 但
@@ -1523,8 +1994,13 @@ def h_quest(conn, u32, u64, s32, strs):
     elif cmd == 257:                    # Start（任务面板接任务）
         qid = arg[0] if arg else 0
         if qid:
-            Q.start(conn, qid)
-            GS.log(f"> 任务 {qid} 已接取（回 Start 513）")
+            # 线上安全：接取条件（等级/前置任务）必须由服务器复核。
+            import conditions as C
+            if not SC.ONLINE_RULES or C.can_start(conn, qid):
+                Q.start(conn, qid)
+                GS.log(f"> 任务 {qid} 已接取（回 Start 513）")
+            else:
+                GS.log(f"! [安全] 任务 {qid} 接取被拒（前置条件不满足）")
 
     elif cmd == 258:                    # Complete（公会任务列表的「報告」按钮）
         qid = arg[0] if arg else 0
@@ -1538,7 +2014,8 @@ def h_quest(conn, u32, u64, s32, strs):
             # 防止误报把没做完的任务直接完掉。
             import design as D
             sc = int((D.quest(qid) or {}).get("_stepCount") or 1)
-            if (Q.status(conn, qid) == 3 and Q.pending_of(conn, qid) == 0
+            if not SC.ONLINE_RULES or (
+                    Q.status(conn, qid) == 3 and Q.pending_of(conn, qid) == 0
                     and Q.completed_of(conn, qid) >= sc):
                 Q.complete(conn, qid)
                 GS.log(f"> 任务 {qid} 报告完成（回 Complete 514）")
@@ -1563,12 +2040,60 @@ _ROLE_DISBAND = None
 # 不可解雇的固定角色（原版 roleType=LeadingRole/SupportingRole 的等价保护：
 # 主角ナハト 201 / 女主 1001 / 剧情固定同伴クロエ 302——解掉会打断主线）。
 _DISBAND_PROTECTED = frozenset((201, 1001, 302))
+# 2026-10-31 用户：在线/开发版一次解雇上限 10 → 100（客户端 DisbandRule
+# 同步提高）；离线冻结基线保持原版 10，不在本任务范围内改。
+_DISBAND_MAX = 100 if SC.ONLINE_RULES else 10
 
-# 角色栏位（2026-10-23 用户要求 1000）：客户端 MaxNumber = 基础 + 扩充，
-# MaxCapacity = 扩充 + 200。200 + 800 = 1000，扩建按钮视为已满。
-_ROLE_BASE_MAX = 200
-_ROLE_EXTRA_MAX = 800
-ROLE_MAX_NUMBER = _ROLE_BASE_MAX + _ROLE_EXTRA_MAX
+# 角色栏位（2026-10-26 用户要求初始 50；2026-10-26 晚要求可升级到 1000）：
+# 客户端 MaxNumber = additional_number + max_number；
+# MaxCapacity = additional_number + 200。
+# 把 additional_number 固定为 800 → MaxCapacity=1000；
+# max_number 发 (基础 + 已购扩充 - 800) —— 初始 50-800=-750，
+# 客户端 MaxNumber=800+(-750)=50；每次扩张 +5，MaxNumber 正好 55/60/…
+# （520 的新值也要减 800；uint32 桶会按 &0xFFFFFFFF 编码，客户端 (int) 还原）
+# 2026-11-01 用户裁定：**严格上限**（不再随入库自动扩充）。
+_ROLE_BASE_MAX = PD.ROLE_BASE_MAX
+_ROLE_EXTRA_MAX = PD.ROLE_EXTRA_MAX
+_ROLE_CLIENT_ADDITIONAL = PD.ROLE_CLIENT_ADDITIONAL
+ROLE_MAX_NUMBER = PD.ROLE_MAX_NUMBER       # 1000
+
+
+def _ensure_role_fit(conn):
+    """旧档**一次性**迁移：首次登录把栏位垫到刚好装下现有实例。
+
+    ⚠️ 2026-10-26 的历史逻辑是每次 SyncData 都垫（实例数 > 栏位就自动
+    扩），结果角色一入库栏位就自己涨（2026-11-01 用户实报 675→680→690）。
+    现在只在 `role_fit_migrated` 未置位时跑一次：旧档 A01（79 本体 +
+    156 複製体 = 235 实例）第一次登录仍然能正常显示 235/235，之后栏位
+    只能通过购买（S_ROLE 264，70BC +5）增加。
+    """
+    if conn.state.get("role_fit_migrated"):
+        return False
+    conn.state["role_fit_migrated"] = 1
+    changed = False
+    try:
+        extra = int(conn.state.get("role_max_extra") or 0)
+        n = len(PD.role_instances(conn))
+        cur = PD.ROLE_BASE_MAX + extra
+        if n > cur:
+            need = n - PD.ROLE_BASE_MAX
+            extra = min(PD.ROLE_EXTRA_MAX, ((need + 4) // 5) * 5)
+            conn.state["role_max_extra"] = extra
+            changed = True
+            try:
+                import game_server as _GSrf
+                _GSrf.log("> [角色栏位] 旧档一次性迁移：%d -> %d（实例 %d）"
+                          % (cur, PD.ROLE_BASE_MAX + extra, n))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
+        import quests as _Qrf
+        _Qrf.persist(conn)
+    except Exception:
+        pass
+    return changed
 
 
 def role_shop_page_roles(page="general"):
@@ -1649,18 +2174,21 @@ def _utf8_chunks(text, limit=60000):
 def h_role(conn, u32, u64, s32, strs):
     """PlayerRoleServerCmd(uint cmd, List<uint> p2, List<string> p3)"""
     if u32[0][0] == 257:                # SyncData
+        _ensure_role_fit(conn)
         payload = _json({
             # 拥有的角色（初始只有ナハト 201；quest101 奖励把クロエ 302 加进来）
             "roles_data": PD.roles_payload(conn),
             # craft_data：手搓组 + 当前拥有角色的 craftGroup（详见 player_data.py）。
             "craft_data": PD.craft_data(conn),
-            # 角色栏位：2026-10-23 用户要求扩充到 1000。
-            # 客户端 PlayerRole.MaxNumber = additional_number + max_number
-            # （反编译 339523）；MaxCapacity = additional_number + 200。
-            # 基础 200 + 扩充 800 → 两处都到 1000（角色列表显示 Count/1000，
-            # IsRoleOverflow 也以 1000 为界，扩建按钮显示已达上限）。
-            "max_number": _ROLE_BASE_MAX,
-            "additional_number": _ROLE_EXTRA_MAX,
+            # 角色栏位：初始 50，可扩张到 1000。
+            # 客户端 MaxNumber = additional_number + max_number；
+            # MaxCapacity = additional_number + 200。
+            # additional 固定 800 → MaxCapacity=1000；
+            # max_number = 基础+扩充-800（初始 -750 → MaxNumber=50）。
+            "max_number": _ROLE_BASE_MAX + int(
+                conn.state.get("role_max_extra") or 0)
+                - _ROLE_CLIENT_ADDITIONAL,
+            "additional_number": _ROLE_CLIENT_ADDITIONAL,
             # deployment 是**编成槽位表**（[x,y] 整数对 ×4 先发，item=y*7+x），
             # 不是 role id！EditDeployment.GetRoleDeploymentIndex 会按 [i*2]
             # 直读下标 —— 发角色 id（长度 4）会让面板 OnEnable 直接越界异常。
@@ -1684,6 +2212,85 @@ def h_role(conn, u32, u64, s32, strs):
             _last = _i == len(chunks) - 1
             conn.push(R.C_ROLE, uint32=[[513], []],
                       strings=[[_chunk, team_json if _last else ""]])
+        # 2026-11-01：登录后新获得的角色实例（抽卡/邮件/剧情/觉醒）没有
+        # Orbment 条目 → 导力器面板切到它时 HasOrbment(uid)=false，面板
+        # 保留上一个角色（用户实报"切到莉丝还是米歇尔的导力器"）。
+        # 角色变化处置 _orbment_dirty，这里全量角色同步后补发 512。
+        if conn.state.pop("_orbment_dirty", False):
+            try:
+                _data_segment(conn, R.C_ORBMENT, 512, _orbment_payload(conn))
+            except Exception as _e:
+                import game_server as _GSod
+                _GSod.log("! [回路] 角色变化后补发同步失败：%s %s"
+                          % (type(_e).__name__, _e))
+
+    elif u32[0][0] == 264:              # Expand（角色栏位 +5，70 BC）
+        # PlayerRole.Expand() -> PlayerRoleServerCmd(264)；回 520 [新上限]。
+        # 客户端 MaxNumber = additional_number + max_number；
+        # MaxCapacity = additional_number + 200 = 800 + 200 = 1000（可升级上限）。
+        # 旧实现没处理 264 → Expand 的 loading 永不关闭（"扩张不了"）。
+        import currency as _CUR264
+        extra = int(conn.state.get("role_max_extra") or 0)
+        cur = _ROLE_BASE_MAX + extra
+        cap = ROLE_MAX_NUMBER
+        if cur + 5 > cap:
+            conn.push(R.C_ROLE, uint32=[[520],
+                                        [cur - _ROLE_CLIENT_ADDITIONAL]],
+                      strings=[[]])
+            import game_server as _GS264
+            _GS264.log("! [角色栏位] 已达上限 %d（当前 %d）" % (cap, cur))
+            return
+        if not _CUR264.can_pay(conn, [(1, 70)]):
+            conn.push(R.C_ROLE, uint32=[[520],
+                                        [cur - _ROLE_CLIENT_ADDITIONAL]],
+                      strings=[[]])
+            import game_server as _GS264b
+            _GS264b.log("! [角色栏位] BC 不足（需要 70）")
+            return
+        _CUR264.spend(conn, [(1, 70)])
+        conn.state["role_max_extra"] = extra + 5
+        import quests as _Q264
+        _Q264.persist(conn)
+        conn.push(R.C_ROLE, uint32=[[520],
+                                    [cur + 5 - _ROLE_CLIENT_ADDITIONAL]],
+                  strings=[[]])
+        import game_server as _GS264c
+        _GS264c.log("> [角色栏位] 扩张：%d -> %d（BC -70）" % (cur, cur + 5))
+    elif u32[0][0] == 259:              # OnOffShip（船员下船）
+        # 2026-10-27 用户实机「游戏卡住了」：EditTeam 把飞行船船员拖进队伍时，
+        # 客户端先发 259 = Dictionary<pid, RoleBehavior>.SerializeObject
+        # （SendRoleOffShipRpc，只发 None=0），等 RoleRpcClientCmd.OnOffShip=515
+        # 才清 RoleRpcClickFlag.OnOffShip / _sendingRoleOffShipRpc 并关 loading。
+        # 以前 h_role 没有 259 分支 → 不回 515，PanelLoadingMinor EditTeam
+        # 每 20 秒刷一次、永远转圈，其它操作全被挡住。
+        # 处理：把对应实例从舱室撤下（遠征中的不动），落账后回 515。
+        raw = strs[0][0] if strs and strs[0] else ""
+        try:
+            obj = json.loads(raw) if raw else {}
+        except (ValueError, TypeError):
+            obj = {}
+        pid_to_uid = {int(pid): uid for pid, uid, _rid in PD.role_instances(conn)}
+        off_uids = []
+        for _pid, _beh in (obj or {}).items():
+            try:
+                pid = int(_pid)
+            except (ValueError, TypeError):
+                continue
+            if int(_beh or 0) == 0 and pid in pid_to_uid:
+                off_uids.append(pid_to_uid[pid])
+        import airship as _AS259
+        busy = [u for u in off_uids if _AS259.is_expedition_member(conn, u)]
+        if busy:
+            import game_server as _GS259
+            _GS259.log("! [飞行船] 遠征中的角色不能下船：%s" % ", ".join(busy))
+        drop = [u for u in off_uids if u not in busy]
+        if drop:
+            _AS259.drop_crew(conn, drop)
+            import quests as _Q259
+            _Q259.persist(conn)
+            import game_server as _GS259b
+            _GS259b.log("> [飞行船] 船员下船：%s" % ", ".join(drop))
+        conn.push(R.C_ROLE, uint32=[[515], []], strings=[[]])
 
     elif u32[0][0] == 258:              # EditTeam（队伍保存）
         # 客户端 Team.SetTeamOrder 发 `[[uid...4],[uid...4]]`（strargs[0]），
@@ -1692,12 +2299,33 @@ def h_role(conn, u32, u64, s32, strs):
         # PlayerRole.HandleServerEditTeam(strargs) 只读 strargs[0]：非空则
         # _team.SyncTeamOrder(json) 应用顺序 + 派发事件 4（UI 收尾）。
         raw = strs[0][0] if strs and strs[0] else ""
-        ok = PD.save_team_order(conn, raw) if raw else False
+        _old_team = list(PD.deploy_ids(conn)) + list(conn.state.get("team_sub") or [])
+        import airship
+        _busy = airship.expedition_members_in_team(conn, raw) if raw else []
+        if _busy:
+            # 遠征中的船员不能编进队：不保存，514 回旧队伍，客户端退回原编成
+            import game_server as GS
+            GS.log("! [编队] %s 正在遠征，拒绝保存队伍" % ", ".join(_busy))
+            ok = False
+        else:
+            ok = PD.save_team_order(conn, raw) if raw else False
         conn.push(R.C_ROLE, uint32=[[514], []],
                   strings=[[PD.team_order_json(conn)]])
         if ok:
             import quests as Q
             Q.persist(conn)
+            # 编进队的飞行船船员撤下；编队成员的 behavior（2 / 3）重推
+            airship.on_team_changed(conn, _old_team)
+            # 新人訓練 9501「01 3人でチームを組む」：队伍编成（258）保存后
+            # 按人数补授。此前只在 266（槽位保存）里调 sync_tutorial，而
+            # 玩家加人走的是 258 → 加了第 3 人也不授予（2026-10-30 在线版
+            # 用户实报"新人訓練01完不成"）。258 的 save_team_order 已把
+            # deploy 写进 state，这里紧接着判定即可。
+            try:
+                import achv as _A
+                _A.sync_tutorial(conn)
+            except Exception:
+                pass
 
     elif u32[0][0] == 261:              # TrainRole（熟練度訓練：教官選択→Confirm）
         # 客户端 PlayerRole.TrainRole 发 strings=[基础uid, 被消耗uid...]；
@@ -1716,7 +2344,8 @@ def h_role(conn, u32, u64, s32, strs):
         import game_server as GS
         GS.log("> [训练] %s：%s" % ("成功" if ok else "失败", info))
         if ok:
-            # 熟練度訓練回数成就（9505「5回達成」等）实时联动（train_count 已 +1）
+            # キャラクター訓練回数成就（3101 系 / 日间 9113）实时联动
+            # （char_train_count 已 +1；熟練度訓練 9505/3121 系走装备 cmd 35）
             try:
                 import achv as _A
                 _A.sync_progress(conn)
@@ -1770,7 +2399,8 @@ def h_role(conn, u32, u64, s32, strs):
         target = RW.avatar_switch_target(conn, rid, av_id) if rid else 0
         ok = False
         if rid and target and target != rid and RW.avatar_owned(conn, rid, av_id):
-            RW._transform_role(conn, rid, int(target), keep_level=True)
+            RW._transform_role(conn, rid, int(target), keep_level=True,
+                               base_uid=uid)
             ok = True
         push_role_sync(conn)
         h_level(conn, [[256]], [], [], [])
@@ -1833,7 +2463,7 @@ def h_role(conn, u32, u64, s32, strs):
                    % (echo, len(locked)))
 
     elif u32[0][0] == 265:              # Disband（队员解雇：编成菜单解雇页）
-        # 客户端 PlayerRole.Disband 发 strs[0] = uid 列表（最多 10 人），等
+        # 客户端 PlayerRole.Disband 发 strs[0] = uid 列表（最多 _DISBAND_MAX 人），等
         # RoleRpcClientCmd.Disband=521（intargs=[人数, 退款ミラ]）复位
         # RoleRpcClickFlag.Disband + 关 PanelLoadingMinor("EditDisband")。
         # **失败也必须回 [0,0]**——不回 = 转圈 + 之后再也点不动（必须重登）。
@@ -1842,55 +2472,117 @@ def h_role(conn, u32, u64, s32, strs):
         # 退款 = design role._disband × 每人（role_disband.json）。
         # 解雇后：清附随数据（orbments/role_lv/role_attr_bonus）+ 把装备中石英的
         # 背包展示镜像还回去（装备时 push_bag_mirror(add=False) 撤过）。
-        uids = [s for s in (strs[0] if strs and strs[0] else []) if s][:10]
+        uids = [s for s in (strs[0] if strs and strs[0] else []) if s][
+            :_DISBAND_MAX]
         done_n = 0
         mira_sum = 0
-        if uids:
-            idx = PD.uid_index(conn)
-            locked = set(conn.state.get("role_locked") or [])
-            team_rids = set(PD.deploy_ids(conn)) | set(conn.state.get("team_sub") or [])
-            tab = _role_disband()
-            for u in uids:
-                ent = idx.get(u)
-                if not ent:
-                    continue
-                rid, is_dupe = ent
-                if u in locked:
-                    continue
-                if not is_dupe and (rid in _DISBAND_PROTECTED or rid in team_rids):
-                    continue
-                info = tab.get(str(rid)) or {}
-                if not (int(info.get("c") or 1) & 1):
-                    continue
-                if not PD.consume_role_instance(conn, rid, u):
-                    continue
-                done_n += 1
-                mira_sum += int(info.get("d") or 0)
-                m = (conn.state.get("orbments") or {}).pop(u, None)
-                if m:
-                    sids = [int(m.get("master_sid") or 0)]
-                    sids += [int(x or 0)
-                             for x in (m.get("slots") or {}).values()]
-                    for sid in sids:
-                        if sid:
-                            try:
-                                import items as _ITD
-                                _ITD.push_bag_mirror(conn, sid, add=True)
-                            except Exception:
-                                pass
-                (conn.state.get("role_lv") or {}).pop(u, None)
-                (conn.state.get("role_attr_bonus") or {}).pop(u, None)
-                if u in locked:
-                    locked.discard(u)
-            conn.state["role_locked"] = sorted(locked)
-        if mira_sum:
-            import currency as _C265
-            _C265.grant(conn, 16, mira_sum)      # CurrencyType.Mira = 16
+        try:
+            if uids:
+                idx = PD.uid_index(conn)
+                inst_count = {}
+                for _pid0, _uid0, _rid0 in PD.role_instances(conn):
+                    inst_count[int(_rid0)] = inst_count.get(int(_rid0), 0) + 1
+                locked = set(conn.state.get("role_locked") or [])
+                team_rids = set(PD.deploy_ids(conn)) | set(conn.state.get("team_sub") or [])
+                tab = _role_disband()
+                import airship
+                expedition_members = []
+                for u in uids:
+                    ent = idx.get(u)
+                    if not ent:
+                        continue
+                    rid, is_dupe = ent
+                    if airship.is_expedition_member(conn, u):
+                        expedition_members.append(u)
+                        continue
+                    if u in locked:
+                        continue
+                    # 在队/固定角色：本体永远拦；複製体只有在还剩其它实例时
+                    # 才允许（2026-10-27 独立 UID 后本体可能已被单独解雇，
+                    # 不能把队伍里最后一隻也删掉）。
+                    if (rid in _DISBAND_PROTECTED or rid in team_rids) and \
+                            (not is_dupe or inst_count.get(rid, 0) <= 1):
+                        continue
+                    info = tab.get(str(rid)) or {}
+                    if not (int(info.get("c") or 1) & 1):
+                        continue
+                    try:
+                        if not PD.consume_role_instance(conn, rid, u):
+                            continue
+                    except Exception as _eu265:
+                        # 单个角色数据异常 → 跳过该 uid，不能中断整批（否则
+                        # 客户端 loading 永远不关）。
+                        try:
+                            import game_server as _GS265u
+                            _GS265u.log("! [解雇] consume 异常 uid=%s：%r"
+                                        % (u, _eu265))
+                        except Exception:
+                            pass
+                        continue
+                    done_n += 1
+                    mira_sum += int(info.get("d") or 0)
+                    # 飞行船船员被解雇：从舱室撤下（角色已不存在，不用再推 behavior）
+                    try:
+                        airship.drop_crew(conn, [u], push=False)
+                    except Exception:
+                        pass
+                    m = (conn.state.get("orbments") or {}).pop(u, None)
+                    if m:
+                        sids = [int(m.get("master_sid") or 0)]
+                        sids += [int(x or 0)
+                                 for x in (m.get("slots") or {}).values()]
+                        for sid in sids:
+                            if sid:
+                                try:
+                                    import items as _ITD
+                                    _ITD.push_bag_mirror(conn, sid, add=True)
+                                except Exception:
+                                    pass
+                    (conn.state.get("role_lv") or {}).pop(u, None)
+                    (conn.state.get("role_attr_bonus") or {}).pop(u, None)
+                    if u in locked:
+                        locked.discard(u)
+                conn.state["role_locked"] = sorted(locked)
+                if expedition_members:
+                    import game_server as _GS265
+                    _GS265.log("! [解雇] 遠征中的船员不能解雇：%s"
+                               % expedition_members)
+            if mira_sum:
+                import currency as _C265
+                _C265.grant(conn, 16, mira_sum)      # CurrencyType.Mira = 16
+        except Exception as _e265:
+            try:
+                import traceback as _tb265
+                import game_server as _GS265e
+                _GS265e.log("! [解雇] 处理异常（仍回 521）：%r\n%s"
+                            % (_e265, _tb265.format_exc()))
+            except Exception:
+                pass
+        # ★ 2026-10-26 用户："解雇角色后要退出解雇界面重进才能继续解雇"。
+        #   客户端 EditDisband.DisbandRpcReceived（事件 13）收到 521 后
+        #   立刻 Reset() → UIRoleIconMenu.UpdateRoleData 读**当前 RolePool**；
+        #   旧顺序先 521 后 513，Reset 时被解雇的角色还在 RolePool 里，
+        #   图标留在列表上，再点它 `HasRole(uid)==false` → CheckRolesAreLegal
+        #   直接 return，连 265 都不发。必须**先推 513 角色同步、再回 521**，
+        #   让 Reset 拿到已删除后的列表。
+        try:
+            push_role_sync(conn)
+        except Exception as _e513:
+            try:
+                import game_server as _GS513
+                _GS513.log("! [解雇] 角色同步异常（仍回 521）：%r" % (_e513,))
+            except Exception:
+                pass
         conn.push(R.C_ROLE, uint32=[[521], [done_n, mira_sum]], strings=[[]])
-        push_role_sync(conn)
-        h_level(conn, [[256]], [], [], [])
-        import quests as Q
-        Q.persist(conn)
+        try:
+            h_level(conn, [[256]], [], [], [])
+        except Exception:
+            pass
+        try:
+            import quests as Q
+            Q.persist(conn)
+        except Exception:
+            pass
         try:
             import achv as _A265
             _A265.sync_progress(conn)
@@ -1945,6 +2637,30 @@ def push_role_update(conn, rids):
     conn.push(R.C_ROLE, uint32=[[561], [1]], strings=[[data]])
 
 
+def push_role_update_uid(conn, uid):
+    """按**实例 uid** 推 SyncRole(561)：导力器操作后只刷新这一只。
+
+    push_role_update 按 rid 取 `base_uid_of` 的代表实例——如果导力器面板
+    操作的是複製体 #N，重推的却是本体/队选中实例，被操作的那只属性/槽位
+    不会刷新（2026-11-01 用户第 2 条配套）。roles_data 的键必须是该实例
+    在 role_instances 里的 pid（本体=rid，複製体=1e9+serial），不能写 rid，
+    否则会用複製体数据覆盖本体条目。
+    """
+    import json as _j
+    import player_data as PD
+    for pid, u, rid in PD.role_instances(conn):
+        if str(u) != str(uid):
+            continue
+        d = PD.role_def(int(rid), conn, u)
+        if not d:
+            return False
+        data = _j.dumps({"roles_data": {str(pid): d}},
+                        ensure_ascii=False, separators=(",", ":"))
+        conn.push(R.C_ROLE, uint32=[[561], [1]], strings=[[data]])
+        return True
+    return False
+
+
 def push_role_got(conn, rids):
     """「角色获得」通知：561 SyncRole + intargs[0]=RoleCreateType.ItemDrop(3)。
 
@@ -1983,23 +2699,52 @@ def h_status(conn, u32, u64, s32, strs):
 
 
 _QUEST_CITY = None
+_QUEST_CITY_START = None
+_QUEST_CITY_STEP = None
+
+
+def _quest_city_maps():
+    """district_event → 接取城市 / 当前步骤城市（CityList 用）。
+
+    2026-11-01（在线实报「提前到公都アーデント、商店提前两章」）：
+    quest 102/103/156/201 这类主线在**每个城市的协会柜台**都有一行
+    district_event（`_step_npc_enabled/_step_npc_closed` 都为空）。
+    旧实现把「可接任务的全部城市」都塞进 CityList → 任务 101 一完成
+    （102 变可接）就把 401 アーデント 也解锁了。
+    只有 `_step_npc_closed==1` 的行是**接取地点**；`_step_npc_enabled==N`
+    是第 N 步的当前地点。CityList 只认这两种，普通柜台行不再解锁城市。
+    """
+    global _QUEST_CITY, _QUEST_CITY_START, _QUEST_CITY_STEP
+    if _QUEST_CITY_START is not None:
+        return _QUEST_CITY_START, _QUEST_CITY_STEP
+    allm, start, step = {}, {}, {}
+    try:
+        import design as D
+        for t in D.table("district_event").values():
+            qid = int(t.get("_quest_id") or 0)
+            cid = int(t.get("_city_id") or 0)
+            if not qid or not cid:
+                continue
+            allm.setdefault(qid, set()).add(cid)
+            ste = int(t.get("_step_npc_enabled") or 0)
+            stc = int(t.get("_step_npc_closed") or 0)
+            if stc == 1 and not ste:
+                start.setdefault(qid, set()).add(cid)
+            if ste:
+                step.setdefault(qid, {}).setdefault(ste, set()).add(cid)
+    except Exception:
+        allm, start, step = {}, {}, {}
+    _QUEST_CITY = {str(k): sorted(v) for k, v in allm.items()}
+    _QUEST_CITY_START = {str(k): sorted(v) for k, v in start.items()}
+    _QUEST_CITY_STEP = {
+        str(k): {int(s): sorted(cs) for s, cs in v.items()}
+        for k, v in step.items()}
+    return _QUEST_CITY_START, _QUEST_CITY_STEP
 
 
 def _quest_city_map():
-    """quest id → [城市 id]（design 的 district_event 表，按 _quest_id 聚合）。"""
-    global _QUEST_CITY
-    if _QUEST_CITY is None:
-        mp = {}
-        try:
-            import design as D
-            for t in D.table("district_event").values():
-                qid = int(t.get("_quest_id") or 0)
-                cid = int(t.get("_city_id") or 0)
-                if qid and cid:
-                    mp.setdefault(str(qid), set()).add(cid)
-        except Exception:
-            mp = {}
-        _QUEST_CITY = {k: sorted(v) for k, v in mp.items()}
+    """quest id → [全部 district_event 城市]（兼容旧调用/测试）。"""
+    _quest_city_maps()
     return _QUEST_CITY
 
 
@@ -2048,14 +2793,31 @@ def send_exploration_sync(conn, quests=None):
     #   一并开放。这里把"当前可接主/支线所在城市"加进 CityList。
     #   quests 由调用方（登录 256 / _push_resync）传入的 visible_quests 结果；
     #   只在 status==2（Startable）时解锁，避免把未来章节的城市提前点亮。
-    qc = _quest_city_map()
+    startc, stepc = _quest_city_maps()
     for _qk, _qv in (quests or {}).items():
         try:
-            if int((_qv or {}).get("status") or 0) != 2:
-                continue
-        except Exception:
+            _st = int((_qv or {}).get("status") or 0)
+        except (TypeError, ValueError):
             continue
-        for _cid in (qc.get(str(_qk)) or []):
+        _qid = str(_qk)
+        _cities = []
+        if _st == 2:
+            # 可接：只解锁**接取地点**（协会柜台等普通行不解锁）
+            _cities = list(startc.get(_qid) or [])
+            if not _cities:
+                _all = _QUEST_CITY.get(_qid) or []
+                if len(_all) == 1:
+                    _cities = list(_all)
+        elif _st == 3:
+            # 进行中：解锁**当前步骤 NPC** 所在城市（如 404 步2→アーデント）
+            try:
+                _pstep = int((_qv or {}).get("pending_step") or 0)
+            except (TypeError, ValueError):
+                _pstep = 0
+            _cities = list((stepc.get(_qid) or {}).get(_pstep) or [])
+            if not _cities:
+                _cities = list(startc.get(_qid) or [])
+        for _cid in _cities:
             if int(_cid) not in visited:
                 visited.append(int(_cid))
     city_list = {str(_c): True for _c in visited}
@@ -2086,7 +2848,14 @@ def send_exploration_sync(conn, quests=None):
     if mp not in vmaps:
         vmaps.append(mp)
     map_list = {str(_m): True for _m in vmaps}
-    conn.push(R.C_EXPLORATION, uint32=[[3], [mp, city, 0]],
+    # 2026-10-29 断线续玩：有探索地恢复点时置 isReconnected=1，
+    # 客户端会在场景加载后发 144 Reconnected，服务器回 256 进本。
+    try:
+        import resume_state as _RS
+        _isre = 1 if _RS.should_reconnect(conn) else 0
+    except Exception:
+        _isre = 0
+    conn.push(R.C_EXPLORATION, uint32=[[3], [mp, city, _isre]],
               strings=[[_json({"city_list": city_list,
                                "map_list": map_list})]])
 
@@ -2186,8 +2955,14 @@ def h_exploration(conn, u32, u64, s32, strs):
                 _GS.log("> [商店] 地图事件 %s -> 开店铺触发器 %s（store %s）"
                         % (ev, shop_trig, SH.shop_for_event(ev)))
             elif ev and D.trigger(ev):
-                conn.push(R.C_EXPLORATION, uint32=[[4], [1]], strings=[[]])
-                D.fire_trigger(conn, ev)
+                if D.client_trigger_allowed(conn, ev):
+                    conn.push(R.C_EXPLORATION, uint32=[[4], [1]], strings=[[]])
+                    D.fire_trigger(conn, ev, fired_by="client")
+                else:
+                    conn.push(R.C_EXPLORATION, uint32=[[4], [0]], strings=[[]])
+                    import game_server as _GSsec2
+                    _GSsec2.log("! [安全] 地图触发器 %s 被拒"
+                                "（状态/步骤/奖励条件不成立）" % ev)
             else:
                 conn.push(R.C_EXPLORATION, uint32=[[4], [0]], strings=[[]])
 
@@ -2279,6 +3054,24 @@ def h_exploration(conn, u32, u64, s32, strs):
             _achv_move_continent(conn)
         conn.push(R.C_EXPLORATION, uint32=[[6], [mp]], strings=[[]])
 
+    elif cmd == 144:                    # Reconnected（断线续玩）
+        # 客户端收到 Sync(isReconnected=1) 后发这条；回 256 进本。
+        try:
+            import resume_state as _RS
+            if not _RS.on_reconnected(conn):
+                # 没有恢复点：清标记后按普通 Sync 再放一次
+                # （IsReconnected=0），让客户端回到城镇流程。
+                conn.state.pop("resume_state", None)
+                conn.state.pop("in_dungeon", None)
+                send_exploration_sync(conn)
+        except Exception as _e:
+            import game_server as _GSr
+            _GSr.log("! [断线续玩] 144 处理失败：%s %s"
+                     % (type(_e).__name__, _e))
+            conn.state.pop("resume_state", None)
+            conn.state.pop("in_dungeon", None)
+            send_exploration_sync(conn)
+
 
 def _city_map(city):
     """城市 → 所属地图 id（99=公国 / 100=利贝尔 / 101=克洛斯贝尔）。
@@ -2294,9 +3087,45 @@ def _city_map(city):
 
 
 def h_expedition(conn, u32, u64, s32, strs):
-    """PlayerExpeditionServerCmd(uint cmd, List<uint> p2, List<string> p3)"""
-    if u32[0][0] == 272:                # sync
-        conn.push(R.C_EXPEDITION, uint32=[[528], []], strings=[["[]"]])
+    """PlayerExpeditionServerCmd(uint cmd, List<uint> p2, List<string> p3)
+
+    全量实现见 airship_exped.py（2026-10-21 起替换原来只回空 sync 的桩）。"""
+    import airship_exped
+    airship_exped.handle(conn, u32, u64, s32, strs)
+
+
+def _grant_rolled_roles(conn, rolled):
+    """抽卡角色入账：**每一只都是独立实例 UID**（2026-10-27 用户要求）。
+
+    - 首次获得某角色：先 grant_role 建账号归属，再把本体 uid 覆写成
+      `role-local-<rid>#<serial>`（不再用共享的 `role-local-<rid>`）；
+    - 之后每抽到一只：`PD.add_role_dupe` 生成新的 `#<serial>`；
+    - 解雇时按 uid 精确删除那一只（见 PD.consume_role_instance）。
+
+    这样同一角色抽到 N 只就有 N 个互不相同的 uid，仓库里是 N 个独立
+    实例；解雇本体也不会让複製体"顶替"成本体、导致同一个 uid 反复出现。
+    """
+    import player_data as PD
+    uids = []
+    for rid in rolled or []:
+        rid = int(rid)
+        if rid not in PD.roles_owned(conn):
+            # 不要在 grant_role 里先推默认 uid 的等级实体：本体 uid 马上
+            # 会被覆写成独立 uid，统一在循环后推一次等级表。
+            PD.grant_role(conn, rid, push_level=False)
+            uid = PD.new_instance_uid(conn, rid)
+            PD.role_uid_override(conn)[str(rid)] = uid
+            uids.append(uid)
+        else:
+            uids.extend(PD.add_role_dupe(conn, rid, 1))
+    if uids:
+        # 新本体/複製体都需要 Level 实体（缺了角色详情/训练面板会
+        # LevelException）；先于 h_gacha 的 push_role_sync 推。
+        try:
+            push_level_sync(conn)
+        except Exception:
+            pass
+    return uids
 
 
 def h_gacha(conn, u32, u64, s32, strs):
@@ -2319,21 +3148,77 @@ def h_gacha(conn, u32, u64, s32, strs):
         box_id = int(arg[0]) if arg else 0
         mtype = int(arg[1]) if len(arg) > 1 else 1
         num = int(arg[2]) if len(arg) > 2 else 1
+        # 线上安全：客户端可改包，抽卡必须由服务器复核——
+        #   * box 必须在当前真正开放的列表（时间窗/章节/限定/override）；
+        #   * method 只能是单抽/十连；单抽次数有上限；
+        #   * 没有 method 价格表的盒子不再“免费放行”。
+        if SC.ONLINE_RULES and (mtype not in (1, 2) or num < 1 or num > 50):
+            conn.push(R.C_GACHA, uint32=[[2], [0, 2]],
+                      strings=[['[]', "", ""]])
+            GS.log("! [安全] 抽卡参数非法 box=%s method=%s num=%s -> 拒绝"
+                   % (box_id, mtype, num))
+            return
+        if SC.ONLINE_RULES and box_id not in set(_valid_gacha_box_ids(conn)):
+            conn.push(R.C_GACHA, uint32=[[2], [0, 2]],
+                      strings=[['[]', "", ""]])
+            GS.log("! [安全] 抽卡 box=%s 当前未开放 -> 拒绝" % box_id)
+            return
+        # 2026-10-27：只可查看卡池——单抽/十连按钮置灰时服务器也拒绝
+        # 直接发包（客户端正常不会发；这里防绕过）。
+        if _gacha_button_disabled(box_id, mtype):
+            conn.push(R.C_GACHA, uint32=[[2], [0, 2]],
+                      strings=[['[]', "", ""]])   # WrongGachaMethod
+            GS.log("> 抽卡 box=%s method=%s 已被置灰（只可查看）-> 拒绝"
+                   % (box_id, mtype))
+            return
+        # ★ 2026-11-01 严格角色栏位：先掷结果（无副作用），每抽 = 1 个
+        # 角色实例；剩余栏位不够 → 原版 GachaErrno.RolesIsOverflow(7)，
+        # **不扣费、不入库**（客户端 GachaComplete 对 errno≠0 只解锁按钮；
+        # 另推 design_8 sysmsg 触发器弹 text 83）。
+        rolled = _roll_gacha(box_id, mtype, num, conn)
+        if len(rolled) > PD.role_slots_left(conn):
+            conn.push(R.C_GACHA, uint32=[[2], [0, 7]],
+                      strings=[['[]', "", ""]])
+            PD.notify_role_full(conn)
+            GS.log("> 抽卡 box=%s method=%s 栏位不足（需 %d / 剩 %d）"
+                   " -> RolesIsOverflow(7)"
+                   % (box_id, mtype, len(rolled), PD.role_slots_left(conn)))
+            return
         # 2026-10-11 晚修（用户报"协会十连没有实际扣除 BC"）：先按 gacha_method
         # 表扣费再抽。价格字段由 build_gacha_boxes.py 从设计表导出（见
         # _gacha_cost）。不够 → GachaRply errno=3(NotEnoughMoney)，不抽。
         import currency as CUR
         import items as IT2
-        cost = _gacha_cost(box_id, mtype, num)
+        cost = _gacha_cost(box_id, mtype, num, conn)
+        # 2026-10-30 用户：教学卡池（box 1）单抽没反应。教学抽卡不收费，
+        # 新档 BC=0 也能完成教学；否则回收 100 万 BC 后会被
+        # NotEnoughMoney 卡住，客户端表现为“点了没反应”。
+        if box_id == 1:
+            cost = (0, 0)
         if cost is None:
-            # method 行缺失（老活动箱）：不拦，记一笔便于排查
+            # 线上安全：method 行缺失不能当作免费抽卡（旧活动箱）。
+            # 离线保持旧行为：记日志但不拦（旧活动箱可继续抽）。
+            if SC.ONLINE_RULES:
+                conn.push(R.C_GACHA, uint32=[[2], [0, 2]],
+                          strings=[['[]', "", ""]])
+                GS.log("! [安全] 抽卡 box=%s methodType=%s 无价格行 -> 拒绝"
+                       % (box_id, mtype))
+                return
             GS.log("! 抽卡 box=%s methodType=%s 无 method 行，未扣费"
                    % (box_id, mtype))
         else:
             cost_type, cost_amt = cost
+            # 2026-10-27 用户第 1 条「友情池单抽/十连没反应」：离线服没有
+            # 好友经济（友情点 48 无处获得），客户端对 NotEnoughMoney 只
+            # UnLockButton、不弹提示 → 看起来就是点了没反应。友情池
+            # （priceType=-3）离线免收；在线版必须实际扣友情点/券
+            # （2026-10-31 用户报「好友支援抽卡不消耗」）。
+            free_friend = (int(cost_type) == -3 and not SC.ONLINE_RULES)
             paid = True
             if cost_amt:
-                if cost_type in (-1, -4):   # BC / 有偿BC（离线不区分，同扣 BC）
+                if free_friend:
+                    paid = True
+                elif cost_type in (-1, -4):  # BC / 有偿BC（离线不区分，同扣 BC）
                     paid = CUR.spend(conn, [(1, cost_amt)])
                 elif cost_type == -3:       # 友情点(48)
                     paid = CUR.spend(conn, [(48, cost_amt)])
@@ -2348,13 +3233,16 @@ def h_gacha(conn, u32, u64, s32, strs):
                        % (box_id, mtype, cost_type, cost_amt))
                 return
             if cost_amt:
-                GS.log("> 抽卡 box=%s methodType=%s 扣费 priceType=%s x%s"
-                       % (box_id, mtype, cost_type, cost_amt))
-        rolled = _roll_gacha(box_id, mtype, num, conn)
-        uids = []
-        for rid in rolled:
-            PD.grant_role(conn, int(rid))
-            uids.append("role-local-%s" % rid)
+                if free_friend:
+                    GS.log("> 抽卡 box=%s methodType=%s 友情池离线免收"
+                           "（原 priceType=-3 x%s）" % (box_id, mtype, cost_amt))
+                else:
+                    GS.log("> 抽卡 box=%s methodType=%s 扣费 priceType=%s x%s"
+                           % (box_id, mtype, cost_type, cost_amt))
+        if box_id == 1:
+            GS.log("> 抽卡 box=1 教学池免费（不扣 BC）")
+        # rolled 已在扣费前掷好（见上面「严格角色栏位」块）。
+        uids = _grant_rolled_roles(conn, rolled)
         # ③⁷⁹f アリアンロード二段池：前置池每抽附赠 FES 票券（item 3311）。
         # items.grant 会推背包更新 → 客户端二段池按钮的费用/持有点数立即刷新。
         try:
@@ -2367,6 +3255,25 @@ def h_gacha(conn, u32, u64, s32, strs):
                        % (box_id, _ti, _tn, len(rolled)))
         except Exception as e:
             GS.log("! 抽卡票券附赠失败：%s %s" % (type(e).__name__, e))
+        # 2026-10-27 用户第 4 条：十连附赠 FES 券（box 字段 ten_ticket_*）。
+        # 只对 mtype=2（十连）生效；与上面每次抽都送的 ticket_* 独立。
+        _batch_gift = None
+        try:
+            _tb10 = _gacha_ten_ticket_bonus(box_id) if mtype == 2 else []
+            if _tb10 and rolled:
+                _gift_items = {}
+                for _ti10, _n10 in _tb10:
+                    IT2.grant(conn, _ti10, _n10)
+                    _gift_items[str(_ti10)] = (
+                        int(_gift_items.get(str(_ti10)) or 0) + int(_n10))
+                    GS.log("> 抽卡 box=%s 十连附赠 item %s x%s"
+                           % (box_id, _ti10, _n10))
+                # 回包 strargs[2] = GachaGift（batch bonus）→ 客户端结算界面
+                # 会显示「获得 item ×N」；三个字典都必须给（缺 item 会 NRE）。
+                _batch_gift = {"currency": {}, "item": _gift_items,
+                               "role": {}}
+        except Exception as e:
+            GS.log("! 抽卡十连附赠失败：%s %s" % (type(e).__name__, e))
         # ⚠️ 顺序要紧：**先**推角色同步（把抽到的角色塞进客户端角色表），**再**发
         # 抽卡回包——结算界面（PanelGacha.GachaComplete）会对每个 uid 调
         # PlayerRole.GetRole，角色表里没有就是 null -> NullReferenceException
@@ -2374,7 +3281,8 @@ def h_gacha(conn, u32, u64, s32, strs):
         #   -> GachaComplete NRE）。
         push_role_sync(conn)
         conn.push(R.C_GACHA, uint32=[[2], [0, 0] + [int(x) for x in rolled]],
-                  strings=[[_json.dumps(uids), "", ""]])
+                  strings=[[_json.dumps(uids), "",
+                            _json.dumps(_batch_gift) if _batch_gift else ""]])
         # ★ 2026-10-21（用户第 9 条）：回数限定盒（gacha_box._boxLimited）
         # 的已抽计数。box 1（チュートリアル）限 1 回，抽完必须从
         # GetValidBoxIds 列表里消失，否则重登又从客户端设计表冒出来。
@@ -2383,6 +3291,12 @@ def h_gacha(conn, u32, u64, s32, strs):
             _gd[str(box_id)] = int(_gd.get(str(box_id)) or 0) + len(rolled)
         except Exception:
             pass
+        # ★ 2026-11-01（用户实报序章盒 10 连后 リン/ヴェンツェル/ジョゼット
+        # 变黑剪影）：记录**每个角色**在本盒的累计抽取数，登录时由 cmd3
+        # GachaHistoryRply 回给客户端。客户端 `_gachaRoleHistory` 只靠抽卡
+        # 回包累加，重登就清零；没有这份历史，“残り 0/X”无法跨会话保持。
+        # 只在线/开发版记录，离线冻结版行为不变。
+        _record_gacha_role_draws(conn, box_id, rolled)
         import quests as Q
         # ⚠️ persist 必须放在下面的成就计数**之后**（2026-10-16 实锤：原顺序
         # persist→bump 导致十连的 cum_gacha_* 只进内存不落盘——23:46 十连后
@@ -2437,7 +3351,11 @@ def h_gacha(conn, u32, u64, s32, strs):
         GS.log("> 抽卡 box=%s method=%s -> %d 个角色 %s"
                % (box_id, mtype, len(rolled), rolled))
     elif cmd == 3:                      # GachaHistoryReq
-        conn.push(R.C_GACHA, uint32=[[4], [0, 1]], strings=[['{"box_id":[]}']])
+        # 2026-11-01：回每个盒/每个角色的累计抽取数，客户端据此显示
+        # 「残り 0/X」而不是黑剪影（配合 DLL 的 --gacha-reserve-clamp）。
+        # 只在线/开发版回；离线保持旧行为（空历史）。
+        conn.push(R.C_GACHA, uint32=[[4], [0, 1]],
+                  strings=[[_gacha_history_json(conn)]])
     elif cmd == 5:                      # GetValidBoxIdsReq -> Rply(6)：有效盒 id 列表
         # ⚠️ 不能回空列表！空列表客户端走 PanelGacha.PlayGoOut()（关闭路径），
         # 里面 uiSupportBookCtrl._books 从未初始化 -> NullReferenceException
@@ -2562,6 +3480,15 @@ def h_role_shop(conn, u32, u64, s32, strs):
         GS.log("> [指名召集] role=%s 不在 role_shop 表 -> 拒绝" % role_id)
         return
 
+    # 2026-11-01 严格角色栏位：要請 ×N = N 个实例，剩余栏位不够直接拒绝
+    # （不扣推薦状/券）。客户端本来也会挡（7211），这里是服务器兜底。
+    if times > PD.role_slots_left(conn):
+        conn.push(R.C_ROLE_SHOP, uint32=[[65535], [1]], strings=[[]])
+        PD.notify_role_full(conn)
+        GS.log("> [指名召集] 栏位不足（要請 %s / 剩 %s）-> 拒绝"
+               % (times, PD.role_slots_left(conn)))
+        return
+
     need = int(row.get("need") or 1) * times
     item_id = int(row.get("item") or 0)
     coupon_id = int((data.get("coupon") or {}).get(str(tab)) or 0)
@@ -2607,11 +3534,18 @@ def h_role_shop(conn, u32, u64, s32, strs):
     # sync_progress 之前（bump 内部也 sync，双保险）。
     try:
         import achv as _A
+        # 2026-10-27 用户第 2 条：新人訓練 43「指名召集 20名達成」=
+        # cum_gacha_named。以前只记みっしぃ计数（9516），这条一直为 0。
+        # 每次要請按实际获得数量 times 累计（×20 一次算 20 名）。
+        _A.bump(conn, "cum_gacha_named", times)
         if role_id in _A._mishi_roles():
             _A.bump(conn, "cum_gacha_mishi", times)
             GS.log("> [指名召集] みっしぃ计数 +%s（cum_gacha_mishi=%s）"
                    % (times, (conn.state.get("achv_cum") or {})
                       .get("cum_gacha_mishi")))
+        GS.log("> [指名召集] 指名计数 +%s（cum_gacha_named=%s）"
+               % (times, (conn.state.get("achv_cum") or {})
+                  .get("cum_gacha_named")))
         _A.sync_progress(conn)
     except Exception:
         pass
@@ -2620,12 +3554,38 @@ def h_role_shop(conn, u32, u64, s32, strs):
               1 + len(PD.role_dupes(conn).get(str(role_id)) or [])))
 
 
-def _gacha_cost(box_id, mtype, num=1):
-    """抽卡费用（2026-10-11 晚修，见 h_gacha）。
+def _gacha_token_count(conn, price_type):
+    """持有量（复刻客户端 UIGachaLotteryButton.GetToken）。"""
+    pt = int(price_type or 0)
+    import currency as _CUR
+    import items as _IT
+    if pt == -1:
+        return int(_CUR.get(conn, 1))          # BC（有偿+无偿）
+    if pt == -2:
+        return int(_IT.count(conn, 121))       # 抽卡券
+    if pt == -3:
+        return int(_CUR.get(conn, 48))         # 友情点
+    if pt == -4:
+        return int(_CUR.paid(conn, 1))         # 有偿 BC
+    if pt > 0:
+        return int(_IT.count(conn, pt))        # 指定物品
+    return 0
+
+
+def _gacha_cost(box_id, mtype, num=1, conn=None):
+    """抽卡费用（2026-10-11 晚修；2026-10-31 修 method2 选行）。
 
     返回 (cost_type, cost_amount)：cost_type 用客户端 GetToken 同款映射——
     -1=BC / -2=抽卡券 item121 / -3=友情点48 / -4=有偿BC / 正数=物品 id。
     A（单抽）= priceA × max(num,1)（快抽会带 num）；B（十连）= priceB。
+
+    客户端 UpdateLotteryButton 在 **gacha_method2 付得起时优先用它**
+    （box 31：method=31 友情点 / method2=32 フレンド支援チケット），
+    付不起才退回 method。服务器必须跟同一条行，否则界面显示扣券、
+    实际扣友情点（2026-10-31 实机：券 160→160、友情点 1000→0）。
+    fast 盒的十连可负担性按 priceA×2 判（客户端 IsTokenEnough）。
+    离线版冻结：不做 method2 切换，保持原有免收行为。
+
     盒子或 method 行缺失 → None（调用方不拦、只记日志）。
     数据源：gacha_boxes.json 的 methods（build_gacha_boxes.py 导出）。
     """
@@ -2645,15 +3605,81 @@ def _gacha_cost(box_id, mtype, num=1):
             break
     if not box:
         return None
-    mrow = (data.get("methods") or {}).get(str(box.get("method") or 0))
+    methods = data.get("methods") or {}
+
+    def _mrow(mid):
+        return methods.get(str(int(mid or 0)))
+
+    mrow = _mrow(box.get("method"))
     if not mrow:
         return None
+    # ── method2 选行（仅在线/开发规则；离线版保持冻结行为）──
+    mrow2 = _mrow(box.get("method2")) if int(box.get("method2") or 0) else None
+    if mrow2 and conn is not None and SC.ONLINE_RULES:
+        ptype2 = int(mrow2.get("priceType") or 0)
+        if ptype2:
+            price_a = int(mrow2.get("priceA") or 0)
+            price_b = int(mrow2.get("priceB") or 0)
+            # 十连（mtype=2）或快抽十连回退（A + num>1）都按 B 按钮当时
+            # 的可负担性选行；fast 盒按 priceA×2（客户端 IsTokenEnough）。
+            b_like = (int(mtype) == 2) or (int(num or 1) > 1)
+            if int(box.get("fast") or 0) == 1 and b_like:
+                need = price_a * 2
+            else:
+                need = price_b if b_like else price_a
+            if _gacha_token_count(conn, ptype2) >= need:
+                mrow = mrow2
     ptype = int(mrow.get("priceType") or 0)
     if ptype == 0:
         return None
     if mtype == 2:
         return ptype, int(mrow.get("priceB") or 0)
     return ptype, int(mrow.get("priceA") or 0) * max(int(num or 1), 1)
+
+
+def _gacha_button_disabled(box_id, mtype):
+    """单抽/十连按钮置灰（box 字段 disable_single / disable_ten）。"""
+    for b in (_gacha_boxes_data().get("boxes") or []):
+        if int(b.get("id") or 0) != int(box_id):
+            continue
+        if int(mtype) == 1:
+            return bool(int(b.get("disable_single") or 0))
+        if int(mtype) == 2:
+            return bool(int(b.get("disable_ten") or 0))
+        return False
+    return False
+
+
+def _gacha_ten_ticket_bonus(box_id):
+    """十连附赠（2026-10-27）：返回 [(item_id, count), ...]（空列表=无）。
+
+    gacha_boxes.json 的 box 字段：
+      * `ten_tickets`: [{item, count}, ...] —— 工具新增，可同时勾选任意
+        多种 FES 券，每种独立数量；
+      * `ten_ticket_item` / `ten_ticket_count` —— 旧单券字段，兼容旧配置。
+    只对 method=2（十连）生效，跟每次抽都送的
+    `ticket_item`/`ticket_per_pull` 独立。
+    """
+    for b in (_gacha_boxes_data().get("boxes") or []):
+        if int(b.get("id") or 0) != int(box_id):
+            continue
+        out = []
+        for x in (b.get("ten_tickets") or []):
+            try:
+                item = int(x.get("item") or 0)
+                count = int(x.get("count") or 0)
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if item > 0 and count > 0:
+                out.append((item, count))
+        if out:
+            return out
+        item = int(b.get("ten_ticket_item") or 0)
+        count = int(b.get("ten_ticket_count") or 0)
+        if item > 0 and count > 0:
+            return [(item, count)]
+        return []
+    return []
 
 
 def _gacha_ticket_bonus(box_id):
@@ -2695,20 +3721,44 @@ _GACHA40_POOL = (
 
 
 _GACHA_BOXES = None
+_GACHA_BOXES_MTIME = None
 
 
 def _gacha_boxes_data():
-    """gacha_boxes.json 懒加载（build_gacha_boxes.py 生成）。"""
-    global _GACHA_BOXES
-    if _GACHA_BOXES is None:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "gacha_boxes.json")
+    """gacha_boxes.json 懒加载 + mtime 热加载（build_gacha_boxes.py 生成）。
+
+    2026-10-24：tools/gacha_cfg 的「新增/编辑卡池」会直接改本文件，按 mtime
+    重读；服务器不用重启。客户端仍需重启拉 design_2 / design_6。
+    """
+    global _GACHA_BOXES, _GACHA_BOXES_MTIME
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "gacha_boxes.json")
+    try:
+        mt = os.path.getmtime(path)
+    except OSError:
+        mt = None
+    if _GACHA_BOXES is not None and _GACHA_BOXES_MTIME == mt:
+        return _GACHA_BOXES
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("gacha_boxes root is not an object")
+    except (OSError, ValueError) as e:
+        # 2026-10-31 PR #23 复审：Studio 非原子写时可能读到半截文件。
+        # 已有好数据就保留、不更新 mtime；首次读取失败才给空表。
         try:
-            with open(path, encoding="utf-8") as f:
-                _GACHA_BOXES = json.load(f)
-        except (OSError, ValueError):
-            _GACHA_BOXES = {"boxes": [], "groups": {}, "methods": {},
-                            "locks": []}
+            import game_server as _GSG
+            _GSG.log("! [抽卡] gacha_boxes.json 读取失败，保留上一份：%s" % e)
+        except Exception:
+            pass
+        if _GACHA_BOXES is not None:
+            return _GACHA_BOXES
+        _GACHA_BOXES = {"boxes": [], "groups": {}, "methods": {},
+                        "locks": []}
+    else:
+        _GACHA_BOXES = data
+    _GACHA_BOXES_MTIME = mt
     return _GACHA_BOXES
 
 
@@ -2758,6 +3808,91 @@ def push_gacha_unlocks(conn, qid=None):
     for rid in rows:
         conn.push(R.C_GACHA, uint32=[[11], [0, int(rid)]], strings=[[]])
     return len(rows)
+
+
+_GACHA_GUARANTEE = None
+_GACHA_GUARANTEE_MTIME = None
+
+
+def _gacha_guarantee_boxes():
+    """gacha_guarantee.json：需要 10连★4以上保底的盒 id 集合（热加载）。
+
+    结构：{"mode": "last", "boxes": [boxId...]}——文件缺失/损坏 = 不保底。
+    只做服务器侧规则；客户端数据表没有保底字段（banner 文字是唯一来源）。
+    """
+    global _GACHA_GUARANTEE, _GACHA_GUARANTEE_MTIME
+    import json as _json
+    import os as _os
+    path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                         "gacha_guarantee.json")
+    try:
+        mt = _os.path.getmtime(path)
+    except OSError:
+        _GACHA_GUARANTEE = set()
+        _GACHA_GUARANTEE_MTIME = None
+        return _GACHA_GUARANTEE
+    if _GACHA_GUARANTEE is not None and _GACHA_GUARANTEE_MTIME == mt:
+        return _GACHA_GUARANTEE
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = _json.load(f)
+        _GACHA_GUARANTEE = {int(x) for x in (d.get("boxes") or [])}
+    except (OSError, ValueError, TypeError):
+        _GACHA_GUARANTEE = set()
+    _GACHA_GUARANTEE_MTIME = mt
+    return _GACHA_GUARANTEE
+
+
+def _record_gacha_role_draws(conn, box_id, rolled):
+    """记录本盒每个角色累计抽取数（只在线/开发版）。
+
+    客户端 `PlayerGacha._gachaRoleHistory` 只从抽卡回包累加，重登清零；
+    服务器必须存一份，cmd3 GachaHistoryRply 时回给客户端，才能让超抽角色
+    的「残り 0/X」跨会话保持。离线冻结版不写，保持旧行为。
+    """
+    if not SC.ONLINE_RULES:
+        return
+    try:
+        hist = conn.state.setdefault("gacha_role_draws", {})
+        box = hist.setdefault(str(int(box_id)), {})
+        for rid in rolled or []:
+            key = str(int(rid))
+            box[key] = int(box.get(key) or 0) + 1
+    except Exception:
+        pass
+
+
+def _gacha_history_json(conn):
+    """cmd3 GachaHistoryRply 的 JSON（GachaBoxDic 结构）。
+
+    客户端 `HandleGachaHistory` 遍历 `box_id -> {gacha_id -> {total,
+    role_id -> {role_id, amount}}}`，只读 roleDatas 的 roleId/amount。
+    gacha_id 用 0 作伪行即可；total 只用于调试展示。
+    """
+    hist = {}
+    if SC.ONLINE_RULES:
+        try:
+            for bid, roles in (conn.state.get("gacha_role_draws")
+                               or {}).items():
+                role_map = {}
+                total = 0
+                for rid, amount in (roles or {}).items():
+                    try:
+                        rid_i = int(rid)
+                        amt_i = int(amount)
+                    except (TypeError, ValueError):
+                        continue
+                    if rid_i > 0 and amt_i > 0:
+                        role_map[str(rid_i)] = {
+                            "role_id": rid_i, "amount": amt_i}
+                        total += amt_i
+                if role_map:
+                    hist[str(int(bid))] = {
+                        "gacha_id": {
+                            "0": {"total": total, "role_id": role_map}}}
+        except Exception:
+            hist = {}
+    return _json({"box_id": hist})
 
 
 def _roll_gacha(box_id, mtype, num, conn=None):
@@ -2846,6 +3981,25 @@ def _roll_gacha(box_id, mtype, num, conn=None):
         ids = [r for r, _ in pool]
         weights = [w for _, w in pool]
         rolled.append(random.choices(ids, weights=weights, k=1)[0])
+
+    # ── 10连★4以上保底（2026-11-01 用户指定 5 个活动支援池）────────────
+    # 只对 gacha_guarantee.json 里的盒、且本次 count>=10 生效：
+    # 最后一格从该盒的 ★4/★5 池按 rates 重新掷（第10格必得★4以上），
+    # 其余 9 格保持原概率。配置缺省/文件损坏 = 不保底。
+    # ⚠️ 数据表没有保底字段；banner 文字（10連申請で★4以上1体確定）
+    # 是唯一依据，因此按盒显式配置，不自动推广到所有池。
+    if (rolled and len(rolled) >= 10
+            and int(box_id) in _gacha_guarantee_boxes()):
+        _g_cand = [k for k in rarities
+                   if int(k) >= 4 and int(rates.get(k) or 0) > 0
+                   and pools.get(k)]
+        if _g_cand:
+            _g_w = [int(rates[k]) for k in _g_cand]
+            _g_rar = random.choices(_g_cand, weights=_g_w, k=1)[0]
+            _g_pool = pools[_g_rar]
+            rolled[-1] = random.choices(
+                [r for r, _w in _g_pool],
+                weights=[w for _r, w in _g_pool], k=1)[0]
     return rolled
 
 
@@ -2922,7 +4076,6 @@ def _valid_gacha_box_ids(conn):
       （★4確定）/40（★5確定）**；ボーナス支援（43）与曜日別日替（method 541
       轮换序列，含 12146）仍排除。
     - 常設vol.1（20）与活动系（1 チュートリアル / 1321 イベント支援）原样。"""
-    import datetime
     import json as _json
     import os as _os
     path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
@@ -2932,7 +4085,8 @@ def _valid_gacha_box_ids(conn):
             boxes = _json.load(f).get("boxes") or []
     except Exception:
         return []
-    now = datetime.datetime.now().strftime("%Y%m%d%H%M")
+    import server_time as _ST
+    now = _ST.jst_now().strftime("%Y%m%d%H%M")
     ids = [b["id"] for b in boxes if b["start"] <= now <= b["end"] and b["id"]]
     if not ids:
         ids = [b["id"] for b in boxes if not b["limited"] and b["id"]][:5]
@@ -2945,10 +4099,10 @@ def _valid_gacha_box_ids(conn):
         # box 1 = チュートリアル限 1 回；故事盒 11-18 是 30..500 次。
         _lim = int(box.get("limited") or 0)
         _cnt = int(_draws.get(str(i)) or 0)
-        # 旧档自愈：box 1 的计数上线前没记，但教学 quest 9004（ガチャ）已完成
-        # 就说明它已经抽过 → 按 1 次算，重登后不再出现。
-        if i == 1 and _cnt == 0 and _quest_cleared(conn, 9004):
-            _cnt = 1
+        # 2026-10-30：旧档自愈条件误伤新账号——教学 quest 9004 在教学流程里
+        # **先于实际抽卡**完成，旧逻辑据此判定 box 1 已抽，导致教程卡池
+        # 单抽被服务器以“当前未开放”静默拒绝。现在只以 gacha_draws 为准：
+        # 没有计数 = 没抽过。
         if _lim > 0 and _cnt >= _lim:
             continue
         if i in _STORY_BOX_CLEAR_QUEST:
@@ -2992,7 +4146,7 @@ def _general_sync_data(conn):
     避免多处复制。"""
     return _json({
         "acc": "",
-        "uid": "uid-local-1",
+        "uid": str(conn.state.get("player_uid") or "uid-local-1"),
         "ptype": 0,
         "pid": "",
         "authority": {"acc_enabled": True, "gm_enabled": False,
@@ -3112,11 +4266,30 @@ def h_level(conn, u32, u64, s32, strs):
         import design as D
         for _pid, u, rid in PD.role_instances(conn):
             lv, xp = RW.role_level(conn, rid, u)
+            # 计算器测试阵容：等级也显示 Lv80（只改本次同步，不写 role_lv）
+            try:
+                _tl = conn.state.get("test_lineup") or {}
+                _e = ((_tl.get("members") or {}).get(str(int(rid)))
+                      if _tl.get("active") else None)
+                if _e:
+                    lv = int(_e.get("level") or 80)
+                    xp = 0
+            except Exception:
+                pass
             row = D.table("role").get(str(rid)) or {}
             lg = int(row.get("_levelGroup") or 0) or 1
             levels[u] = {"id": lg, "type": 32, "uid": u, "lv": lv, "xp": xp}
-        conn.push(R.C_LEVEL, uint32=[[512], []], strings=[["1"]])
-        conn.push(R.C_LEVEL, uint32=[[512], []], strings=[[_json({"levels": levels})]])
+        # ★ 2026-10-31：等级同步也必须分包。角色实例多的账号（咪西/複製体
+        #   800+）等级 JSON 会超过 Titan 的 16 位帧长上限 65535，整包发不出去
+        #   → 角色同步显示新等级、Level 实体仍停在旧等级，训练面板预览会
+        #   出现「44 → 43」并连带 STR/DEF 下降。客户端 PlayerLevel 的
+        #   HandleSyncCmd 本来就用 DataSegment，分包格式与 h_role 257 相同。
+        payload = _json({"levels": levels})
+        chunks = _utf8_chunks(payload)
+        conn.push(R.C_LEVEL, uint32=[[512], []],
+                  strings=[[str(len(chunks))]])
+        for _chunk in chunks:
+            conn.push(R.C_LEVEL, uint32=[[512], []], strings=[[_chunk]])
 
 
 def push_level_sync(conn):
@@ -3134,23 +4307,13 @@ def h_achievement(conn, u32, u64, s32, strs):
 
 
 def h_airship(conn, u32, u64, s32, strs):
-    """PlayerAirshipServerCmd(uint cmd, List<uint> p2, List<string> p3)"""
-    cmd = u32[0][0] if u32 and u32[0] else 0
-    if cmd == 16:                       # Sync
-        # uint32[1][0] 必须 ==1，否则客户端只打日志不派发事件
-        # uint32[1][1] = ShipRank，客户端拿它查 airship_upgrade 表：
-        #     shipRank 0~9   -> shipModel 1 -> 场景 scene_a01
-        #     shipRank 10~19 -> shipModel 2 -> 场景 scene_a02
-        #     shipRank 20~50 -> shipModel 3 -> 场景 scene_a03（★当前选它）
-        # （a01/a02/a03 三个包 webroot\art\scene 里其实都有，2026-10-13 复核）
-        conn.push(R.C_AIRSHIP, uint32=[[1], [1, 20]],
-                  strings=[['{"cabin_list":{},"cabin_storage":{},"unlock_list":{}}']])
-    elif cmd == 32:                     # Check
-        # 主环菜单「移動 → 船」点击时客户端发这个（OnClickbtnMove →
-        # PlayerAirshipServerCmd(32)）。客户端 Check(2) 的处理是空 case，
-        # 但 2026-10-13 用户报"航行图标点了没反应"——先补上应答（三桶齐全），
-        # 排除"某调用链等事件 2 超时"的嫌疑。
-        conn.push(R.C_AIRSHIP, uint32=[[2], []], strings=[[]])
+    """PlayerAirshipServerCmd(uint cmd, List<uint> p2, List<string> p3)
+
+    全量实现见 airship.py（2026-10-20 起替换原来的桩：Sync 固定报船等级 20、
+    Check 回空包）。Sync 里的 ShipRank 决定客户端加载的船型场景：
+    0–9 → scene_a01、10–19 → scene_a02、20–50 → scene_a03（三个包都在 webroot）。"""
+    import airship
+    airship.handle(conn, u32, u64, s32, strs)
 
 
 def h_arena(conn, u32, u64, s32, strs):
@@ -3197,6 +4360,7 @@ def h_backpack(conn, u32, u64, s32, strs):
         rid = u64[0][0] if u64 and u64[0] else 0
         # uint32[1] = [errno, flag]；string 桶两个元素：背包 JSON + 容量信息
         # 背包 JSON = 真实物品（items.py；商店购买/发放都进这里）
+        _ensure_backpack_fit(conn)
         import items as IT
         body = IT.sync_json(conn)
         info = backpack_info_json(conn)
@@ -3257,6 +4421,59 @@ def h_backpack(conn, u32, u64, s32, strs):
         import game_server as _GSE
         _GSE.log("%s [背包] Exchange %s" % (">" if moved else "!",
                                             [int(x) for x in args]))
+    elif u32[0][0] == 29:               # BuyCapacityReq（容量扩张）
+        # 客户端 PlayerBackpack.BuyBackpackCapacity/StorageCapacity/鉴
+        # 定袋 → SendBuyBackpackCapacityReq(bpType) → cmd29 [bpType]，
+        # 等 BuyCapacityRply=30（intargs=[0, err]）+ BackpackExtended=146
+        # （strargs[0] = 新的 BackpackInfo）。不回 146 的话数字不变，
+        # 玩家以为没买成功。
+        import currency as CUR29
+        rid29 = u64[0][0] if u64 and u64[0] else 0
+        args29 = u32[1] if len(u32) > 1 and u32[1] else []
+        bp = int(args29[0]) if args29 else 0
+        caps = conn.state.setdefault("backpack_caps", {})
+        buys = conn.state.setdefault("backpack_buys", {})
+        step = int(_BP_BUY_STEP.get(bp, 0))
+        limit = int(_BP_BUY_LIMIT.get(bp, 0))
+        try:
+            bought = int(buys.get(str(bp), 0))
+        except (TypeError, ValueError):
+            bought = 0
+        try:
+            cur_cap = int(caps.get(str(bp),
+                                    _BACKPACK_CAPS[bp - 1] if 1 <= bp <= 8 else 0))
+        except (TypeError, ValueError):
+            cur_cap = 0
+        max_cap = int(_BP_MAX_CAPS.get(bp, 0))
+        extra = int(_airship_cap_bonus(conn).get(bp, 0))
+        err = 0
+        if not step or bought >= limit:
+            err = 26                  # BuyCapacityFail
+        elif max_cap and cur_cap + extra + step > max_cap:
+            err = 26                  # 已达绝对上限（倉庫 1000，含飞行船）
+        elif not CUR29.can_pay(conn, [(1, _BP_BUY_COST)]):
+            err = 200                 # NoEnoughCurr
+        if err == 0:
+            CUR29.spend(conn, [(1, _BP_BUY_COST)])
+            caps[str(bp)] = cur_cap + step
+            buys[str(bp)] = bought + 1
+            import quests as _Q29
+            _Q29.persist(conn)
+            try:
+                import game_server as _GS29
+                _GS29.log("> [背包] 扩张 bp=%d：容量 %d -> %d（飞行船 +%d），BC -%d"
+                          "（已购 %d/%d）"
+                          % (bp, cur_cap + extra, cur_cap + extra + step,
+                             extra, _BP_BUY_COST, bought + 1, limit))
+            except Exception:
+                pass
+        # 注意：intargs[1] 才是 HandleBuyBackpackCapacity 读的 err；
+        # intargs[0] 是基类 errno（必须 0，否则整条被基类吞掉）。
+        conn.push(R.C_BACKPACK, uint32=[[30], [0, err]], uint64=[[rid29]],
+                  strings=[[]])
+        if err == 0:
+            conn.push(R.C_BACKPACK, uint32=[[146], [0, 1]], uint64=[[0]],
+                      strings=[[backpack_info_json(conn)]])
     elif u32[0][0] == 27:               # IdentifyReq（鉴定未鉴定袋 全部）
         # IdentifyRply=28（PlayerBackpack.HandleIdentify 反编译）：
         #   intargs = [主errno, 鉴定errno] —— **两个都必须是 0**（它读 [1]
@@ -3310,10 +4527,89 @@ def h_backpack(conn, u32, u64, s32, strs):
 # ——两套编号必须换算；之前把 cbp 当索引直接查 → 数量错位（リュック的 14 记到
 # 「倉庫」栏头上、リュック显示 0）。
 _CBP2BP = {1: 3, 2: 1, 3: 2, 4: 2, 5: 2, 6: 6, 7: 4, 8: 5, 9: 7, 16: 8}
-# BackpackType 顺序容量：1 リュック100 / 2 倉庫500 / 3 Quest100 / 4 饰品100 /
-# 5 石英100 / 6 鉴定袋200 / 7 灵魂100 / 8 星石100（尾部补 8 位防越界查）。
-_BACKPACK_CAPS = (100, 500, 100, 100, 100, 200, 100, 100,
+# BackpackType 顺序容量：1 リュック20 / 2 倉庫100 / 3 Quest100 / 4 饰品100 /
+# 5 石英100 / 6 鉴定袋20 / 7 灵魂100 / 8 星石100（尾部补 8 位防越界查）。
+# 2026-10-26 用户要求初始：背包 20、**倉庫 100**、鉴定 20；
+# 倉庫可升级上限 **1000**（每次 +5，最多 180 次）。
+_BACKPACK_CAPS = (20, 100, 100, 100, 100, 20, 100, 100,
                   100, 100, 100, 100, 100, 100, 100, 100)
+# 2026-10-26 用户：商店/背包的容量扩张全部无效。
+# 客户端 BuyCapacityReq=29 [bpType]（BackpackType 1=リュック / 2=倉庫 /
+# 6=鑑定袋）；每次 70 BC，リュック +1、倉庫 +5、鑑定袋 +1。
+# buyCapacityLimit 必须 > buyCapacity，客户端的 CanBuyCapacity 才放行；
+# 旧实现恒 0 → 点扩张直接弹「購入上限に達しました」(7606)。
+_BP_BUY_LIMIT = {1: 180, 2: 180, 6: 80}
+_BP_BUY_STEP = {1: 1, 2: 5, 6: 1}
+# 绝对上限（容量达到后服务器拒绝再买）：リュック 200 / 倉庫 1000 / 鉴定 100。
+_BP_MAX_CAPS = {1: 200, 2: 1000, 6: 100}
+_BP_BUY_COST = 70
+
+
+def _airship_cap_bonus(conn):
+    """飞行船给背包带来的容量加成：BP1 リュック / BP2 倉庫 / BP6 キューブ。
+
+    船等级基础值 + 舱室 AddItemStorage / DungeonBackpack / RemainsStorage
+    （airship_bonus.ship_stats 已把两者合计）。没碰过飞行船的存档不加
+    （不在这里建档——否则每次背包同步都会凭空生成 airship 状态）。
+    """
+    try:
+        if not conn.state.get("airship"):
+            return {1: 0, 2: 0, 6: 0}
+        import airship_bonus as _AB
+        s = _AB.ship_stats(conn)
+        return {1: int(s.get("backpack") or 0),
+                2: int(s.get("storage") or 0),
+                6: int(s.get("conserve") or 0)}
+    except Exception:
+        return {1: 0, 2: 0, 6: 0}
+
+
+def _ensure_backpack_fit(conn):
+    """旧档物品数超过当前容量时自动垫容量（A01 倉庫 282 件 > 100）。
+
+    2026-10-27：飞行船给的容量也算进上限；只补齐**基础容量**，
+    避免把飞行船加成重复叠进 backpack_caps。
+    """
+    try:
+        used = {}
+        for rec in (conn.state.get("items") or {}).values():
+            bp = _CBP2BP.get(int(rec.get("bp") or 2), 1)
+            used[bp] = used.get(bp, 0) + 1
+        caps = conn.state.setdefault("backpack_caps", {})
+        bonus = _airship_cap_bonus(conn)
+        changed = False
+        for bp in (1, 2, 6):
+            cur = int(caps.get(str(bp),
+                               _BACKPACK_CAPS[bp - 1] if 1 <= bp <= 8 else 0))
+            need = int(used.get(bp, 0))
+            extra = int(bonus.get(bp, 0))
+            if need <= cur + extra:
+                continue
+            step = max(1, int(_BP_BUY_STEP.get(bp, 1)))
+            new = ((need - extra + step - 1) // step) * step
+            mx = int(_BP_MAX_CAPS.get(bp, 0))
+            if mx:
+                new = min(new, max(cur, mx - extra))
+            if new > cur:
+                caps[str(bp)] = new
+                changed = True
+                try:
+                    import game_server as _GSbf
+                    _GSbf.log("> [背包] 旧档自动扩容 bp=%d：%d -> %d"
+                              "（现有 %d 件，飞行船 +%d）"
+                              % (bp, cur, new, need, extra))
+                except Exception:
+                    pass
+        if changed:
+            conn.state["backpack_caps"] = caps
+            try:
+                import quests as _Qbf
+                _Qbf.persist(conn)
+            except Exception:
+                pass
+        return changed
+    except Exception:
+        return False
 
 
 def backpack_info_json(conn):
@@ -3326,9 +4622,49 @@ def backpack_info_json(conn):
     for rec in (conn.state.get("items") or {}).values():
         bp = _CBP2BP.get(int(rec.get("bp") or 2), 1)
         used[bp] = used.get(bp, 0) + 1
-    arr = [[cap, int(used.get(i + 1, 0)), 0, 0]
-           for i, cap in enumerate(_BACKPACK_CAPS)]
+    caps = list(_BACKPACK_CAPS)
+    for k, v in (conn.state.get("backpack_caps") or {}).items():
+        try:
+            idx = int(k) - 1
+            if 0 <= idx < len(caps):
+                caps[idx] = int(v)
+        except (TypeError, ValueError):
+            continue
+    buys = conn.state.get("backpack_buys") or {}
+    bonus = _airship_cap_bonus(conn)
+    arr = []
+    for i, cap in enumerate(caps):
+        bp = i + 1
+        try:
+            bought = int(buys.get(str(bp), 0))
+        except (TypeError, ValueError):
+            bought = 0
+        # 飞行船加成（船等级基础 + 舱室效果）算进**显示/判定容量**，
+        # 但 backpack_caps 只存买到的扩容，避免重复计入。
+        total_cap = int(cap) + int(bonus.get(bp, 0))
+        # buyCapacityLimit = 客户端还能买多少次：除固定上限外，还要保证
+        # 容量不会超过绝对上限（倉庫 1000 / リュック 200 / 鉴定 100）。
+        limit = int(_BP_BUY_LIMIT.get(bp, 0))
+        step = int(_BP_BUY_STEP.get(bp, 0))
+        max_cap = int(_BP_MAX_CAPS.get(bp, 0))
+        if step > 0 and max_cap > 0:
+            remain = max(0, (max_cap - total_cap) // step)
+            limit = min(limit, bought + remain)
+        arr.append([total_cap, int(used.get(bp, 0)), limit, bought])
     return json.dumps(arr, ensure_ascii=False, separators=(",", ":"))
+
+
+def push_backpack_info(conn):
+    """推 BackpackExtended(146) 刷新客户端容量（飞行船升级/舱室变化时）。
+
+    客户端 HandleBackpackExtended 只读 strargs[0] 并 SetBackpackInfo。
+    包形与扩容成功后的 146 保持一致。
+    """
+    try:
+        conn.push(R.C_BACKPACK, uint32=[[146], [0, 1]], uint64=[[0]],
+                  strings=[[backpack_info_json(conn)]])
+    except Exception:
+        pass
 
 
 # 兼容旧调用（没有 conn 的场景/旧测试）：quantity 全 0 的静态版
@@ -3435,7 +4771,32 @@ def h_trigger(conn, u32, u64, s32, strs):
         tid = u32[1][0] if len(u32) > 1 and u32[1] else 0
         ok = True
         if tid:
+            # 2026-10-31 用户要求：quest 204 完成后无限之塔才开放入口。
+            # 入口 = trigger 724（_aPanelName=panel_tower，客户端可触发）。
+            # 未完成 204 时 ACK 0，客户端不执行 ShowPanel——否则面板会打开，
+            # 而第 1 层 60501 的浏览条件正是「quest 204 完成」，随后
+            # CheckTopStage 取不到 browsable 层 → NRE → 永久 loading。
+            if SC.ONLINE_RULES and int(tid) == 724:
+                try:
+                    import endless_tower as _ET
+                    if not _ET.entry_unlocked(conn):
+                        ok = False
+                        import game_server as _GStw
+                        _GStw.log("· [无限之塔] 入口未开放（quest %s 未完成）"
+                                  " -> ACK 0" % _ET.ENTRY_QUEST)
+                except Exception:
+                    pass
             import design as D
+            # 线上安全：客户端可改包，先校验这个触发器的任务状态/步骤/
+            # 讨伐计数；不成立就 ACK 0，不执行任何服务器侧动作。
+            if SC.ONLINE_RULES and not D.client_trigger_allowed(conn, tid):
+                ok = False
+                try:
+                    import game_server as _GSsec
+                    _GSsec.log("! [安全] 客户端触发器 %s 被拒"
+                               "（状态/步骤/奖励条件不成立）" % tid)
+                except Exception:
+                    pass
             # 2026-10-20：场景 AVG 的尾触发器（如 29024→59922 DgnEnd）回报时，
             # 立刻清除该任务的"场景播放中"防跳步守卫——否则要等 30s 超时，
             # 玩家点光点会长时间没反应（实机 656 步3）。
@@ -3513,7 +4874,33 @@ def h_trigger(conn, u32, u64, s32, strs):
                 except Exception:
                     pass
             if ok:
+                # ★ 2026-11-02 quest 156 步1「接受」确认：AVG 12102 的接受
+                #   分支尾触发器是 115627（本身无动作），设计上真正推进的是
+                #   115630（atype3：156 步1→2，进六店铺窗口）。2026-11-01 为
+                #   quest 104「拒绝出航」加的 between 重按重播确认场景，让
+                #   156 也永远走不到 advance_after → 在线玩家停在 between-1
+                #   （kriyo 实报：点接受后只有 115627，任务不动）。这里在收到
+                #   接受分支尾时补推 115630。
+                if int(tid) == 115627:
+                    try:
+                        import quests as _Q156a
+                        if (_Q156a.started(conn, 156)
+                                and not _Q156a.done(conn, 156)
+                                and _Q156a.completed_of(conn, 156) == 1
+                                and not _Q156a.pending_of(conn, 156)):
+                            D.exec_trigger(conn, 115630, fired_by="client")
+                            import game_server as _GS156a
+                            _GS156a.log("> [任务 156] 接受确认尾 115627 -> 推 "
+                                        "115630（第1步→第2步，六店铺子任务）")
+                    except Exception:
+                        pass
                 D.exec_trigger(conn, tid, fired_by="client")
+                # 156 六店铺：AVG 尾回来才收子任务（见 quests.q156_on_shop_avg_tail）
+                try:
+                    import quests as _Q156
+                    _Q156.q156_on_shop_avg_tail(conn, tid)
+                except Exception:
+                    pass
             # ★ 链播去重（quest 103 重复剧情实机定位）：AVG 播完 → 客户端上报
             #   内嵌推进触发器 → ACK [1,tid] 会让客户端**执行该触发器的动作**
             #   （含自带的 _aAvgId）。若这个 AVG 正好是"下一步完成时要播的
@@ -3581,6 +4968,14 @@ def h_dungeon(conn, u32, u64, s32, strs):
     具体实现在 servers/dungeon.py —— 那里还处理 EnterGame(0)，
     那是"下一个主线进不去"的直接原因（详见该文件的注释）。
     """
+    # 考点开场 AVG 尾触发器 110227 偶发不回来（2026-10-31 线上实报）。
+    # 玩家打开迷宫/探索列表时在这里恢复：接 102 + 弹准备面板。无待恢复
+    # 状态时是常数级检查，不影响正常请求。
+    try:
+        import quests as _Q
+        _Q.recover_exam_intro(conn)
+    except Exception:
+        pass
     import dungeon as D
     D.handler(conn, s32, strs)
 
@@ -3614,8 +5009,18 @@ def h_battle(conn, u32, u64, s32, strs):
     # 表现就是"点了移动服务器毫无反应"（排查了很久）。
     if cmd == 101:                      # Attack：玩家手动出招（手动战斗）
         B.on_player_attack(conn, strs[0] if strs else [])
+    elif cmd == 102:                    # Retreat：战斗中「撤退」
+        # 回 S_BATTLE 102 [1,100]（IsRetreat=true/100%）+ EndBattle(false)。
+        # 旧实现没有这个分支 → 点撤退按钮毫无反应。
+        B.on_player_retreat(conn)
     elif cmd == 103:                    # Spell：玩家放アーツ
-        B.on_player_spell(conn, s32[0] if s32 else [], strs)
+        # ⚠️ 2026-11-01 修「辅助魔法目标总变成队首/リース」：
+        # strs 是**外层桶** [["{x,y}"]]；on_player_spell 读 strs[0] 当 JSON，
+        # 旧实现传整个 strs → strs[0] 是 list → json.loads 抛 TypeError →
+        # point 回退成敌方 0 号位 → 我方辅助按“离敌方 0 号最近的友军”选，
+        # 结果总是队首/リース。和 101/106 一样传内层列表。
+        B.on_player_spell(conn, s32[0] if s32 else [],
+                          strs[0] if strs else [])
     elif cmd == 104:                    # Move：玩家选移动
         B.on_player_move(conn, s32[0] if s32 else [])
     elif cmd == 105:                    # Wait：玩家选待机
@@ -3725,6 +5130,16 @@ def h_battle(conn, u32, u64, s32, strs):
                 # 在这里应用 HP% / EP+（224 AttrUpdate 改客户端绝对值）。
                 try:
                     B.apply_guild_battle_bonus(conn)
+                except Exception:
+                    pass
+                # 2026-10-26：序章第一战怪物 HP=30（客户端血条同步）
+                try:
+                    B.apply_first_battle_hp(conn)
+                except Exception:
+                    pass
+                # 2026-10-26：战斗训练序章所有关卡的敌人 HP 减半
+                try:
+                    B.apply_prologue_training_hp(conn)
                 except Exception:
                     pass
 

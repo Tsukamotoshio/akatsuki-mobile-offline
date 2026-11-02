@@ -41,13 +41,15 @@ H.h_role(c, [[257]], [], [], [])
 assert len(c.pushes) == 2, c.pushes
 assert c.pushes[0][1][0][0] == 513, c.pushes[0]
 payload = json.loads(c.pushes[-1][3][0][0])
-assert payload["max_number"] == 200, payload.get("max_number")
+# 初始 50：max_number = 50 - 800 = -750；additional=800 → MaxNumber=50
+assert payload["max_number"] == -750, payload.get("max_number")
 assert payload["additional_number"] == 800, payload.get("additional_number")
-assert payload["max_number"] + payload["additional_number"] == 1000
+assert payload["max_number"] + payload["additional_number"] == 50
 assert "201" in payload["roles_data"], list(payload["roles_data"])[:5]
-print("T1 OK：SyncData max=%s additional=%s → 客户端 MaxNumber=%s"
+print("T1 OK：SyncData max=%s additional=%s → 初始 MaxNumber=%s（上限 %s）"
       % (payload["max_number"], payload["additional_number"],
-         payload["max_number"] + payload["additional_number"]))
+         payload["max_number"] + payload["additional_number"],
+         payload["additional_number"] + 200))
 
 # T2：页签拆分（与客户端 addRoleShopData 同口径）
 rows = H._roleshop_data().get("rows") or []
@@ -118,7 +120,10 @@ for i, p in enumerate(c.pushes[1:]):
 assert c.pushes[-1][3][0][1], c.pushes[-1][3]
 payload = json.loads("".join(body))
 assert len(payload["roles_data"]) >= 290, len(payload["roles_data"])
-assert payload["max_number"] + payload["additional_number"] == 1000
+# 旧档角色数超过 50 时自动把栏位垫到刚好装下；总和 = 当前容量
+_cap = payload["max_number"] + payload["additional_number"]
+assert _cap >= len(payload["roles_data"]), (_cap, len(payload["roles_data"]))
+assert _cap <= H.ROLE_MAX_NUMBER, (_cap, H.ROLE_MAX_NUMBER)
 # 多字节字符不被切断：构造 120KB 含中文的串
 s = "角色同步" * 9000
 parts = H._utf8_chunks(s)

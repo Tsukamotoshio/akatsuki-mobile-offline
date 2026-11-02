@@ -174,9 +174,9 @@ assert lo3 > n_hi, ("power 120 的伤害区间应高于普攻", (lo3, hi3), (n_l
 print("D3 OK：クラフト 120211（power120）→ %d，区间 %s > 普攻区间 %s"
       % (d3, (lo3, hi3), (n_lo, n_hi)))
 
-# ---- D4 quest102 第 2 步：普攻 0、アーツ照常 ----
-c4 = make_conn(hp=50000.0)
-c4.state["dungeon_mob_uid"] = "t-100128"
+# ---- D4 quest102 第 2 步：普攻 0、アーツ照常（只对 100102）----
+c4 = make_conn(mob_role=100102, hp=50000.0)
+c4.state["dungeon_mob_uid"] = "t-100102"
 _wo = Q.window_of
 Q.window_of = lambda conn, qid: Q.WIN_ARTS
 try:
@@ -193,6 +193,59 @@ try:
 finally:
     Q.window_of = _wo
 print("D4 OK：quest102 第2步（普攻 0 血不动 / アーツ %d）" % d4)
+
+# ---- D4b 客户端アーツ命中结算走 101（is_spell=False）也不能被弹开 ----
+c4b = make_conn(mob_role=100102, hp=50000.0)
+c4b.state["dungeon_mob_uid"] = "t-100102"
+_wo2 = Q.window_of
+Q.window_of = lambda conn, qid: Q.WIN_ARTS
+try:
+    efo4b = B.enemy_first_order(c4b)
+    assert B.on_player_spell(c4b, [1, 180],
+                             [json.dumps({"x": 7, "y": 4})])
+    info4c = attack(c4b, 0, 180, efo4b, is_spell=False)
+    d4b = -int(info4c["attackees_info"][str(efo4b)]["diff_hp"])
+    assert d4b >= 1, ("アーツ命中走 101 应按 sub_type 放行", d4b)
+    assert float(c4b.state["mob_hp"][0]) == 50000.0 - d4b, c4b.state["mob_hp"]
+finally:
+    Q.window_of = _wo2
+print("D4b OK：quest102 第2步，アーツ命中 101（is_spell=False）→ %d" % d4b)
+
+# ---- D4c quest102 第2步：第 1 战那只（first_uid）不被弹开 ----
+# 2026-10-26 实机：第 1 战打赢后窗口进 2；服务器重启/离开副本让同一只静态怪
+# 重新长出来，玩家以为这是"第 1 战"，结果普攻/战技全被弹开。窗口 2 的
+# アーツ限定只应针对下一只不同的怪；第 1 战那只仍是普通杂鱼。
+c4c = make_conn(mob_role=100102, hp=50000.0)
+c4c.state["dungeon_mob_uid"] = "t-100102"
+c4c.state["q102"] = {"first_uid": "t-100102"}
+_wo3 = Q.window_of
+Q.window_of = lambda conn, qid: Q.WIN_ARTS
+try:
+    efo4c = B.enemy_first_order(c4c)
+    info4d = attack(c4c, 0, 8012, efo4c)
+    d4c = -int(info4d["attackees_info"][str(efo4c)]["diff_hp"])
+    assert d4c >= 1, ("第 1 战怪在窗口 2 应可被普攻击伤", d4c)
+    assert float(c4c.state["mob_hp"][0]) == 50000.0 - d4c, c4c.state["mob_hp"]
+finally:
+    Q.window_of = _wo3
+print("D4c OK：quest102 第2步，第1战怪 first_uid 不被弹开 → %d" % d4c)
+
+# ---- D4d quest102 第2步：非 100102 的考试怪正常受伤 ----
+# 原版只有 100102 是「普通攻撃が効かない魔獣」；100101/100103 不该被整层限制。
+c4d = make_conn(mob_role=100103, hp=50000.0)
+c4d.state["dungeon_mob_uid"] = "t-100103"
+c4d.state["q102"] = {"first_uid": "t-999999"}
+_wo4 = Q.window_of
+Q.window_of = lambda conn, qid: Q.WIN_ARTS
+try:
+    efo4d = B.enemy_first_order(c4d)
+    info4e = attack(c4d, 0, 8012, efo4d)
+    d4d = -int(info4e["attackees_info"][str(efo4d)]["diff_hp"])
+    assert d4d >= 1, ("100103 不应被アーツ限定", d4d)
+    assert float(c4d.state["mob_hp"][0]) == 50000.0 - d4d, c4d.state["mob_hp"]
+finally:
+    Q.window_of = _wo4
+print("D4d OK：quest102 第2步，100103 普攻正常 → %d" % d4d)
 
 # ---- D5 击杀：残血怪被正常伤害击倒 ----
 c5 = make_conn(hp=50000.0)

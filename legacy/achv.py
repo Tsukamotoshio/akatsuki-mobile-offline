@@ -27,6 +27,8 @@ import json
 import os
 import time as _t
 
+import server_config as SC
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _META = None
 
@@ -535,6 +537,29 @@ def _chapter_star_ids():
     return _CH_STARS
 
 
+_MANUAL_REWARD_IDS = None
+
+
+def _manual_reward_ids():
+    """不能进「一键领取」的成就奖励（战斗训练左下角 訓練評価特別賞）。
+
+    2026-11-01 用户第 4 条：这些奖励必须玩家在战斗训练面板逐个点击领取；
+    旧实现 cmd20 RewardAll 会把所有未领奖励一起领掉，导致刚打完章节就
+    自动显示"受取済み"。id = 章节训练评价组 ×100 + 1/2/3
+    （见 _chapter_star_ids 的 base 计算）。
+    """
+    global _MANUAL_REWARD_IDS
+    if _MANUAL_REWARD_IDS is None:
+        _MANUAL_REWARD_IDS = set()
+        try:
+            for grp in _chapter_star_ids().keys():
+                base = int(grp) * 100 + 1
+                _MANUAL_REWARD_IDS.update((base, base + 1, base + 2))
+        except Exception:
+            pass
+    return _MANUAL_REWARD_IDS
+
+
 def _owned_rarity(conn):
     """已拥有角色按 _rarity 计数。"""
     try:
@@ -551,15 +576,19 @@ def _owned_rarity(conn):
 
 
 def _today():
-    return _t.strftime("%Y-%m-%d")
+    # 服务器时区是 UTC；成就的日/周/月必须按 JST 06:00 换期。
+    import server_time as _ST
+    return _ST.day_key()
 
 
 def _week_key():
-    return _t.strftime("%G-W%V")          # ISO 周，如 2026-W41
+    import server_time as _ST
+    return _ST.week_key()                 # ISO 周，如 2026-W41
 
 
 def _month_key():
-    return _t.strftime("%Y-%m")
+    import server_time as _ST
+    return _ST.month_key()
 
 
 def _period(conn, kind):
@@ -671,11 +700,25 @@ def _role_stats():
 
 
 def _role_lv(conn, rid):
-    """角色的等级（role_lv：键 = "role-local-<rid>" 或 "<rid>"，缺省 1）。"""
+    """角色的等级（按实例 uid 记账；缺省 1）。
+
+    2026-11-01：旧实现对 `role-local-<rid>#<serial>`（抽卡首只/複製体）
+    全部查不到 → 战斗按 Lv1 算成长。改走 rewards.role_level，与角色面板/
+    伤害公式同一口径；uid 缺省时它会取编成中选中的实例。
+    """
+    try:
+        import rewards as _R
+        return int(_R.role_level(conn, int(rid))[0])
+    except Exception:
+        pass
     rl = conn.state.get("role_lv") or {}
     for k in ("role-local-%s" % rid, str(rid)):
         v = rl.get(k)
         if isinstance(v, dict) and v.get("lv"):
+            return int(v["lv"])
+    for k, v in rl.items():
+        if str(k).startswith("role-local-%s#" % rid) \
+                and isinstance(v, dict) and v.get("lv"):
             return int(v["lv"])
     return 1
 
@@ -1008,6 +1051,135 @@ def on_battle_item(conn, kind=""):
     return added
 
 
+def heal_named(conn):
+    """老档自愈：9543（指名召集 20名）已达成但 cum_gacha_named 没记账。
+
+    2026-10-27 用户第 2 条：旧版 h_role_shop 只记みっしぃ，不记
+    cum_gacha_named；用户已要請 21 名，9543 由 GM 补授。这里按
+    9543 已达成把计数补到 20（只增不减），后续要請继续从 20 累加。
+    """
+    try:
+        c = conn.state.setdefault("achv_cum", {})
+        if int(c.get("cum_gacha_named") or 0) >= 20:
+            return 0
+        if "9543" not in (conn.state.get("achievements") or {}):
+            return 0
+        old = int(c.get("cum_gacha_named") or 0)
+        c["cum_gacha_named"] = 20
+        _log("> [成就] 老档自愈：9543 已达成 → cum_gacha_named=20")
+        return 20 - old
+    except Exception:
+        pass
+    return 0
+
+
+def heal_awaken(conn):
+    """老档自愈：已有覚醒变身但 cum_awaken 从未记账 → 补计量。
+
+    2026-10-27 用户第 2 条：新人訓練 48「キャラクター覚醒をする」不动。
+    旧版 rewards.advance_role 成功时没有 cum_awaken 事件点，老档里
+    role_uid_override 已记录多只覚醒后的新形态。这里以
+    role_advance.json 的 next / special_next 为目标集合，统计角色覆写里
+    命中的条数（只增不减；衣装着替的 target 一般不在觉醒目标表里）。
+    """
+    try:
+        c = conn.state.setdefault("achv_cum", {})
+        if int(c.get("cum_awaken") or 0) >= 2:
+            return 0
+        ov = conn.state.get("role_uid_override") or {}
+        if not ov:
+            return 0
+        try:
+            with open(os.path.join(_HERE, "role_advance.json"),
+                      encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return 0
+        targets = set()
+        for rid, row in (d.get("roles") or {}).items():
+            nxt = int(row.get("next") or 0)
+            sp = int(row.get("special_next") or 0)
+            if nxt:
+                targets.add(nxt)
+            if sp and sp != int(rid):
+                targets.add(sp)
+        done = 0
+        for key in ov:
+            try:
+                if int(key) in targets:
+                    done += 1
+            except (TypeError, ValueError):
+                continue
+        old = int(c.get("cum_awaken") or 0)
+        if done > old:
+            c["cum_awaken"] = done
+            _log("> [成就] 老档自愈：已有覚醒 %d 只 → cum_awaken=%d（9548）"
+                 % (done, done))
+            return done - old
+    except Exception:
+        pass
+    return 0
+
+
+def heal_recollect(conn):
+    """老档自愈：已完成回想战斗（42101-42121）但 cum_recollect 从未记账。
+
+    2026-10-27 用户第 3 条：新人訓練 37「戦闘訓練回想バトル 2回挑戦」不动。
+    存档里 42101/42102/42103 已完成（status=4），但旧版没有 cum_recollect
+    事件点。登录时按已完成任务数补一次（只增不减；重打仍由 training
+    after_battle 继续 +1）。
+    """
+    try:
+        c = conn.state.setdefault("achv_cum", {})
+        done = 0
+        qs = conn.state.get("quests") or {}
+        for qid in range(42101, 42122):
+            q = qs.get(str(qid)) or {}
+            if int(q.get("status") or 0) == 4:
+                done += 1
+        old = int(c.get("cum_recollect") or 0)
+        if done > old:
+            c["cum_recollect"] = done
+            _log("> [成就] 老档自愈：已完成回想 %d 场 → cum_recollect=%d（9537）"
+                 % (done, done))
+            return done - old
+    except Exception:
+        pass
+    return 0
+
+
+def heal_event_dgn(conn):
+    """老档自愈：已经通关过事件探索地，但 cum_event_dgn 从未记过账。
+
+    2026-10-27 用户第 8 条：9531 之前没有事件点，用户已经打过活动副本
+    （存档 dgn_cleared 里有 2003/2012/2016/2021 等），升级后应当直接
+    显示 100%，不能要求再打一局。登录时扫一次已通关 section 即可。
+    """
+    try:
+        c = conn.state.setdefault("achv_cum", {})
+        if int(c.get("cum_event_dgn") or 0) > 0:
+            return 0
+        cleared = []
+        for x in (conn.state.get("dgn_cleared") or []):
+            try:
+                cleared.append(int(x))
+            except (TypeError, ValueError):
+                continue
+        if not cleared:
+            return 0
+        import event_dungeon as _ED
+        for sec in cleared:
+            for inst in list(range(101, 108)) + list(range(124, 131)):
+                if sec in _ED.sections_of(inst):
+                    c["cum_event_dgn"] = 1
+                    _log("> [成就] 老档自愈：已通关事件探索地 section %s → "
+                         "cum_event_dgn=1（9531）" % sec)
+                    return 1
+    except Exception:
+        pass
+    return 0
+
+
 def on_dungeon_clear(conn, instance=0, section=0):
     """探索地摸球通关一次。
 
@@ -1033,6 +1205,18 @@ def on_dungeon_clear(conn, instance=0, section=0):
             for aid, secs in _section_map().items():
                 if sid in secs and all(s in cleared for s in secs):
                     ids.append(aid)
+        # 2026-10-27 用户第 8 条：新人訓練 31「イベント探索地をクリア」
+        # （9531 / cum_event_dgn）。此前全服务器没有这个计数的事件点 →
+        # 事件探索地通关后面板仍显示 0%。事件副本（含日版本 124-130）通关
+        # 就 +1；普通探索地不算。
+        try:
+            import event_dungeon as _ED8
+            if _ED8.is_event_instance(instance):
+                c8 = conn.state.setdefault("achv_cum", {})
+                c8["cum_event_dgn"] = int(c8.get("cum_event_dgn") or 0) + 1
+                ids.append(9531)
+        except Exception:
+            pass
         got = grant(conn, ids)
         got += sync_progress(conn)
         if got:
@@ -1202,7 +1386,8 @@ def _unclaimed_reward_ids(conn):
     return [int(k) for k in acc if has_reward(k) and int(k) not in claimed]
 
 
-def init_json(conn):
+def _init_data(conn):
+    """InitData(33) 的完整字典（未序列化）。见 push_init 的分包说明。"""
     acc = conn.state.get("achievements") or {}
     reward = _unclaimed_reward_ids(conn)
     # ⚠️ flag 必须带 HasPercentage=8 —— 客户端 ProcessInitData 是**逐位门控**：
@@ -1228,14 +1413,72 @@ def init_json(conn):
                 percentage.append({"id": aid, "per": per})
     except Exception:
         pass
-    return json.dumps({
+    return {
         "flag": flag,
         "point": total_point(conn),
         "achieved": [{"id": int(k), "time": int(v)} for k, v in acc.items()],
         "reward": reward,
         "percentage": percentage,
         "expiration": [],
-    }, ensure_ascii=False, separators=(",", ":"))
+    }
+
+
+def init_json(conn):
+    return json.dumps(_init_data(conn), ensure_ascii=False,
+                      separators=(",", ":"))
+
+
+def _split_items(items, limit=45000):
+    """按 UTF-8 字节数把列表切块（单帧 16 位长度域上限 65535）。"""
+    chunks, cur, size = [], [], 0
+    for it in items or []:
+        n = len(json.dumps(it, ensure_ascii=False,
+                           separators=(",", ":")).encode("utf-8")) + 1
+        if cur and size + n > limit:
+            chunks.append(cur)
+            cur = []
+            size = 0
+        cur.append(it)
+        size += n
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def push_init(conn, uid):
+    """InitData 回复：大列表分多包，带 InitDataFlag.More=0x20。
+
+    2026-10-24 实机：achieved+percentage 到 65739 字节，超过 Titan 的
+    16 位帧长 → 服务器 ValueError、客户端 `PlayerAchievement still in
+    syncing` 卡登录（用户报"新增卡池后进不去游戏"）。
+    客户端 ProcessJsonInitData 逐包累加，只有最后一包不带 More 才置
+    `_isInitDataLoaded`（反编译 310084/310132）。这里把 achieved /
+    percentage 各自按 <=45000 字节切包；第一包带 point/reward。
+    """
+    d = _init_data(conn)
+    packets = []
+    for c in _split_items(d.get("achieved")):
+        packets.append({"flag": 2, "achieved": c})       # HasAchieved
+    for c in _split_items(d.get("percentage")):
+        packets.append({"flag": 8, "percentage": c})      # HasPercentage
+    if not packets:
+        packets.append({"flag": 0})
+    packets[0]["flag"] |= 1                               # HasPoint
+    packets[0]["point"] = d.get("point", 0)
+    if d.get("reward"):
+        packets[0]["flag"] |= 4                           # HasReward
+        packets[0]["reward"] = d["reward"]
+    for i, p in enumerate(packets):
+        obj = {
+            "flag": int(p["flag"]) | (0x20 if i < len(packets) - 1 else 0),
+            "point": int(p.get("point") or 0),
+            "achieved": p.get("achieved") or [],
+            "reward": p.get("reward") or [],
+            "percentage": p.get("percentage") or [],
+            "expiration": [],
+        }
+        _reply(conn, 33, uid, 0,
+               json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
 
 
 def _reply(conn, cmd, uid, errno, payload=""):
@@ -1251,7 +1494,7 @@ def handle(conn, u32, u64, s32, strs):
     args = u32[1] if len(u32) > 1 else []
 
     if cmd == 17:                        # InitData
-        _reply(conn, 33, uid, 0, init_json(conn))
+        push_init(conn, uid)
 
     elif cmd == 18:                      # Poll：有结果回 34，否则 35
         pend = conn.state.get("achv_pending") or []
@@ -1272,17 +1515,33 @@ def handle(conn, u32, u64, s32, strs):
     elif cmd == 19:                      # Reward [achvID]：回裸整数（原样回显）
         aid = int(args[0]) if args else 0
         cl = _claimed(conn)
-        if aid and aid not in cl:
+        # ★ 2026-10-30 安全审计：必须校验「已达成 + 确实有奖励 + 未领」。
+        #   旧实现只要 aid 不在已领列表就发奖 —— 改包遍历 achievement id
+        #   可以领走全部奖励（BC/米拉/物品/角色）。
+        acc = conn.state.get("achievements") or {}
+        if aid and aid not in cl and (
+                not SC.ONLINE_RULES or (str(aid) in acc and has_reward(aid))):
             _grant_reward(conn, aid)     # 真的发奖励（BC/米拉/耀晶片/体力）
             cl.append(aid)
             _remove_reward_notification(conn, aid)   # 领了 → 通知消失
             _persist(conn)
             _log("> [成就] 领取奖励：%s" % aid)
+        elif SC.ONLINE_RULES and aid and aid not in cl:
+            _log("! [安全] 成就 %s 领奖被拒（未达成或无奖励）" % aid)
         _reply(conn, 36, uid, 0, str(aid))
 
     elif cmd == 20:                      # RewardAll：把能领的都领掉
+        # ★ 2026-11-01 用户第 4 条：战斗训练左下角「訓練評価特別賞」必须
+        #   手动点击领取，不能随一键领取被顺手领走。这里跳过这些 id；
+        #   InitData 的 reward 列表仍包含它们（客户端显示"可领取"），
+        #   单条 Reward(19) 照常可领。
+        manual = _manual_reward_ids()
         done = []
+        skipped = []
         for aid in _unclaimed_reward_ids(conn):
+            if int(aid) in manual:
+                skipped.append(int(aid))
+                continue
             _grant_reward(conn, aid)
             _claimed(conn).append(aid)
             _remove_reward_notification(conn, aid)
@@ -1290,6 +1549,9 @@ def handle(conn, u32, u64, s32, strs):
         if done:
             _persist(conn)
             _log("> [成就] 一键领取：%s" % done)
+        if skipped:
+            _log("· [成就] 一键领取跳过训练评价特别賞（需手动）：%s"
+                 % skipped)
         _reply(conn, 37, uid, 0, json.dumps({"all_success": 1, "list": done},
                                             ensure_ascii=False,
                                             separators=(",", ":")))

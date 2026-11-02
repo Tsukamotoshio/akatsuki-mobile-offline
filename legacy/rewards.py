@@ -65,12 +65,35 @@ def _t(name):
     return design.table(name)
 
 
+def _box_override(side, rid, row, keys):
+    """Studio「盒子内容」的覆盖槽位 → 设计行同款平行数组。
+
+    box_overrides.json 由 tools/studio/box_tab.py 写，mtime 热加载；
+    None = 没覆盖（返回原设计行），[] = 明确清空。
+    """
+    try:
+        import box_overrides as BO
+    except Exception:               # 老环境/离线测试没有该模块
+        return row
+    slots = BO.slots(side, rid)
+    if slots is None:
+        return row
+    out = dict(row or {"_id": int(rid)})
+    for idx, key in enumerate(keys):
+        out[key] = [int(s[idx]) for s in slots]
+    return out
+
+
 def gift_row(gid):
-    return _t("giftbox").get(str(int(gid)))
+    rid = int(gid)
+    return _box_override("giftbox", rid, _t("giftbox").get(str(rid)),
+                         ("_typeData", "_pidData", "_amountData"))
 
 
 def drop_row(did):
-    return _t("itemdrop").get(str(int(did)))
+    rid = int(did)
+    return _box_override("itemdrop", rid, _t("itemdrop").get(str(rid)),
+                         ("_type", "_item", "_amount"))
 
 
 def item_row(iid):
@@ -136,8 +159,31 @@ def roll_itemdrop_into(gid, out, depth=0):
     return (t, i, a)
 
 
+# 2026-11-02 鉴定审计：说明写「全部获得」的多池礼盒 → 逐池发放。
+# 默认语义仍是「多个 type4 池随机择一」（例如 item 326 装備パック 的
+# 「緑武器か緑防具を1つ」）；只有下面 4 个礼盒的说明明确列了多个类别：
+#   29101 毎日補給ボックス  item 301：
+#         APチャージ + 上級曜晶(300) + 分隊経験値 + 料理
+#   29116 装備支給ボックスⅠ item 705：
+#         緑武器×1 + 緑防具×1 + 白装備×3 + Uマテリアル粒子×100
+#   29117 装備支給ボックスⅡ item 706：
+#         青武器×1 + 青防具×1 + 緑装備×3 + Uマテリアル粒子×200
+#   29118 装備支給ボックスⅢ item 707：
+#         紫武器×1 + 紫防具×1 + 青装備×3 + Uマテリアル粒子×300/×50
+# 这 4 个 giftbox id 在设计数据里只被上述容器引用（其它地方无引用）。
+_GIFTBOX_GRANT_ALL = {
+    29101: ((29101, 1), (29102, 1), (29103, 1), (29104, 2)),
+    29116: ((129001, 1), (129002, 1), (129003, 3)),
+    29117: ((129004, 1), (129005, 1), (129006, 3)),
+    29118: ((129007, 1), (129008, 1), (129009, 3)),
+}
+
+
 def open_giftbox_into(gid, out):
-    """giftbox gid：直接项全发；drops 挑一个池、抽 amount 次。"""
+    """giftbox gid：直接项全发；drops 默认挑一个池、抽 amount 次。
+
+    例外：`_GIFTBOX_GRANT_ALL` 里的礼盒按说明逐池发放（见上方注释）。
+    """
     row = gift_row(gid)
     if not row:
         return None
@@ -147,6 +193,12 @@ def open_giftbox_into(gid, out):
             pools.append((i, a))
         else:
             _add(out, t, i, a)
+    rolls = _GIFTBOX_GRANT_ALL.get(int(gid))
+    if rolls:
+        for pid, times in rolls:
+            for _ in range(max(1, int(times))):
+                roll_itemdrop_into(pid, out)
+        return True
     if pools:
         pid, times = random.choice(pools)
         for _ in range(max(1, int(times))):
@@ -225,12 +277,25 @@ def grant_result(conn, res, tag=""):
         import player_data as PD
         gained = []
         for rid, n in roles.items():
-            for _ in range(int(n)):
+            rid = int(rid)
+            for _ in range(max(0, int(n))):
                 if PD.grant_role(conn, rid):
-                    gained.append(int(rid))
+                    if rid not in gained:
+                        gained.append(rid)
+                else:
+                    # 已拥有 → 複製体（与邮件/抽卡/战斗掉落同一语义）。
+                    # 旧实现只调 grant_role，第二次起返回 False 被吞：
+                    # 礼盒里「ゴールドみっしぃ★3 ×20」只会到账 1 只。
+                    PD.add_role_dupe(conn, rid)
+                    if rid not in gained:
+                        gained.append(rid)
         if gained:
             import handlers as H
             H.push_role_sync(conn)
+            try:
+                H.push_level_sync(conn)      # 複製体也要等级实体
+            except Exception:
+                pass
     if tag:
         _log("> [奖励/%s] %s" % (tag, result_summary(res)))
 
@@ -349,6 +414,11 @@ def identify_container(iid):
     p2 = int(row.get("_param2") or 0)
     if not p1:
         return None
+    # 2026-11-02 审计：设计里存在 46 个「容器行指向不存在的池」的旧数据
+    # （鉱石の欠片Ⅴ/Ⅵ、秘宝系等，当前不可获得）。以前会返回空结果并在
+    # identify_all 里把整叠吞掉；现在返回 None → 容器保留，避免误删。
+    if drop_row(p1) is None and gift_row(p1) is None:
+        return None
     out = {"currency": {}, "items": {}, "roles": {}}
     # 星石箱（メディカルクオーツBOX）：随机 1 颗，先于通用"全条目发放"
     if _is_starstone_pool(p1):
@@ -360,9 +430,26 @@ def identify_container(iid):
         if grant_all_itemdrop_into(p1, out):
             return out
         return out
-    # p2=0：itemdrop 型 —— 全条目发放（修"产出有点少"）；空行兜底 giftbox
-    if grant_all_itemdrop_into(p1, out):
+    # p2=0：itemdrop 型
+    # 2026-11-01（用户第 5 条「鉴定BOX后没有道具」）：锻造/未鉴定武器防具箱的
+    # 池**整池都是 type=4 子池**（例 320-325 → 97001-97006），旧实现走
+    # grant_all → _add 不认识 type4 → 鉴定结果为空。设计备注实锤
+    # 「鑑定したらランダムで～一本/一個」（item 320/321…）；
+    # 同理 direct 池里备注带「ランダム」的（材料箱/上級刀剣パック…）也只该
+    # 出 1 个。备注不含「ランダム」的清单型池（原木の破片等）才是"全条目"。
+    slot_list = _slots(drop_row(p1) or {}, "_type", "_item", "_amount")
+    note = ""
+    try:
+        import design as _DG
+        note = _DG.text(row.get("_note1")) or ""
+    except Exception:
+        note = ""
+    if "ランダム" in note or any(t == 4 for t, _i, _a in slot_list):
+        if roll_itemdrop_into(p1, out) is not None:
+            return out
+    elif grant_all_itemdrop_into(p1, out):
         return out
+    # 空行兜底 giftbox
     if open_giftbox_into(p1, out):
         return out
     return out
@@ -381,13 +468,24 @@ def identify_all(conn):
     lines = []
     for rec in remains:
         iid = int(rec["id"])
-        amt = int(rec["amount"])
-        once = identify_container(iid)
-        if once is None:
-            _log("! [鉴定] item %s 不是未鉴定容器，跳过（保留）" % iid)
+        amt = max(1, int(rec["amount"]))
+        # ★ 2026-11-02 用户："怎么刚才能鉴定3把相同的武器出来"
+        #   旧实现只调用一次 identify_container()，再按数量 mult=amt 放大：
+        #   一叠 3 个随机武器箱会得到「同一样东西 ×3」。随机池必须**每个
+        #   箱子各滚一次**；固定清单型箱子重复滚结果相同，语义不变。
+        got = {"currency": {}, "items": {}, "roles": {}}
+        first = identify_container(iid)
+        if first is None:
+            _log("! [鉴定] item %s 不是未鉴定容器或没有掉落池，跳过（保留）"
+                 % iid)
             continue
-        merge_into(totals, once, mult=amt)
-        lines.append("  %s x%d -> %s" % (item_name(iid), amt, result_summary(once)))
+        merge_into(got, first)
+        for _ in range(amt - 1):
+            once = identify_container(iid)
+            if once is not None:
+                merge_into(got, once)
+        merge_into(totals, got)
+        lines.append("  %s x%d -> %s" % (item_name(iid), amt, result_summary(got)))
         IT.remove(conn, iid, None)      # 全部拿掉（None = 整叠）
     if not lines:
         return None, None
@@ -703,6 +801,27 @@ def _ra_role(rid):
     return (_role_advance_data().get("roles") or {}).get(str(int(rid))) or {}
 
 
+def is_same_character(rid_a, rid_b):
+    """同名角色判定（2026-11-01 用户裁定原版规则 3）。
+
+    本体 / 複製体 / 不同衣装 / 不同稀有度档都算**同一个角色** —— 以
+    `role_advance.json` 的 `role_group` 为准（同组即同名）。
+    role_group=0 的行（14191 行里有 9895 行没有组数据）只认同 rid，
+    避免把一大堆 0 组角色误判成同名。
+
+    原版规则（雛鳥ブログ + 游戏内说明 4092/4048/2000501）：
+      同キャラでの訓練・覚醒・究極覚醒はレインボー・グレン・クロガネを
+      同時に使うのと同効果 = 覚醒 100% 成功 + クラフトレベル +1 +
+      究極覚醒の素材にできる。
+    """
+    a = int(rid_a)
+    b = int(rid_b)
+    if a == b:
+        return True
+    ga = int(_ra_role(a).get("role_group") or 0)
+    return bool(ga) and ga == int(_ra_role(b).get("role_group") or 0)
+
+
 def avatar_id_of(rid):
     """角色的装扮 id（0 = 无装扮系统）。"""
     return int(_ra_role(rid).get("avatar_id") or 0)
@@ -828,13 +947,19 @@ def advance_role(conn, base_uid, consume_uids, atype=1, roll=None):
             if rid not in allow:
                 continue
         elif atype == 2:
+            # 究極覚醒素材（客户端 IsSpecialConsumable + 2026-11-01 原版规则）：
+            #   ① 素材 id ∈ special_upgrade_roles；
+            #   ② 同 role_group 且双方 rank 有效、base rank >= 素材 rank；
+            #   ③ **同名角色 = 黑铁咪西**：本体/複製体/不同衣装都能直接当
+            #      素材，不再看 rank（黑猫效果）。
             if rid not in allow:
                 b_rank = int(rb.get("special_upgrade_material_rank") or 0)
                 m_rank = int(rc.get("special_upgrade_material_rank") or 0)
+                same_name = is_same_character(rid, base_rid)
                 same_group = (int(rc.get("role_group") or 0)
                               == int(rb.get("role_group") or 0))
-                if not (same_group and b_rank and m_rank
-                        and b_rank >= m_rank):
+                if not same_name and not (same_group and b_rank and m_rank
+                                          and b_rank >= m_rank):
                     continue
         elif int(rc.get("rarity") or 0) != int(rb.get("rarity") or 0):
             continue
@@ -844,6 +969,12 @@ def advance_role(conn, base_uid, consume_uids, atype=1, roll=None):
         mats = mats[:1]          # 必要数 1（CalcAvatarAdvancingResult）
     if not mats:
         return False, "素材无效/为空"
+    # 同名素材（2026-11-01 原版规则）：訓練/覚醒/究極覚醒 里用本体、複製体、
+    # 不同衣装当素材都算「同名角色」，同时获得
+    #   彩虹咪西（覚醒 100% 成功）+ 红猫（战技等级 +1）+ 黑猫（可当究極覚醒素材）。
+    same_mats = ([] if atype == 3
+                 else [(u, rid) for u, rid in mats
+                       if is_same_character(rid, base_rid)])
     # 米拉
     costrow = (d.get("costs") or {}).get(str(up.get("cost") or 0)) or {}
     mira = 0
@@ -859,6 +990,9 @@ def advance_role(conn, base_uid, consume_uids, atype=1, roll=None):
         if (int(rc.get("role_group") or 0) == int(rb.get("role_group") or 0)
                 or (int(rc.get("catalyst") or 0) & 1)):
             chance += int(rc.get("upgrade_bonus_chance") or 0)
+    # 彩虹咪西效果：只要素材里有同名角色，覚醒成功率固定 100%。
+    if atype != 3 and same_mats:
+        chance = 100
     chance = max(0, min(100, chance))
     # 消耗：素材 + 米拉（成败都扣）
     for u, rid in mats:
@@ -878,12 +1012,31 @@ def advance_role(conn, base_uid, consume_uids, atype=1, roll=None):
         _log("> [衣装強化] 成功 %s -> avatar %s lv %s"
              % (detail, av_id, alp[str(av_id)]))
         return True, detail
-    _transform_role(conn, base_rid, nxt)
-    _log("> [覚醒] 成功 %s -> role %s" % (detail, nxt))
+    _transform_role(conn, base_rid, nxt, base_uid=base_uid)
+    # 红猫效果：每只同名素材在**成功时**让战技等级 +1（与训练同款必升）。
+    # 3,506 组 next/special_next 前后 craft_group 全部相同，所以用变身后的
+    # nxt 取组与旧形态等价；再誕生（nxt == base_rid）也走这里。
+    same_notes = []
+    for _u, rid in same_mats:
+        sk = craft_upgrade_once(conn, nxt)
+        if sk:
+            same_notes.append("%s 战技升级 -> skill %s" % (rid, sk))
+        else:
+            same_notes.append("%s 战技无可升级项" % rid)
+    if same_notes:
+        _log("> [覚醒] 同名素材效果：%s" % "；".join(same_notes))
+    # 2026-10-27 用户第 2 条：新人訓練 48「キャラクター覚醒をする」需要
+    # cum_awaken≥2，旧版覚醒成功没有计数点。衣装強化（type=3）不算覚醒。
+    try:
+        import achv as _A
+        _A.bump(conn, "cum_awaken", 1)
+    except Exception:
+        pass
+    _log("> [覚醒] 成功 %s -> role %s（cum_awaken +1）" % (detail, nxt))
     return True, detail
 
 
-def _transform_role(conn, old_rid, new_rid, keep_level=False):
+def _transform_role(conn, old_rid, new_rid, keep_level=False, base_uid=None):
     """覚醒成功：旧形态 → 新形态（角色 id 置换；uid 保留！）。
 
     ⚠️ **uid 必须保留为旧形态的 uid**（2026-10-12 深夜实机修"覚醒完成以后
@@ -895,8 +1048,16 @@ def _transform_role(conn, old_rid, new_rid, keep_level=False):
     做法：role_uid_override[新rid] = 旧 uid（role_instances/roles_payload/
     h_level/team_order 全部走覆写）。
 
+    `base_uid` = 本次覚醒/着替面板真正选中的实例 uid（缺省 = 本体代表 uid）。
+    2026-11-01：玩家可以拿**複製体**当觉醒基座（如 #100 Lv30），客户端成功后
+    仍用那个实例 uid 查新形态；因此必须用请求里的 base_uid，而不是只按 rid
+    取代表 uid。
+
     - 出战/替补列表里的旧 id 原地替换成新 id（同一个人换了个形态）；
     - 複製体改挂到新 rid（uid 字符串沿用——客户端只把它当不透明键）；
+    - **specialNext == 自己（再誕生）**：形态不变，不能从 roles_owned 移除，
+      也不能把同一 uid 再并进複製体（否则客户端的 RolePool 里角色消失 /
+      uid 重复 → GetRole 找不到 → 觉醒面板 NRE）。
     - 等级账：覚醒（keep_level=False）新形态从它自己等级组的 LvMin 起步
       （specialNext==自己 的"再诞生"例外：直接回该组 LvMax）；
       着替（keep_level=True）等级原样搬过去（按新形态组钳制）；
@@ -906,7 +1067,10 @@ def _transform_role(conn, old_rid, new_rid, keep_level=False):
     import player_data as PD
     old_rid = int(old_rid)
     new_rid = int(new_rid)
-    old_uid = PD.base_uid_of(conn, old_rid)
+    same = (old_rid == new_rid)
+    old_uid = str(base_uid or "") or PD.base_uid_of(conn, old_rid)
+    old_base_raw = PD._base_uid_raw(conn, old_rid)
+    old_gone = str(old_rid) in [str(x) for x in PD.role_base_gone(conn)]
     owned = PD.roles_owned(conn)
     for key in ("deploy", "team_sub"):
         lst = conn.state.get(key)
@@ -914,20 +1078,48 @@ def _transform_role(conn, old_rid, new_rid, keep_level=False):
             conn.state[key] = [new_rid if int(x) == old_rid else x for x in lst]
     already = new_rid in owned
     dupes = PD.role_dupes(conn)
-    if str(old_rid) in dupes:
+    moved = []
+    if not same and str(old_rid) in dupes:
         moved = list(dupes.pop(str(old_rid)))
+        if not old_gone:
+            # 选中的实例原本是複製体 → 它成为新形态的本体，不能同时留在複製体表。
+            if old_uid in moved:
+                moved.remove(old_uid)
+            # 旧形态剩下的本体实例不能丢，挂到新形态的複製体里。
+            if old_base_raw != old_uid and old_base_raw not in moved:
+                moved.insert(0, old_base_raw)
         dupes[str(new_rid)] = moved + list(dupes.get(str(new_rid)) or [])
-    if old_rid in owned:
-        owned.remove(old_rid)
-    if not already:
-        owned.append(new_rid)
-        # 身份延续：新形态继承旧 uid（旧 uid 可能本身就是更早一次变身的覆写）
-        PD.role_uid_override(conn)[str(new_rid)] = old_uid
+    if same:
+        # 「再誕生」：同一形态。必须保留角色归属；不能走下面的 remove 分支。
+        if old_rid not in owned:
+            owned.append(old_rid)
     else:
-        # 罕见：用户本来就拥有新形态 → 变身结果作为它的**複製体**并进去，
-        # uid 用旧形态的（并进複製体列表，任意字符串 uid 都可）
-        PD.add_role_dupe(conn, new_rid, 1, uid=old_uid)
-    PD.role_uid_override(conn).pop(str(old_rid), None)
+        if old_rid in owned:
+            owned.remove(old_rid)
+        if not already:
+            owned.append(new_rid)
+            if old_gone:
+                # 2026-10-27：旧形态本体已被单独解雇，只剩複製体。它们已经
+                # 整批搬到新 rid，不能再给新 rid 设本体 uid（否则 old_uid
+                # 同时出现在本体行和複製体行，客户端 RolePool/GetRole 重复）。
+                PD.role_uid_override(conn).pop(str(new_rid), None)
+                _bgnew = PD.role_base_gone(conn)
+                if str(new_rid) not in [str(x) for x in _bgnew]:
+                    _bgnew.append(str(new_rid))
+            else:
+                # 身份延续：新形态继承旧 uid（旧 uid 可能本身就是更早一次变身的覆写）
+                PD.role_uid_override(conn)[str(new_rid)] = old_uid
+        else:
+            # 罕见：用户本来就拥有新形态 → 变身结果作为它的**複製体**并进去，
+            # uid 用旧形态的（并进複製体列表，任意字符串 uid 都可）。
+            # 旧本体已不存在时 moved 里已经包含 old_uid，不能再加一次。
+            if not old_gone:
+                if old_uid not in (dupes.get(str(new_rid)) or []):
+                    PD.add_role_dupe(conn, new_rid, 1, uid=old_uid)
+        PD.role_uid_override(conn).pop(str(old_rid), None)
+        _bg = PD.role_base_gone(conn)
+        while str(old_rid) in _bg:
+            _bg.remove(str(old_rid))
     # 等级账：旧形态条目换到新形态名下。
     #   2026-10-12 深夜修（用户报"究极觉醒结束以后 1 级的リィシャ属性不太对"）：
     #   原来只 pop 旧条目——新形态没有 role_lv 记录 → role_def payload level=1、
@@ -952,6 +1144,41 @@ def _transform_role(conn, old_rid, new_rid, keep_level=False):
         st[old_uid] = {"lv": int(curve.get("lv_max") or 1), "xp": 0}
     else:
         st[old_uid] = {"lv": int(curve.get("lv_min") or 1), "xp": 0}
+    # 装备熟练度账（equip_lv / equip_ovr）按 **rid** 记账（equip.py）。
+    # 覚醒/究极觉醒换了形态 = 换 rid；旧实现不搬 → 新形态熟练度从 0 开始
+    # （2026-11-01 用户第 1 条："觉醒会不会导致装备熟练度重置"）。
+    # 同一个人换形态，强化进度必须延续：
+    #   * 旧 rid 的账并到新 rid，同槽取较高值（新形态自己已有的进度不丢）；
+    #   * equip_ovr（+9 转生后的后继装备）一并搬；新形态若已有自己的覆盖
+    #     则保留，role_def 侧还有 _chain_reaches 过滤，不会串到别的装备链；
+    #   * 「再誕生」（old_rid == new_rid）形态不变，不动。
+    if not same:
+        for key in ("equip_lv", "equip_ovr"):
+            d = conn.state.get(key)
+            if not isinstance(d, dict):
+                continue
+            old_vals = d.pop(str(old_rid), None)
+            if old_vals is None:
+                old_vals = d.pop(old_rid, None)
+            if not old_vals:
+                continue
+            cur_vals = d.get(str(new_rid))
+            if not cur_vals:
+                d[str(new_rid)] = list(old_vals)
+                continue
+            n = max(len(cur_vals), len(old_vals))
+            merged = []
+            for _i in range(n):
+                try:
+                    _a = int(cur_vals[_i] or 0) if _i < len(cur_vals) else 0
+                except (TypeError, ValueError):
+                    _a = 0
+                try:
+                    _b = int(old_vals[_i] or 0) if _i < len(old_vals) else 0
+                except (TypeError, ValueError):
+                    _b = 0
+                merged.append(max(_a, _b))
+            d[str(new_rid)] = merged
     # 装扮收藏账（avatar_unlock）：变换走掉的装扮 id 记下来 —— 着替回换时
     # role_def 的 Avatar 字典（客户端换装按钮的唯一门槛）还能查到它。
     avs = conn.state.setdefault("avatar_unlock", [])
@@ -964,6 +1191,12 @@ def _transform_role(conn, old_rid, new_rid, keep_level=False):
     # （同一台導力器、同一个人）。2026-10-12 深夜曾错误地 pop 掉把石英退回
     # 背包 → 用户报"觉醒以后回路全部不见了"；且 _orbment_payload 当时还按
     # 新 rid 拼 key → 客户端导力器页 null 异常（"装备列表错乱"）。
+    # 但**导力器 id 可能随形态变化**（role._orbment），客户端登录时的
+    # Orbment 条目还是旧 id；标记脏，下一次 h_role 257 后补发 512 同步。
+    try:
+        PD.mark_orbment_dirty(conn)
+    except Exception:
+        pass
 
 
 def train_role(conn, base_uid, consume_uids):
@@ -972,7 +1205,11 @@ def train_role(conn, base_uid, consume_uids):
     2026-10-12：按**实例**（uid）消耗——指名召集 ×N 会给同名複製体
     （role-local-<rid>#<serial>），5 只同角色素材一次训练全收下（各算一份
     经验）；本体素材被吃时若有複製体自动晋升（见 PD.consume_role_instance）。
-    同角色（含複製体）不能当自己的素材（维持原语义）。
+
+    2026-11-01 原版规则（用户裁定）：**同名角色可以当素材**——本体/複製体/
+    不同衣装/不同稀有度档都算同一个角色，正常消耗并给经验，且每只同名素材
+    触发一次战技等级 +1（= 红猫 91 效果）。旧实现直接 `rid == base_rid`
+    跳过，导致「拿本体训练没反应」。
     """
     import player_data as PD
     idx = PD.uid_index(conn)
@@ -987,8 +1224,6 @@ def train_role(conn, base_uid, consume_uids):
         if not info or u == base_uid or u in seen:
             continue
         rid = info[0]
-        if rid == base_rid:
-            continue
         seen.add(u)
         consumes.append((u, rid))
     if not consumes:
@@ -1018,9 +1253,25 @@ def train_role(conn, base_uid, consume_uids):
     mishi_notes = []
     for u, rid in consumes:
         if rid in _MISHI_ATTR:
-            attrs = _MISHI_ATTR[rid]
-            a = attrs[_RND.randint(0, len(attrs) - 1)]
+            attrs = list(_MISHI_ATTR[rid])
+            # 2026-10-31 用户：紫猫(21)/粉猫(31) 的潜在力最多 +99/项。
+            # 在线版由 rules_online.potential_cap() 给 99；离线版返回 0 =
+            # 不设上限（冻结基线行为不变）。
+            cap = 0
+            try:
+                cap = int(_RULES.potential_cap() or 0)
+            except Exception:                   # noqa: BLE001
+                cap = 0
             b = attr_bonus_of(conn, base_uid)
+            if cap:
+                attrs = [a for a in attrs
+                         if int(b.get(str(a)) or 0) < cap]
+                if not attrs:
+                    mishi_notes.append(
+                        "%s 潜在力已满 +%s（%s）"
+                        % (rid, cap, _MISHI_ATTR[rid]))
+                    continue
+            a = attrs[_RND.randint(0, len(attrs) - 1)]
             b[str(a)] = int(b.get(str(a)) or 0) + 1
             mishi_notes.append("%s 潜在力 attr%s +1" % (rid, a))
         elif rid in _MISHI_CRAFT:
@@ -1036,6 +1287,19 @@ def train_role(conn, base_uid, consume_uids):
                                    % (rid, ch * 100))
     if mishi_notes:
         _log("> [训练] ミッシィ效果：%s" % "；".join(mishi_notes))
+    # 同名素材效果（2026-11-01 原版规则）：每只同名角色素材必升一次战技
+    # （红猫 91 同款）。猫素材不同名，上面 91/41 判定与这里互不重复。
+    same_notes = []
+    for _u, rid in consumes:
+        if not is_same_character(rid, base_rid):
+            continue
+        sk = craft_upgrade_once(conn, base_rid)
+        if sk:
+            same_notes.append("%s 战技升级 -> skill %s" % (rid, sk))
+        else:
+            same_notes.append("%s 战技无可升级项" % rid)
+    if same_notes:
+        _log("> [训练] 同名素材效果：%s" % "；".join(same_notes))
     # 训练计数 + 成就（熟練度訓練 3121 系 / 9505 系 / キャラクター訓練 3101 系
     # / 日间 9113/9114 —— 统一由 achv.on_train 记账 + 排进度刷新）。
     # 2026-10-11 用户报"训练角色后成就中没有计数"：原来只加了个
@@ -1204,6 +1468,68 @@ for _s in (3601, 3602, 3603, 3604, 3651, 3652, 3653,
     _SECTION_DROP_ROLLS[_s] = 4
 
 
+# ---- 2026-10-30 模式规则分发 ----
+# 本任务只改开发版/在线版；离线版规则固定。在线-only 规则写
+# rules_online.py，离线 rules_offline.py 不在本任务里改。
+import server_config as _SC
+
+if _SC.ONLINE_RULES:
+    import rules_online as _RULES
+else:
+    import rules_offline as _RULES
+
+
+def _extra_battle_bonus(conn):
+    """本场胜利的模式追加奖励 -> (items, currency, display_items)。
+
+    离线版由 rules_offline 返回空；在线版由 rules_online 计算。
+    """
+    try:
+        return _RULES.extra_battle_bonus(conn)
+    except Exception as e:                      # noqa: BLE001
+        _log("! [奖励] 追加奖励计算失败：%s %s"
+             % (type(e).__name__, e))
+        return {}, {}, {}
+
+
+def tower_clear_drops(conn, tower, detail=None):
+    """无限之塔通关掉落（正常攻略 / 自动攻略共用，2026-11-02 用户要求一致）。
+
+    正常攻略在 battle_reward 里调用；自动攻略（wipeOut）在
+    endless_tower._wipe_out 里调用同一函数，避免两套掉落不一致：
+      * 现有 itemdrop 池（_rRewardTextId 86101…）roll 1 格；
+      * 按层说明追加一次判定：1-70 层回路 10%，71-200 层制覇者券/
+        真・制覇者券 10%（2026-11-02 晚三类统一改为 10%）；
+      * reward_overrides 的「无限之塔」追加物品/米拉。
+    返回 {"currency": {}, "items": {}, "roles": {}}，由调用方发放入账。
+    """
+    out = {"currency": {}, "items": {}, "roles": {}}
+    try:
+        import endless_tower as ET
+        tw = int(tower or 0)
+        row = ET.floor_row(tw)
+        did = int(row.get("drop_id") or 0)
+        if did:
+            got = roll_itemdrop_into(did, out)
+            if detail is not None and got:
+                detail.append("无限之塔第%s层掉落池 %s -> %s"
+                              % (tw, did, got))
+        iid = ET.roll_normal_drop(tw)
+        if iid:
+            out["items"][iid] = out["items"].get(iid, 0) + 1
+            if detail is not None:
+                rate = ET.normal_drop(tw)[1]
+                detail.append("无限之塔第%s层追加掉落 %s（%.0f%% 命中）"
+                              % (tw, iid, rate * 100))
+        # wa244：奖励编辑器「无限之塔」追加物品/米拉。
+        import reward_overrides as RO
+        RO.merge_into(out["items"], "tower", tw)
+        RO.grant_currency(conn, "tower", tw, tag="无限之塔")
+    except Exception:
+        pass
+    return out
+
+
 def battle_reward(conn):
     """战斗胜利结算（幂等由调用方保证）。
 
@@ -1261,21 +1587,28 @@ def battle_reward(conn):
             drops["items"][112] = drops["items"].get(112, 0) + _MIRA_KILL_KEYS
         detail.append("role %s exp+%s %s" % (rid, e, se))
 
-    # 无限之塔（2026-10-21）：每层「【ドロップ】…」预览 = endless_tower
-    # _rRewardTextId 同时作 itemdrop 池 id（86101…）。每次通关抽 1 格
-    # （等概率；86101 有 5 格 → 各 20%，第 5 格再进 28012 池）。
-    # 之前的实现完全没滚这个池 → 用户报"说明里的物品没有正常掉落"。
+    # 2026-10-27 用户第 7 条：日版本セピス探索地（instance 124-130，
+    # 「○セピスの日ドロップUP」）战斗掉落的耀晶片也必须是平时的 2 倍。
+    # 破坏箱/采掘已在 dungeon 里双倍；战斗结算这条此前漏掉（实机 14:30
+    # 風日版本 6 只怪只给 138 = 23×6，未翻倍）。
+    try:
+        import event_dungeon as _ED7
+        if int(conn.state.get("dungeon_instance") or 0) in _ED7.DAY_INSTANCES \
+                and sepiths:
+            _before7 = dict(sepiths)
+            sepiths = {t: int(n) * 2 for t, n in sepiths.items()}
+            detail.append("セピスの日 2×：%s → %s" % (_before7, sepiths))
+    except Exception:
+        pass
+
+    # 无限之塔（2026-11-02）：正常攻略与自动攻略共用同一掉落函数。
+    # 现有 itemdrop 池（86101…）roll 1 格 + 按层说明追加判定
+    # （1-70 层回路 10% / 71-200 层制覇者券・真・制覇者券 10%）
+    # + reward_overrides。
     _tw = int(conn.state.get("tower_battle") or 0)
     if _tw:
         try:
-            import endless_tower as _ET
-            _trow = _ET.floor_row(_tw)
-            _did = int(_trow.get("drop_id") or 0)
-            if _did:
-                _got = roll_itemdrop_into(_did, drops)
-                if _got:
-                    detail.append("无限之塔第%s层掉落池 %s -> %s"
-                                  % (_tw, _did, _got))
+            merge_into(drops, tower_clear_drops(conn, _tw, detail))
         except Exception:
             pass
 
@@ -1305,6 +1638,13 @@ def battle_reward(conn):
     except Exception:
         pass
 
+    # 飞行船舱室加成（船員室 / 七耀教会等的"戦闘ボーナス経験値"和"セピス"，百分点）
+    try:
+        import airship_bonus as _AB
+        total_exp, sepiths = _AB.apply_battle_bonus(conn, total_exp, sepiths)
+    except Exception:
+        pass
+
     # 我方全员拿全额经验（后发/助っ人同额；本 mock 没有替补）
     members = list(B.player_starter_roles(conn)) + list(B.bench_roles(conn))
     # 大师石英 XP（2026-10-12）：每胜 +30 给装备中的主石英（存 item.attr.xp，
@@ -1322,7 +1662,14 @@ def battle_reward(conn):
         # 第二条 = 主石英（客户端 ResultData 无条件读 exp[1]，必须给；
         # old_lv/new_lv 我们不做等级曲线（attrs.enhancement 那条），保持 1/1
         # → 不弹「マスタークォーツLvup」注记；exp = 本场石英经验加成）
-        g = mq.get("role-local-%s" % rid)
+        # ★ 2026-11-01：award_battle_master_xp 按实例 uid 记账（#serial /
+        #   role_uid_override），这里必须用同一 key，否则结果面板恒 0。
+        try:
+            import player_data as _PDMQ
+            _mq_uid = _PDMQ.base_uid_of(conn, int(rid))
+        except Exception:
+            _mq_uid = "role-local-%s" % rid
+        g = mq.get(_mq_uid)
         mq_gain = (g[1] - g[0]) if g else 0
         exps[str(order)] = [
             {"old_lv": old, "new_lv": new, "exp": total_exp},
@@ -1388,6 +1735,30 @@ def battle_reward(conn):
                 detail.append("角色掉落 %s（新 %d / 複製体 %d）"
                               % (_gain_roles, len(_new_roles),
                                  len(_dupe_roles)))
+    # ---- 2026-10-30 用户指定追加奖励 ----
+    # 塔/训练/大乱斗的 BC 与推荐状：真实发放的物品进 drops（随结算发），
+    # BC 直接进货币账；BC 展示道具只进返回 JSON，不发放（见 helpers）。
+    _bonus_items, _bonus_curr, _bonus_disp = {}, {}, {}
+    try:
+        _bonus_items, _bonus_curr, _bonus_disp = _extra_battle_bonus(conn)
+    except Exception as _be:
+        _log("! [奖励] 追加奖励计算失败：%s %s"
+             % (type(_be).__name__, _be))
+    for _iid, _n in _bonus_items.items():
+        drops["items"][_iid] = drops["items"].get(_iid, 0) + int(_n)
+        # 掉落发放循环在本段之前已跑过，追加物品在这里单独入账
+        try:
+            IT.grant(conn, _iid, int(_n))
+        except Exception as _ie:
+            _log("! [奖励] 追加物品 %s x%s 发放失败：%s %s"
+                 % (_iid, _n, type(_ie).__name__, _ie))
+    for _cid, _n in _bonus_curr.items():
+        if _n:
+            C.grant(conn, _cid, int(_n))
+            detail.append("追加奖励：货币 %s +%s" % (_cid, _n))
+    if _bonus_items:
+        detail.append("追加奖励：物品 %s" % _bonus_items)
+
     _log("> [战斗] 结算：exp+%s（每人）| %s | 掉落 %s | %s"
          % (total_exp, result_summary({"currency": sepiths, "items": {},
                                        "roles": {}}),
@@ -1398,8 +1769,11 @@ def battle_reward(conn):
     except Exception:
         pass
 
+    _out_items = {str(k): v for k, v in drops["items"].items()}
+    for _iid, _n in _bonus_disp.items():      # BC 展示道具（不发放）
+        _out_items[str(_iid)] = _out_items.get(str(_iid), 0) + int(_n)
     return {
-        "items": {str(k): v for k, v in drops["items"].items()},
+        "items": _out_items,
         "sepiths": {str(k): v for k, v in sepiths.items()},
         "exps": exps,
         "death": 0,

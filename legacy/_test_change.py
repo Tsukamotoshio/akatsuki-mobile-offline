@@ -35,7 +35,10 @@ print("role_hp after:", st["role_hp"])
 assert st["role_hp"] == [404, 999, 646, 605, 247, 221]
 assert st["cp"] == {1: 130, 4: 80}, st["cp"]
 print("atb after:", st["atb"])
-assert st["atb"][1] == [1, 12.0, 40] and st["atb"][2] == [4, 11.0, 30]
+# wa242：_swap_orders 现在统一走 _normalize_atb（队首 delay=0 + 追加 tie 位），
+# 并在没有完整身份映射时对调 SPD。延迟/SPD 仍按旧语义跟角色走。
+assert st["atb"] == [[0, 15.0, 0, 0], [1, 12.0, 20, 2],
+                     [4, 11.0, 10, 1]], st["atb"]
 
 # 取消路径（target=-1）：mode 0，账本不动
 c2 = FakeConn({"role_hp": [1, 2, 3, 4, 5], "atb": [[0, 10.0, 0], [1, 11.0, 1]]})

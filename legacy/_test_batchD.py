@@ -114,7 +114,10 @@ for mod, u32, s32, strs in c2.pushes:
                 if it.get("skill") == B.PLAYER_ATK_SKILL:
                     found = it
                 elif it.get("skill") == 100000:      # battle_at：AT UP 附加演出
-                    post = it
+                    # wa215 起 100000 也用于 CP 飘字；AT UP 那条带 status
+                    _ai = (it.get("attackees_info") or {}).get("0") or {}
+                    if _ai.get("status"):
+                        post = it
 assert found, "未找到攻击演出包（225）"
 # 主攻击的 attackees_info 只能有真正的目标（不能把出手者卷进来，否则
 # 客户端让出手者播受击动作、飞道具会朝自己演 —— 爆雷符实机症状）

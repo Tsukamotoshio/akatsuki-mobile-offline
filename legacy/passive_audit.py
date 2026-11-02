@@ -62,15 +62,19 @@ _HANDLER_NOTES = {
 }
 
 # 已知「接了但没完全建模」的 case / 属性
-_PARTIAL_CASES = {
-    512: "HP 上限：battle.py 只有公会设施处理；玩家被动/M 效果路径未接",
-    514: "EP 上限：同上",
-}
+# ③⁸⁸（2026-10-23）：512/514 MaxHP/MaxEP 已接玩家被动/Command 全队，
+# 且属性类限时状态会按持有者行动结束计时 → 从「部分」移除。
+_PARTIAL_CASES = {}
 _PARTIAL_ATTRS = {
     # 2026-10-22 wa179：DEX(12)/AGL(13)/HIT(15)/MISS(17) 已经进入
     # battle.hit_chance_percent（_hit_attr 会叠加 _attr_mods），不再标部分。
-    11: "MOV：属性面板已同步；战斗移动范围/走位未按 MOV 扣减",
-    19: "CRIT：会心率走 case678；属性 19 本身未接入",
+    # 2026-10-23 ③⁸⁸：CRIT(19) 的 case538/678 已在 _passive_fx_build 进
+    # fx["crit"]、_combat_status_mods 进 crit_rate（伤害公式与观察面板都
+    # 生效），不再算"部分"。
+    # 2026-10-23 ③⁸⁹：MOV(11) 已实装——224 把属性推给客户端后
+    # RoleData.Mov → BattleRoleProperty.Mov → 客户端 A* 移动范围/路径；
+    # 服务器 _skill_move_to 按 MOV 走位、on_player_move 用切比雪夫距离
+    # 兜底校验（超出 MOV 原地）。
     32: "LUCK：未建模",
 }
 
@@ -252,7 +256,7 @@ class _HandlerScanner(ast.NodeVisitor):
             nm = t.id
             up = nm.upper()
             # 2026-10-22 wa179：以前只认 `ast.Dict`，漏掉了
-            #   STATUS_DOT_PCT = {1046:6, 1047:8}       （DoT）
+            #   STATUS_DOT_PCT = {1046:5, 1047:6, 1048:7}（DoT）
             #   _DEBUFF_CASES = set([...1043/1046/1047...])（set-literal）
             # 导致毒/炎伤/黑暗被误判"未建模"。现在 dict / set/list/tuple
             # 字面量、以及 set([...]) 调用都按 case 集合收录。
@@ -459,11 +463,19 @@ def classify_status(status_id, case, params):
             note = _PARTIAL_ATTRS[attr]
         else:
             state = IMPL
+    elif int(case) == 1:
+        # 2026-10-25 wa249：アースグロウ(10302/10303) / メルティライズ(10301)
+        # 是「每回合 HP10% / CP+10」的持续回复，已在 _status_tick 结算；
+        # 其余 case 1 仍是纯图标/占位。
+        if int(status_id) in (10301, 10302, 10303) or special:
+            state = IMPL
+            note = ("case 1 持续回复（HP10%/回合 或 CP+10/回合）"
+                    if not special else "特殊 status id 已单独处理")
+        else:
+            state = DISPLAY
+            note = "case 1 = Basic（无战斗数值；图标/占位/由技能名规则处理）"
     elif useful:
         state = IMPL
-    elif int(case) == 1:
-        state = DISPLAY
-        note = "case 1 = Basic（无战斗数值；图标/占位/由技能名规则处理）"
     else:
         state = UNMODELED
     if special and state != UNMODELED:

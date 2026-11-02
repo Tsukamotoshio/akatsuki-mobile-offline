@@ -56,7 +56,11 @@ def setup(rid, sid):
 # C1：1081 被击侧吸收 10%
 c = setup(1805, 12274)
 fx = B._fx_role(c, 0) or {}
-assert int(fx.get("hurt_convert") or 0) == 10, fx
+# wa244：12274 是「味方全体」Passive → 非属性效果改记 aura（队友也吃）。
+# 有效值 = 个人 fx + 队伍光环。
+_pt = B._fx_party_at(c, 0)
+assert int(fx.get("hurt_convert") or 0) + int(
+    _pt.get("hurt_convert") or 0) == 10, (fx, _pt)
 assert int(fx.get("lifesteal") or 0) == 0, fx
 d, procd = B._apply_player_damage(c, 0, 100, magic=False,
                                   reacquire=False)

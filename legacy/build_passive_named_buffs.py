@@ -64,20 +64,30 @@ _BS_DELTA = {
     "風の導き": {"action_end_cp": 30},
 }
 
-# 狂気（アイリ 142521-4）：add 只有伤害+100/300/500/700，狂気本体
-# 全在文本里。这里补数值部分；ステルス/領域貫通仍不建模。
+# 狂気（アイリ）：add 只有伤害+100/300/500/700，狂気本体全在文本里。
+# 这里补数值部分；ステルス/領域貫通 由 battle 侧处理。
+# 142521-4（味方全体被动）战斗开始发狂気；142511-4（自身被动）只在
+# ブレードメイデン 使用 / 回避成功 时发（不写进 sources，避免开场误发）。
 # sid -> (被伤害减少无视%, 追撃概率%)
 _KYOKI = {
+    "142511": (40, 40),
+    "142512": (60, 60),
+    "142513": (80, 80),
+    "142514": (100, 100),
     "142521": (40, 40),
     "142522": (60, 60),
     "142523": (80, 80),
     "142524": (100, 100),
 }
+_KYOKI_BATTLE_START = ["142521", "142522", "142523", "142524"]
 
 
 def _kyoki_effects(ignore, chance):
     return {
         "dmg_reduce_ignore": ignore,
+        # 領域貫通（地/水/火/風/時/空）——本服没有领域系统，数值保留，
+        # battle 侧只写日志；实际减伤无视仍由 dmg_reduce_ignore 执行。
+        "domain_pierce": ignore,
         "pursuit": {"chance": chance, "hits": 6, "stat": 13,
                     "mult": 3600, "cp": 10},
     }
@@ -234,7 +244,7 @@ def main():
             out[key]["battle_start_effects"] = eff
     # 狂気：A-E 是字母编号的内容行，通用解析器只认「・」行；
     # 单独建表（142521-4 的差异只在无视减伤/追撃概率）。
-    _ks = sorted(_KYOKI)
+    _ks = sorted(_KYOKI_BATTLE_START)
     _base = _kyoki_effects(*_KYOKI[_ks[0]])
     out["狂気"] = {
         "name": "狂気", "turns": 2, "level": 1,
@@ -242,8 +252,33 @@ def main():
         "skill": None, "effects": _base,
         "sources": _ks,
         "source_effects": {sid: _kyoki_effects(*_KYOKI[sid])
-                           for sid in _ks},
+                           for sid in sorted(_KYOKI)},
     }
+    # ③⁸⁴ 具名 buff 的战斗状态图标：design_6 status 190001-190070
+    # （tools/skillfix/build_passive_icons.py 生成；case=Basic、无效果）
+    # ③⁸⁵ Command 具名 debuff：数据在 command_named_buffs.json，
+    # 触发/目标/数值由 battle._command_named_* 使用。
+    _cmd_path = os.path.join(HERE, "command_named_buffs.json")
+    if os.path.exists(_cmd_path):
+        with io.open(_cmd_path, encoding="utf-8") as f:
+            _cmd = json.load(f)
+        out.update(_cmd)
+        print("command named buffs: %d 个已合并" % len(_cmd))
+    _icon_path = os.path.join(HERE, "passive_icon_status.json")
+    if os.path.exists(_icon_path):
+        with io.open(_icon_path, encoding="utf-8") as f:
+            _icons = json.load(f)
+        _hit = 0
+        for key, ent in out.items():
+            ic = _icons.get(key)
+            if not ic:
+                continue
+            ent["icon_status"] = int(ic["status"])
+            ent["icon_sprite"] = ic.get("sprite") or ""
+            ent["icon_sprite_id"] = int(ic.get("sprite_id") or 0)
+            _hit += 1
+        print("passive icon: %d/%d 个具名 buff 已配图标"
+              % (_hit, len(out)))
     with io.open(OUT, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=1, sort_keys=True)
     print("passive_named_buffs.json：%d 个具名 buff -> %s"

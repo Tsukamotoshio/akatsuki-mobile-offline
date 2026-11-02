@@ -137,5 +137,38 @@ for _rk in range(1, 130):        # 覆盖全部区间名次（含曾出 601/602 
 print("7) 机器人池 ok：%d 个 id 全部有效；名次 1-129 全量可配对"
       % len(A.ROBOT_ROLE_POOL))
 
+# ---- 8) 失效大会队伍自愈（wa243：编成界面退不出来）-------------------
+# 保存的 arena.team 指向已删除角色（测试阵容删除/解雇）时，旧 _my_team
+# 返回空 → 786 的 ateams 空 → 客户端 UIColosseumTeamEditor.Init 的
+# nowTeam[0] 越界 → 编成界面卡住。现在必须用出战队补足。
+for _state, _want in (
+        ({"roles_owned": [2505, 302, 1606, 62006],
+          "deploy": [2505, 302, 1606, 62006],
+          "arena": {"season": 1, "team": ["role-local-99999"]}}, 4),
+        ({"roles_owned": [2505, 302], "deploy": [],
+          "arena": {"season": 1, "team": ["role-local-88888"]}}, 2)):
+    _c = FakeConn(_state)
+    _tm = A._my_team(_c)
+    assert len(_tm) == _want, (_tm, _want)
+    assert all(u and r for u, r in _tm), _tm
+    # 保存项全部失效 → 只清掉坏项，不把补足出来的临时队伍写回。
+    assert _c.state["arena"]["team"] == [], _c.state["arena"]
+    _c.pushes.clear()
+    H.h_arena(_c, [[272]], [], [], [])
+    _p786 = [p for p in _c.pushes if p[1][0][0] == 786][-1]
+    _info = json.loads(_p786[3][0][0])
+    assert len(_info.get("ateams") or {}) == _want, _info
+
+# 玩家故意保存的 2 人队：显示补足 4 人，但存档里仍是 2 人。
+_c = FakeConn({"roles_owned": [2505, 302, 1606, 62006],
+               "deploy": [2505, 302, 1606, 62006],
+               "arena": {"season": 1, "team": ["role-local-2505",
+                                               "role-local-302"]}})
+_tm = A._my_team(_c)
+assert len(_tm) == 4, _tm
+assert _c.state["arena"]["team"] == ["role-local-2505",
+                                    "role-local-302"], _c.state["arena"]
+print("8) 失效大会队伍自愈 ok（坏项清理；2 人队不被静默补成 4 人）")
+
 print()
-print("ALL OK — 武術大会全流程通过")
+print("ALL OK — 武術大会全流程通过（1-8）")

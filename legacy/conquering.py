@@ -21,6 +21,7 @@ import random
 
 import game_server as GS
 import rpc_ids as R
+import server_config as SC
 
 _STAGES = 9
 _TEAM_CREDIT = 3            # 每队出击 3 回（text 2432）
@@ -227,15 +228,17 @@ def _ensure_enemies(conn, reroll=False):
 # Sync / 战斗
 # ---------------------------------------------------------------------------
 def _team_uids(conn, idx):
-    """第 idx 队（0 基）的 uid 列表：默认从前线/替补/持有的角色顺序切。"""
-    import player_data as PD
+    """第 idx 队（0 基）的 uid 列表；**未编成时为空**。
+
+    ★ 2026-10-26 用户实报（截图）：从没进过《試練の道》，克罗艾却被
+      训练界面提示「このキャラクターは《試練の道》挑戦中です。」（文本
+      1216），不能当训练素材。根因就是这里：旧实现没有编成记录时自动
+      从前 12 个持有角色里切 3 队，客户端 `IsRoleAttendingConquering`
+      读 `team_data.oriRoleUIDs` → 前 12 人全被判成"编成中"。
+      官方语义：只有玩家实际编成/出击的队伍才锁定角色，所以默认必须为空。
+    """
     st = _st(conn)
-    key = str(idx + 1)
-    if (st.get("teams") or {}).get(key):
-        return list(st["teams"][key])
-    inst = list(PD.role_instances(conn))
-    seg = inst[idx * 4:(idx + 1) * 4]
-    return [u for _p, u, _r in seg]
+    return list((st.get("teams") or {}).get(str(idx + 1)) or [])
 
 
 def _sync_json(conn):
@@ -471,7 +474,19 @@ def handle(conn, u32, u64, s32, strs):
         if cred <= 0:
             _reply(conn, 19, rid_req, 1)
             return
-        if not (1 <= stage <= _STAGES):
+        if not (1 <= stage <= _STAGES) or not (1 <= team <= 3):
+            _reply(conn, 19, rid_req, 1)
+            return
+        # 线上安全：不能跳过未通关的关卡直接打高关（否则可领后面关卡的奖励）。
+        if SC.ONLINE_RULES and stage > int(st.get("stage") or 0) + 1:
+            GS.log("! [试炼] 跳关出击被拒：stage=%s 当前进度=%s"
+                   % (stage, st.get("stage")))
+            _reply(conn, 19, rid_req, 1)
+            return
+        # 没有编成记录时不能出击（_team_uids 现在默认空）；
+        # 客户端 GetConqueringTeamRolesClone 也读同一份 team_data。
+        if not _team_uids(conn, team - 1):
+            GS.log("! [试炼] 第 %s 队未编成，拒绝出击" % team)
             _reply(conn, 19, rid_req, 1)
             return
         _reply(conn, 19, rid_req, 0, stage)
@@ -486,6 +501,15 @@ def handle(conn, u32, u64, s32, strs):
         if 1 <= rwid <= len(enemies):
             gid = int(enemies[rwid - 1].get("gift_box") or 0)
         gift_json = '{"currency":{},"item":{},"role":{}}'
+        # 线上安全：只能领取**已经通关**的关卡奖励。旧实现只要 rwid 没领过
+        # 就发礼盒，改包可以直接把 9 关奖励全领走。
+        cleared = int(st.get("stage") or 0)
+        if SC.ONLINE_RULES and (rwid < 1 or rwid > cleared):
+            GS.log("! [安全] 试炼奖励 %s 未通关（进度 %s）-> 拒绝"
+                   % (rwid, cleared))
+            conn.push(R.C_CONQUERING, uint32=[[21], [0, rwid, 0]],
+                      uint64=[[rid_req]], strings=[[gift_json]])
+            return
         if rwid not in (st.get("claimed") or []):
             st.setdefault("claimed", []).append(rwid)
             if gid:
@@ -533,8 +557,9 @@ def handle(conn, u32, u64, s32, strs):
         for i in range(3):
             raw = lists[i] if i < len(lists) else ""
             uids = [u for u in str(raw).split(",") if u]
-            if uids:
-                st.setdefault("teams", {})[str(i + 1)] = uids
+            # ★ 2026-10-26：空列表也要写入（清空队伍/取消编成），
+            #   否则客户端移除角色后服务器仍保留旧 UID → 训练界面继续锁人。
+            st.setdefault("teams", {})[str(i + 1)] = uids
         data = {"team_data": {
             str(i + 1): {
                 "id": i + 1,

@@ -7,16 +7,18 @@ wire（PlayerCurrency / CurrencyRpcClientCmdRT 考证）：
     Update json：单个 Currency（客户端按 type 替换后派发余额变化事件）
 CurrencyType：1=BC(Cash) 2=Cash_Real 16=Mira 32..38=七曜石 48=Friendship
 
-初值（2026-10-10 新档重置）：BC 保留 100 万；Mira(16) / 七曜石·耀晶片(32-38)
-归零（源端新号从零起步）；友情(48) 1000。
+初值（2026-10-26 用户要求新档从零）：BC(1) / 友情(48) 都为 0；
+Mira(16) / 七曜石·耀晶片(32-38) 归零（源端新号从零起步）。
+⚠️ 登录奖励第 1 天（group 2 gift 100001）本身含 BC 150 + レインボーみっしぃ，
+领奖后余额/角色会增加——那是奖励，不是初始值。
 存档：conn.state["currencies"] = {str(type): [amount_v, amount_r]}
 """
 import json
 
-_INIT = {1: 1000000, 16: 0}
+_INIT = {1: 0, 16: 0}
 for _t in range(32, 39):
     _INIT[_t] = 0
-_INIT[48] = 1000
+_INIT[48] = 0
 
 
 def _log(msg):
@@ -49,6 +51,16 @@ def _set(conn, ctype, value):
     st[str(ctype)] = [int(value), r]
 
 
+def paid(conn, ctype):
+    """有偿余额（存档第二位）。客户端 Currency.AmountCash 读 amount_r。
+
+    priceType=-4（有偿 BC）的持有量判定用；普通余额用 get()。
+    """
+    st = _store(conn)
+    v = st.get(str(ctype))
+    return int(v[1]) if isinstance(v, list) and len(v) > 1 else 0
+
+
 def _currency_json(conn, ctype):
     st = _store(conn)
     v = st.get(str(ctype))
@@ -56,6 +68,39 @@ def _currency_json(conn, ctype):
     return json.dumps({"type": int(ctype), "amount_r": r,
                        "amount_v": get(conn, ctype)},
                       ensure_ascii=False, separators=(",", ":"))
+
+
+STARTER_BC_GRANT = 1000000
+STARTER_FRIEND_GRANT = 1000
+
+
+def reclaim_starter_grant(conn):
+    """回收 2026-10-10 模板误带的 100 万 BC / 1000 友情（一次性）。
+
+    只在线服调用；不足 100 万/1000 的按 0 计（已花掉的部分不追成负数）。
+    标记写入存档，避免每次登录重复扣。
+    """
+    if conn.state.get("starter_grant_reclaimed_v1"):
+        return 0
+    st = conn.state.setdefault("currencies", {})
+    changed = 0
+    for key, amount in (("1", STARTER_BC_GRANT),
+                        ("48", STARTER_FRIEND_GRANT)):
+        raw = st.get(key)
+        if raw is None:
+            continue
+        if isinstance(raw, list):
+            value = int(raw[0] or 0) if raw else 0
+            amount_r = int(raw[1] or 0) if len(raw) > 1 else 0
+        else:
+            value = int(raw or 0)
+            amount_r = 0
+        new = max(0, value - amount)
+        if new != value:
+            st[key] = [new, amount_r]
+            changed += 1
+    conn.state["starter_grant_reclaimed_v1"] = True
+    return changed
 
 
 def payload(conn):

@@ -76,10 +76,17 @@ def make_conn(mob_role=100128, hp=7000.0, spd=16.0, atk=9301):
     return c
 
 
-def attack(c, caster_order, target_orders, skill_id):
+def attack(c, caster_order, target_orders, skill_id, point=None):
+    # 101 第 4 个串 = 客户端点击的目标格（CurrTile）。默认按目标当前位置，
+    # 和真实客户端一致（wa213 起击退/牵引会用它同步 enemy_pos）。
+    if point is None:
+        point = {"x": 8, "y": 8}
+        if target_orders and B._is_enemy(c, target_orders[0]):
+            _px, _py = B._enemy_pos(c, target_orders[0])
+            point = {"x": int(_px), "y": int(_py)}
     strs = [json.dumps([caster_order + 1]),
             json.dumps([t + 1 for t in target_orders]),
-            json.dumps(skill_id), json.dumps({"x": 8, "y": 8})]
+            json.dumps(skill_id), json.dumps(point)]
     return B.on_player_attack(c, strs)
 
 
@@ -250,12 +257,14 @@ print("S9 隐身旗标 213 OK")
 # S10 牵引（③⁶⁷续7，用户："莉夏的龙爪应该有牵引的效果"）：
 #   132211 龙爪斬 _kbDistance=-3 → attackees_info[].new_position 把敌人
 #   沿 施法者→目标 连线拉 3 格；服务器 enemy_pos 账本同步更新。
-c = make_conn()
+#   2026-10-25 用户第 3 条：3x3 大怪免疫被动位移 → 用 1x1 的 100204。
+c = make_conn(mob_role=100204)
 efo = B.enemy_first_order(c)
 assert B._kb_distance_of(132211) == -3
 assert B._kb_distance_of(132231) == 1            # 正值（击退）暂不发载荷
 c.state.setdefault("enemy_pos", {})[str(efo)] = (12, 12)
-# 施法者 order0 落在 (8,10)（部署表）→ 连线方向 (-1,-1)，3 步到 (9,9)
+# 施法者 order0 落在 (8,10)（部署表）→ 连线方向 (-1,-1)。
+# 1x1 目标停在中心距离 1 → (9,9)。
 assert B._kb_destination(c, 0, efo, -3) == (9, 9), \
     B._kb_destination(c, 0, efo, -3)
 assert attack(c, 0, [efo], 132211) is True
@@ -264,6 +273,6 @@ ai = info.get("attackees_info") or {}
 np_ = (ai.get(str(efo)) or {}).get("new_position")
 assert np_ == {"x": 9, "y": 9}, np_
 assert c.state["enemy_pos"][str(efo)] == (9, 9)
-print("S10 龙爪牽引 new_position OK")
+print("S10 龙爪牽引 new_position OK（1x1）")
 
 print("ALL OK")

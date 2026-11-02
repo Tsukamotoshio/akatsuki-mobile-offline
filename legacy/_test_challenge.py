@@ -87,24 +87,25 @@ assert [g["id"] for g in granted] == [403, 242, 261], "参加賞应为 403/242/2
 print("3) 结算 ok：total=+120（原始 120000/1000）rank=%s 参加賞=%s"
       % (st["rank"], granted))
 
-# ---- 4) BC 付费：官方阶梯 50→100→200→350→500 ------------------------------
-assert list(CH.PAID_BC_COSTS) == [50, 100, 200, 350, 500], CH.PAID_BC_COSTS
-assert [CH._paid_cost(i) for i in range(7)] == [50, 100, 200, 350, 500, 500, 500]
+# ---- 4) 2026-10-27 用户第 3 条：世界BOSS **不允许 BC 追加** --------------
+# 每天只有 3 次免费；即使客户端发 paid=1 也不扣 BC、不开战，回 text 155。
 c2 = FakeConn(copy.deepcopy(real))
 c2.state.pop("challenge", None)
-C._set(c2, 1, 0)
-H.h_challenge(c2, [[528]], [], [[1]], [])
-p = find(c2, 65535)
-assert p is not None and p[2][0][0] == 2557, "BC 不足应 65535[2557]"
 C._set(c2, 1, 500)
 H.h_challenge(c2, [[528]], [], [[1]], [])
-assert C.get(c2, 1) == 450, "第一次付费挑战应扣 50 BC（现 %s）" % C.get(c2, 1)
-assert c2.state["challenge"].get("paid") == 1
-# 784 的 cashCount = 下一次要花的 BC（不是已付费次数）
+p = find(c2, 65535)
+assert p is not None and p[2][0][0] == 155, "付费挑战应回 65535[155]: %s" % (p,)
+assert C.get(c2, 1) == 500, "BC 不允许被扣（现 %s）" % C.get(c2, 1)
+assert int(c2.state["challenge"].get("paid") or 0) == 0
+# 免费次数用尽后也不能付费：free=0 + paid=1 → 仍然拒绝
+c2.state["challenge"]["free"] = 0
+H.h_challenge(c2, [[528]], [], [[1]], [])
+assert C.get(c2, 1) == 500
+# 784 的 cashCount 恒 0（不再显示 BC 追加花费）
 H.h_challenge(c2, [[272]], [], [], [])
 p784 = find(c2, 784)
-assert p784[2][0][5] == 100, "第二次付费应显示 100BC: %s" % (p784[2][0],)
-print("4) BC 付费 ok（官方阶梯 50→100→200→350→500）")
+assert p784[2][0][5] == 0, "cashCount 应为 0: %s" % (p784[2][0],)
+print("4) 世界BOSS 仅免费 3 次：BC 追加被拒（65535[155]，cashCount=0）")
 
 # ---- 5) 529 reward_get → 785（2 int + **1 个字符串桶里 2 个字符串**）------
 # ③⁷⁹（2026-10-17 用户："世界BOSS的报酬领取点了没反应"）：客户端
@@ -125,23 +126,27 @@ print("5a) 未重置 → 529 只能拿空（参加賞走 786）")
 # ⑤-b 模拟周期边界：cycle 退一格，529 先 _tick 结算上一周期
 st5 = c.state["challenge"]
 st5["cycle"] = 0               # 远早于当前周期 → 保证 _tick 会结算
-st5["total"] = 120000          # 上一周期成绩
+st5["total"] = 2999            # 上一周期成绩（新シェア最低档 3000，未达成）
 st5["guild_total"] = 120000
 H.h_challenge(c, [[529]], [], [], [])
 p = find(c, 785)
 assert p is not None and len(p[2][0]) == 2, "785 布局"
 assert len(p[3]) == 1 and len(p[3][0]) == 2, "785 必须是 1 桶 2 字符串: %s" % (p[3],)
-# 120000 伤害：シェア(3.6M 起)未达成 → "[]"；ギルド档 20k/40k/80k/120k 达成
+# 2999 分：シェア最低档 3000 未达成 → "[]"；ギルド档 300…8000 全达成
 # ⚠️ ③⁷⁹b：必须是 Lua 表式**数组**（[[…]]）——对象形式会被客户端
 # LuaTableConverter 的嵌套 List 分支 throw（实机 "decode json error"）。
-assert p[3][0][0] == "[]", "120000 伤害不该有シェア奖励: %s" % p[3][0][0]
+assert p[3][0][0] == "[]", "2999 分不该有シェア奖励: %s" % p[3][0][0]
 guild_tables = json.loads(p[3][0][1])
 assert isinstance(guild_tables, list) and guild_tables, guild_tables
 guild_granted = guild_tables[0]
 assert guild_granted and all(g["id"] not in (61, 62, 63)
                              for g in guild_granted), guild_granted
 # 785 的两个 int = 上一周期的成绩（不是清零后的本周期）
-assert [int(x) for x in p[2][0]] == [120000, 120000], p[2][0]
+assert [int(x) for x in p[2][0]] == [2999, 120000], p[2][0]
+# 2026-11-02：领取奖励必须即时推 145（BackpackChange），否则客户端背包/
+# 鉴定栏要重启后才显示（世界BOSS 玩家实报）。
+assert any(x[0] == R.C_BACKPACK and x[1] and x[1][0] and x[1][0][0] == 145
+           for x in c.pushes), "529 领取必须推 145 刷新背包/鉴定栏"
 # ③⁷⁹o：领取后必须立刻重推 784（rewardsGot=0），否则客户端按钮状态
 # （報酬受取灰 / 出撃可点）要退出面板再进才更新。
 p784b = find(c, 784)

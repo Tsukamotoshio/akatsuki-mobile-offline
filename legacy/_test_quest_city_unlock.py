@@ -77,6 +77,45 @@ p = sync_payload(c)
 assert p and "701" not in p["city_list"], p
 print("U4 OK：不传 quests 时保持原行为")
 
+# U6 2026-11-01：主线 102 可接 -> 只解锁接取城市 101，
+# 普通协会柜台行（city 401 アーデント）不得提前解锁
+c = FakeConn()
+c.state["visited_cities"] = [101]
+c.state["visited_maps"] = [101]
+H.send_exploration_sync(c, quests={"102": {"id": 102, "status": 2}})
+p = sync_payload(c)
+assert p and "401" not in p["city_list"], p
+assert p["city_list"].get("101") is True, p
+print("U6 OK：102 可接 -> 不提前解锁 401 アーデント")
+
+# U7 405 的接取地点就在 401 -> 可接时正常解锁
+c = FakeConn()
+c.state["visited_cities"] = [101]
+c.state["visited_maps"] = [101]
+H.send_exploration_sync(c, quests={"405": {"id": 405, "status": 2}})
+p = sync_payload(c)
+assert p and p["city_list"].get("401") is True, p
+print("U7 OK：405 可接 -> 解锁接取城市 401")
+
+# U8 进行中按当前步骤城市解锁：201 步4（出发/到达）带 101+201
+c = FakeConn()
+c.state["visited_cities"] = [101]
+c.state["visited_maps"] = [101]
+H.send_exploration_sync(
+    c, quests={"201": {"id": 201, "status": 3, "pending_step": 4}})
+p = sync_payload(c)
+assert p and p["city_list"].get("201") is True, p
+print("U8 OK：201 步4 -> 解锁当前步骤城市 201")
+
+# U9 103 可接（接取在 101）-> 不解锁 401
+c = FakeConn()
+c.state["visited_cities"] = [101]
+c.state["visited_maps"] = [101]
+H.send_exploration_sync(c, quests={"103": {"id": 103, "status": 2}})
+p = sync_payload(c)
+assert p and "401" not in p["city_list"], p
+print("U9 OK：103 可接 -> 不提前解锁 401")
+
 # U5 h_quest 256 登录同步 → 512 里含 607，且探索同步带 701
 import quests as Q
 _orig_vis = Q.visible_quests

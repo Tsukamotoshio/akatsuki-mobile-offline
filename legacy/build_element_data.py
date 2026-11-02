@@ -35,6 +35,16 @@ def main():
             "element": int(row.get('_element') or 0),
             "effect": int(row.get('_elementEffect') or 0),
         }
+    # 2026-10-25 用户提供的月曜BOSS数据：effect 289 的「幻」应为 150
+    # （design_2.element_effect 实表写的是 100）。覆盖只改 mock 服数据，
+    # 客户端情报卡通过 224 显示同一组值。
+    ovp = os.path.join(HERE, "element_overrides.json")
+    if os.path.exists(ovp):
+        with io.open(ovp, encoding="utf-8") as f:
+            ov = json.load(f)
+        for k, v in (ov or {}).items():
+            effects[str(int(k))] = [int(x) for x in v]
+        print("元素覆盖", ovp, len(ov or {}))
     out = {"effects": effects, "roles": roles}
     p = os.path.join(HERE, "element_data.json")
     with io.open(p, "w", encoding="utf-8") as f:

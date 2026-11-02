@@ -72,8 +72,13 @@ for _s32, strs in c2_pushes(c0, 225):
                 arr = json.loads(s)
                 for it in (arr if isinstance(arr, list) else []):
                     if isinstance(it, dict):
-                        for v in (it.get("attackees_info") or {}).values():
-                            assert not v.get("show_cp_diff"), v
+                        # 微笑发动的标记 = 出手者身上的 status 8057
+                        # （wa215 起 CP 飘字也走 100000，不能再用
+                        #  show_cp_diff 判断；其他被动 CP 变化是合法飘字）
+                        _ai = (it.get("attackees_info") or {}).get("0") or {}
+                        _ids = [int((x.get("status") or {}).get("id") or 0)
+                                for x in (_ai.get("status") or [])]
+                        assert 8057 not in _ids, _ids
 print("C1a OK：0 伤害（被弹开）不触发微笑（技能原文要求 '敵にダメージ'）")
 
 c = make_conn()
@@ -111,7 +116,10 @@ for s32, strs in c2_pushes(c, 225):
                     if it.get("skill") == skill:
                         infos.append(it)
                     elif it.get("skill") == 100000:   # AT UP 附加演出
-                        post = it
+                        # wa215 起 100000 也用于 CP 飘字；AT UP 那条带 status
+                        _ai = (it.get("attackees_info") or {}).get("0") or {}
+                        if _ai.get("status"):
+                            post = it
 assert infos, "未找到攻击演出包（225）"
 info = infos[-1]
 # ③⁸⁰ 続3：出手者**不能**进主攻击的 attackees_info（否则自己播受击动作）
