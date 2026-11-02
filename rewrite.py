@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """proxy.py 的消息改写：把 PC 版游戏服的消息改成日服手游 1.1.52 能读的样子（反之亦然）。
 
-消息编解码用原作者的 servers/titan.py（只读不改）。每个方向一个实例，
+消息编解码用原作者的 titan.py（legacy/ 里那份，只读不改）。每个方向一个实例，
 feed(消息类型, 包体) 返回要发出去的 [(消息类型, 包体)]：可以原样放行、改写、暂存（返回空）或拆成多条。
 一条消息里有多个 RPC 时拆成每条一个 RPC 逐个处理（客户端、服务器都按 RPC 逐个处理，拆开不影响语义）。
 
@@ -33,7 +33,7 @@ import json
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "servers"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "legacy"))   # 和旧实现用同一份编解码
 import titan as T          # noqa: E402
 import rpc_ids as R        # noqa: E402
 
