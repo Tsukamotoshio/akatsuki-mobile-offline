@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""proxy.py 的消息改写：把 PC 版游戏服的消息改成日服手游 1.1.52 能读的样子（反之亦然）。
+"""旧实现桥（legacy_bridge.py）的消息改写：把 PC 版旧实现的消息改成日服手游 1.1.52 能读的样子（反之亦然）。
+原来在转换代理 proxy.py 里，K2e 随代理删除搬到这里；每重写完一个模块，这里对应的改写就删掉。
 
 消息编解码用原作者的 titan.py（legacy/ 里那份，只读不改）。每个方向一个实例，
 feed(消息类型, 包体) 返回要发出去的 [(消息类型, 包体)]：可以原样放行、改写、暂存（返回空）或拆成多条。
@@ -9,11 +10,11 @@ feed(消息类型, 包体) 返回要发出去的 [(消息类型, 包体)]：可�
   - 角色同步（C_ROLE 513，DataSegment 分片）：RoleSyncData.deployment PC 是一套编成槽位表
     List<int>，手游是多套 List<List<int>>（补到 TEAM_SETS 套，其余用同一站位），另有 team_select（当前第几套，从 1 开始）
   - 队伍顺序 JSON：PC 是一套 [[前排×4],[后排×4]]，手游是多套 [[[前排],[后排]], …]。
-    PC 只存一套，代理让它始终存"当前选中的那套"（战斗按它开），各套缓存在 Shared.teams（只在本次连接有效）。
+    PC 只存一套，桥让它始终存"当前选中的那套"（战斗按它开），各套缓存在 Shared.teams（只在本次连接有效）。
     角色同步（513 最后一片的第二个字符串）：首次补到 TEAM_SETS 套（第 1 套是 PC 的，其余为空）；
     会话中途重推时保留缓存，只把 PC 那套写回当前套，team_select 给当前套号。
   - 编成套号从 1 开始数（手游 HandleServerEditTeam / HandleServerSelectTeam 都是 intargs[0] - 1）。
-    上行 SelectTeam（S_ROLE 263，参数 = 套号）：PC 的 263 是别的命令，代理记下套号、本地回 519；
+    上行 SelectTeam（S_ROLE 263，参数 = 套号）：PC 的 263 是别的命令，桥记下套号、本地回 519；
     这套非空就替手游发一条 258 同步给 PC，PC 的 514 应答吞掉。
     上行 EditTeam（S_ROLE 258）发的是当前那一套（单套 JSON，不带套号）：照转给 PC 保存。
     下行 514 EditTeam 应答：保持单套，intargs = [发出那条 258 时的套号]
@@ -22,7 +23,7 @@ feed(消息类型, 包体) 返回要发出去的 [(消息类型, 包体)]：可�
     好几条应答，所以每转发一个竞技场请求就紧跟一条带特殊 id 的心跳当"围栏"：服务器按顺序处理请求，
     围栏的心跳应答一到，前一个请求的应答就全发完了。围栏之前的竞技场应答都填这个请求的模式，围栏应答吞掉。
     784 sync_reply 手游要字符串 ≥7 个（PC 发 4 个），补空串
-  - 手游独有、PC 服务器不认识的请求由代理代答（Shared.replies）：S_BACKPACK 115 EnchantTimesReq → 116；
+  - 手游独有、PC 服务器不认识的请求由桥代答（Shared.replies）：S_BACKPACK 115 EnchantTimesReq → 116；
     手游独有模块的同步见 STUBS
   - 无限之塔同步（C_ENDLESS_TOWER 4098，命令在 sint32）：手游多读 3 个字符串（队伍数据），补 {} [] []
   - 训练活动同步（C_TRAINING_EVENT 17）：手游读 intArgs[0..1]，数据是 hiddenData / rewardData；
@@ -33,7 +34,7 @@ import json
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "legacy"))   # 和旧实现用同一份编解码
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "legacy"))   # 和旧实现用同一份编解码
 import titan as T          # noqa: E402
 import rpc_ids as R        # noqa: E402
 
@@ -68,22 +69,6 @@ STUBS = {
     (S_OFFLINE_REWARD, 1): (C_OFFLINE_REWARD, "i", 17, [0], [OFFLINE_REWARD_SYNC]),     # Sync
     (S_MALL, 1): (C_MALL, "s", 257, [1025], ['{"goods_dic":{}}']),                     # mall_sync：1025 = Success；JSON 字段名 goods_dic（JsonProperty 改了名）
 }
-
-
-def debug_injections():
-    """调试用（JPM_DEBUG=1）：环境变量 JPM_INJECT 指向的 JSON 文件存在时，读出来发给手游，然后删掉。
-    文件内容：[[下行哈希, uint32 桶, uint64 桶, sint32 桶, strings 桶], …]（桶用 null 表示省略）。"""
-    path = os.environ.get("JPM_INJECT")
-    if not path or not os.path.exists(path):
-        return []
-    try:
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-        os.remove(path)
-        return [(MSG_RPC, encode(*item)) for item in json.loads(text)]
-    except (OSError, ValueError, TypeError) as e:       # 写到一半、格式不对：跳过，不断连接
-        print("JPM_INJECT 读不了：%r" % e, flush=True)
-        return []
 
 
 def cmd_of(u32, s32):
@@ -176,13 +161,13 @@ class Shared:
         # 竞技场：[(模式, 围栏 id)]，队头是服务器正在应答的那个请求
         self.arena = collections.deque()
         self.next_fence = FENCE_BASE
-        # 代理自己回给手游的消息（手游独有、PC 服务器不认识的请求），由 proxy.py 发出
+        # 桥自己回给手游的消息（手游独有、PC 服务器不认识的请求），由 legacy_bridge.py 发出
         self.replies = []
         self.team_no = 1           # 手游当前选中的编成套号（从 1 开始）
         # 手游各套编成（单套 JSON，下标 = 套号 - 1），角色同步时填、保存时更新。
-        # PC 只存一套，代理让它始终存"当前选中的那套"，战斗按它开
+        # PC 只存一套，桥让它始终存"当前选中的那套"，战斗按它开
         self.teams = []
-        # 发给 PC 的 258 依次对应的 (套号, 是否代理自己发的)；PC 的 514 按顺序取
+        # 发给 PC 的 258 依次对应的 (套号, 是否桥自己发的)；PC 的 514 按顺序取
         self.team_saves = collections.deque()
 
 
@@ -233,7 +218,7 @@ class Downstream(Rewriter):
             saves = self.shared.team_saves
             no, silent = saves.popleft() if saves else (self.shared.team_no, False)
             if silent:
-                return []                               # 换套时代理替手游同步给 PC 的，手游没在等
+                return []                               # 换套时桥替手游同步给 PC 的，手游没在等
             if strs and strs[0] and strs[0][0] and 0 < no <= len(self.shared.teams):
                 self.shared.teams[no - 1] = strs[0][0]  # 以 PC 实际存下的为准（PC 拒绝保存时回原来那套）
             return [(mtype, encode(index, [[514], [no]], u64, s32, strs, head))]
