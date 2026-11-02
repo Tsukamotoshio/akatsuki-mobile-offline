@@ -1,0 +1,74 @@
+{
+ "160": {
+  "name": "ティア",
+  "text_id": 20160,
+  "power": 150,
+  "cost": 20,
+  "element": 2,
+  "target": 140,
+  "range_kind": 4
+ },
+ "161": {
+  "name": "ティアラ",
+  "text_id": 20161,
+  "power": 300,
+  "cost": 60,
+  "element": 2,
+  "target": 140,
+  "range_kind": 4
+ },
+ "162": {
+  "name": "ティアラル",
+  "text_id": 20162,
+  "power": 500,
+  "cost": 140,
+  "element": 2,
+  "target": 140,
+  "range_kind": 4
+ },
+ "165": {
+  "name": "アセラス",
+  "text_id": 20165,
+  "power": 300,
+  "cost": 160,
+  "element": 2,
+  "target": 180,
+  "range_kind": 4
+ },
+ "166": {
+  "name": "セラス",
+  "text_id": 20166,
+  "power": 150,
+  "cost": 50,
+  "element": 2,
+  "target": 180,
+  "range_kind": 4
+ },
+ "240": {
+  "name": "ブレス",
+  "text_id": 20240,
+  "power": 300,
+  "cost": 90,
+  "element": 4,
+  "target": 141,
+  "range_kind": 4
+ },
+ "241": {
+  "name": "ホーリーブレス",
+  "text_id": 20241,
+  "power": 500,
+  "cost": 260,
+  "element": 4,
+  "target": 144,
+  "range_kind": 4
+ },
+ "322": {
+  "name": "セレスティアル",
+  "text_id": 20322,
+  "power": 0,
+  "cost": 600,
+  "element": 6,
+  "target": 186,
+  "range_kind": 4
+ }
+}
