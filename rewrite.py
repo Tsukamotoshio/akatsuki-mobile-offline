@@ -7,10 +7,16 @@ feed(消息类型, 包体) 返回要发出去的 [(消息类型, 包体)]：可�
 
 已处理的差异（依据见 docs/findings/06-jp-mobile.md 和 docs/MVP开发计划.md 的 J4b 记录）：
   - 角色同步（C_ROLE 513，DataSegment 分片）：RoleSyncData.deployment PC 是一套编成槽位表
-    List<int>，手游是多套 List<List<int>>（补到 TEAM_SETS 套，其余用同一站位），另有 team_select（当前第几套）
+    List<int>，手游是多套 List<List<int>>（补到 TEAM_SETS 套，其余用同一站位），另有 team_select（当前第几套，从 1 开始）
   - 队伍顺序 JSON：PC 是一套 [[前排×4],[后排×4]]，手游是多套 [[[前排],[后排]], …]。
-    下行（513 最后一片的第二个字符串、514 EditTeam 应答）补到 TEAM_SETS 套（第 1 套是 PC 的，其余为空）；
-    上行 EditTeam（S_ROLE 258）只取第 1 套——PC 只存一套，第 2 套以后会丢，收到非空的会打警告
+    PC 只存一套，代理让它始终存"当前选中的那套"（战斗按它开），各套缓存在 Shared.teams（只在本次连接有效）。
+    角色同步（513 最后一片的第二个字符串）：首次补到 TEAM_SETS 套（第 1 套是 PC 的，其余为空）；
+    会话中途重推时保留缓存，只把 PC 那套写回当前套，team_select 给当前套号。
+  - 编成套号从 1 开始数（手游 HandleServerEditTeam / HandleServerSelectTeam 都是 intargs[0] - 1）。
+    上行 SelectTeam（S_ROLE 263，参数 = 套号）：PC 的 263 是别的命令，代理记下套号、本地回 519；
+    这套非空就替手游发一条 258 同步给 PC，PC 的 514 应答吞掉。
+    上行 EditTeam（S_ROLE 258）发的是当前那一套（单套 JSON，不带套号）：照转给 PC 保存。
+    下行 514 EditTeam 应答：保持单套，intargs = [发出那条 258 时的套号]
   - 竞技场（C_ARENA）：手游 Invoke 是 (uint, uint, List<int>, List<string>)，PC 少第二个 uint，
     这个 uint 是竞技场模式（ArenaMode：0 Normal、1 Ban；登录时两种各同步一次）。PC 对一个请求可能连推
     好几条应答，所以每转发一个竞技场请求就紧跟一条带特殊 id 的心跳当"围栏"：服务器按顺序处理请求，
@@ -62,6 +68,22 @@ STUBS = {
     (S_OFFLINE_REWARD, 1): (C_OFFLINE_REWARD, "i", 17, [0], [OFFLINE_REWARD_SYNC]),     # Sync
     (S_MALL, 1): (C_MALL, "s", 257, [1025], ['{"goods_dic":{}}']),                     # mall_sync：1025 = Success；JSON 字段名 goods_dic（JsonProperty 改了名）
 }
+
+
+def debug_injections():
+    """调试用（JPM_DEBUG=1）：环境变量 JPM_INJECT 指向的 JSON 文件存在时，读出来发给手游，然后删掉。
+    文件内容：[[下行哈希, uint32 桶, uint64 桶, sint32 桶, strings 桶], …]（桶用 null 表示省略）。"""
+    path = os.environ.get("JPM_INJECT")
+    if not path or not os.path.exists(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        os.remove(path)
+        return [(MSG_RPC, encode(*item)) for item in json.loads(text)]
+    except (OSError, ValueError, TypeError) as e:       # 写到一半、格式不对：跳过，不断连接
+        print("JPM_INJECT 读不了：%r" % e, flush=True)
+        return []
 
 
 def cmd_of(u32, s32):
@@ -156,6 +178,12 @@ class Shared:
         self.next_fence = FENCE_BASE
         # 代理自己回给手游的消息（手游独有、PC 服务器不认识的请求），由 proxy.py 发出
         self.replies = []
+        self.team_no = 1           # 手游当前选中的编成套号（从 1 开始）
+        # 手游各套编成（单套 JSON，下标 = 套号 - 1），角色同步时填、保存时更新。
+        # PC 只存一套，代理让它始终存"当前选中的那套"，战斗按它开
+        self.teams = []
+        # 发给 PC 的 258 依次对应的 (套号, 是否代理自己发的)；PC 的 514 按顺序取
+        self.team_saves = collections.deque()
 
 
 class Rewriter:
@@ -199,9 +227,16 @@ class Downstream(Rewriter):
             self.log("DEBUG C_ROLE cmd=%s u32=%s strs=%s" % (cmd, u32, [x[:80] for x in (strs[0] if strs else [])]))
         if index == R.C_ROLE and cmd == 513:
             return self.role_sync(head, strs)
-        if index == R.C_ROLE and cmd == 514 and strs and strs[0]:
-            strs[0][0] = team_to_mobile(strs[0][0])
-            return [(mtype, encode(index, u32, u64, s32, strs, head))]
+        if index == R.C_ROLE and cmd == 514:
+            # 手游：_team[intargs[0] - 1].SyncTeamOrder(strargs[0])，strargs[0] 是单套。
+            # 套号取发出那条 258 时的，不取现在的（等应答期间可能又换了套）
+            saves = self.shared.team_saves
+            no, silent = saves.popleft() if saves else (self.shared.team_no, False)
+            if silent:
+                return []                               # 换套时代理替手游同步给 PC 的，手游没在等
+            if strs and strs[0] and strs[0][0] and 0 < no <= len(self.shared.teams):
+                self.shared.teams[no - 1] = strs[0][0]  # 以 PC 实际存下的为准（PC 拒绝保存时回原来那套）
+            return [(mtype, encode(index, [[514], [no]], u64, s32, strs, head))]
         if index == R.C_TRAINING_EVENT and cmd == 17:
             # 手游的训练活动是另一套（hiddenData / rewardData，另有激活 / 失效命令），
             # PC 是 entranceData / purchaseData。先给空数据让同步不崩，玩法对接待做
@@ -237,7 +272,19 @@ class Downstream(Rewriter):
             return []
         self.role_parts.append(first[0] if first else "")
         if len(first) > 1 and first[1]:
-            self.role_team = team_to_mobile(first[1])
+            fmt = os.environ.get("JPM_TEAMFMT") if DEBUG else None     # 调试对照：single = 原样发 PC 的单套
+            if fmt == "single":
+                self.role_team = first[1]
+            else:
+                sh = self.shared
+                sets = [json.dumps(t, ensure_ascii=False, separators=(",", ":"))
+                        for t in json.loads(team_to_mobile(first[1]))]
+                if sh.teams:
+                    # 会话中途重推（抽卡、战斗结算等）：PC 存的是当前那套，其余几套用缓存，不清空
+                    sh.teams[sh.team_no - 1] = sets[0]
+                else:
+                    sh.teams = sets
+                self.role_team = "[" + ",".join(sh.teams) + "]"
         self.role_left -= 1
         if self.role_left > 0:
             return []
@@ -248,7 +295,9 @@ class Downstream(Rewriter):
             dep = [dep]
         if isinstance(dep, list) and dep:
             data["deployment"] = dep + [list(dep[0])] * (TEAM_SETS - len(dep))   # 其余几套用同一站位
-        data.setdefault("team_select", 0)          # RoleSyncData.teamSelect 的 JSON 名
+        # RoleSyncData.teamSelect（JSON 名 team_select）从 1 开始：手游做 TeamSelect = team_select - 1，
+        # 给 0 会变成 -1，主菜单 GetTeam(-1) 越界。首次同步是 1（PC 存的那套放在第 1 套）
+        data["team_select"] = self.shared.team_no
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         chunks = utf8_chunks(payload)
         if DEBUG:
@@ -259,6 +308,11 @@ class Downstream(Rewriter):
         for i, c in enumerate(chunks):
             last = i == len(chunks) - 1
             out.append((MSG_RPC, encode(R.C_ROLE, [[513], []], None, None, [[c, self.role_team if last else ""]], head)))
+        if DEBUG and os.environ.get("JPM_PROBE514") and self.role_team:
+            # 调试探测：同步后立刻发一条 514（第 1 套），看手游的 _team 这时有没有建好
+            first = json.dumps(json.loads(self.role_team)[0], separators=(",", ":"))
+            out.append((MSG_RPC, encode(R.C_ROLE, [[514], [1]], None, None, [[first]], head)))
+            self.log("DEBUG 同步后补发 514 探测")
         return out
 
 
@@ -298,7 +352,27 @@ class Upstream(Rewriter):
             self.shared.next_fence += 1
             self.shared.arena.append((mode, fence))
             return keep + [(mtype, encode(R.S_SESSION, [[HEARTBEAT_REQ]], [[fence]], None, None, head))]
+        if index == R.S_ROLE and cmd == 263:
+            # SelectTeam：参数 = 套号（从 1 开始）。PC 的 263 不是选队，本地回 519
+            sh = self.shared
+            no = u32[1][0] if len(u32) > 1 and u32[1] else 1
+            no = min(max(no, 1), TEAM_SETS)
+            sh.team_no = no
+            sh.replies.append((MSG_RPC, encode(R.C_ROLE, [[519], [no]], None, None, [[""]])))
+            self.log("选编成第 %d 套（代答 519）" % no)
+            team = sh.teams[no - 1] if 0 < no <= len(sh.teams) else ""
+            if not team or is_empty_team(json.loads(team)):
+                return []                               # 空套不同步，PC 留着原来那套
+            # 把这套同步给 PC，战斗按它开；PC 的 514 应答不转给手游
+            sh.team_saves.append((no, True))
+            return [(mtype, encode(R.S_ROLE, [[258]], None, None, [[team]], head))]
         if index == R.S_ROLE and cmd == 258 and strs and strs[0]:
-            strs[0][0] = team_to_pc(strs[0][0], warn=self.log)
+            # 手游只发当前那一套（单套）；PC 也只存一套，所以哪套都照转，重登后各套只剩最后选的那套
+            team = team_to_pc(strs[0][0], warn=self.log)
+            no = self.shared.team_no
+            if 0 < no <= len(self.shared.teams):
+                self.shared.teams[no - 1] = team
+            self.shared.team_saves.append((no, False))
+            strs[0][0] = team
             return [(mtype, encode(index, u32, u64, s32, strs, head))]
         return keep

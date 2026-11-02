@@ -103,6 +103,8 @@ async def pump(reader, key, src, arrow, rewriter, sink, reply_sink=None):
             del buf[:src_len + size]
             out += rewriter.feed(mtype, body)
         await sink.send(out)
+        if reply_sink is not None and RW.DEBUG:
+            rewriter.shared.replies += RW.debug_injections()
         if reply_sink is not None and rewriter.shared.replies:
             replies, rewriter.shared.replies = rewriter.shared.replies, []
             await reply_sink.send(replies)
