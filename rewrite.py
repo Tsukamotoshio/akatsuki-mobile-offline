@@ -7,9 +7,10 @@ feed(消息类型, 包体) 返回要发出去的 [(消息类型, 包体)]：可�
 
 已处理的差异（依据见 docs/findings/06-jp-mobile.md 和 docs/MVP开发计划.md 的 J4b 记录）：
   - 角色同步（C_ROLE 513，DataSegment 分片）：RoleSyncData.deployment PC 是一套编成槽位表
-    List<int>，手游是多套 List<List<int>>，另有 teamSelect（当前第几套）
+    List<int>，手游是多套 List<List<int>>（补到 TEAM_SETS 套，其余用同一站位），另有 team_select（当前第几套）
   - 队伍顺序 JSON：PC 是一套 [[前排×4],[后排×4]]，手游是多套 [[[前排],[后排]], …]。
-    下行（513 最后一片的第二个字符串、514 EditTeam 应答）包成一套；上行 EditTeam（S_ROLE 258）取第一套
+    下行（513 最后一片的第二个字符串、514 EditTeam 应答）补到 TEAM_SETS 套（第 1 套是 PC 的，其余为空）；
+    上行 EditTeam（S_ROLE 258）只取第 1 套——PC 只存一套，第 2 套以后会丢，收到非空的会打警告
   - 竞技场（C_ARENA）：手游 Invoke 是 (uint, uint, List<int>, List<string>)，PC 少第二个 uint，
     这个 uint 是竞技场模式（ArenaMode：0 Normal、1 Ban；登录时两种各同步一次）。PC 对一个请求可能连推
     好几条应答，所以每转发一个竞技场请求就紧跟一条带特殊 id 的心跳当"围栏"：服务器按顺序处理请求，
@@ -34,6 +35,9 @@ MSG_RPC = T.MSG_RPC
 CHUNK = 60000              # 重新分片的大小（字节，按 UTF-8 切，不切断字符）
 FENCE_BASE = 0x7E57_0000_0000_0000      # 围栏心跳的请求 id（远大于客户端自己的递增 id）
 HEARTBEAT_REQ, HEARTBEAT_REPLY = 16, 17
+DEBUG = bool(os.environ.get("JPM_DEBUG"))      # 设 JPM_DEBUG=1 打印角色模块的下行消息
+TEAM_SETS = 8              # 手游编成套数上限（PlayerRole.GetTeamSlotCount：基础 3，条件解锁最多 8）
+EMPTY_TEAM = [[None] * 4, [None] * 4]
 
 # 手游独有模块的 RPC 哈希（上行 = 手游→服，下行 = 服→手游；PC 的 rpc_ids.py 里没有）。
 # 上行来自 ServerRpc 反汇编，下行来自 ClientRpc.lookup；同一模块两者数值相近，按此配对
@@ -103,21 +107,30 @@ def encode(index, uint32, uint64, sint32, strings, head=b""):
 
 
 def team_to_mobile(text):
-    """PC 一套队伍 [[…],[…]] → 手游多套 [[[…],[…]]]；已经是多套、空串原样返回。"""
+    """PC 一套队伍 [[…],[…]] → 手游多套 [[[…],[…]], …]，补到 TEAM_SETS 套（其余为空队伍）。
+    界面会按可用套数逐个取（GetTeam），只给一套会越界。空串原样返回。"""
     if not text:
         return text
     v = json.loads(text)
     if isinstance(v, list) and v and isinstance(v[0], list) and (not v[0] or not isinstance(v[0][0], list)):
         v = [v]
+    v = v + [EMPTY_TEAM] * (TEAM_SETS - len(v))
     return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
 
 
-def team_to_pc(text):
-    """手游多套 → PC 一套（取第一套）。"""
+def is_empty_team(team):
+    return all(not uid for row in (team or []) for uid in (row or []))
+
+
+def team_to_pc(text, warn=None):
+    """手游多套 → PC 一套（取第一套）。第 2 套以后非空时调用 warn（PC 只存一套，那些会丢）。"""
     if not text:
         return text
     v = json.loads(text)
     if isinstance(v, list) and v and isinstance(v[0], list) and v[0] and isinstance(v[0][0], list):
+        lost = [i + 1 for i, t in enumerate(v[1:], 1) if not is_empty_team(t)]
+        if lost and warn:
+            warn("编成第 %s 套不是空的，PC 服务器只存第 1 套，这些会丢" % lost)
         v = v[0]
     return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
 
@@ -182,6 +195,8 @@ class Downstream(Rewriter):
             if arena and arena[0][1] == u64[0][0]:
                 arena.popleft()
             return []                                   # 围栏应答不给手游
+        if index == R.C_ROLE and DEBUG:
+            self.log("DEBUG C_ROLE cmd=%s u32=%s strs=%s" % (cmd, u32, [x[:80] for x in (strs[0] if strs else [])]))
         if index == R.C_ROLE and cmd == 513:
             return self.role_sync(head, strs)
         if index == R.C_ROLE and cmd == 514 and strs and strs[0]:
@@ -230,12 +245,16 @@ class Downstream(Rewriter):
         data = json.loads("".join(self.role_parts))
         dep = data.get("deployment")
         if isinstance(dep, list) and (not dep or not isinstance(dep[0], list)):
-            data["deployment"] = [dep]
-        data.setdefault("teamSelect", 0)
+            dep = [dep]
+        if isinstance(dep, list) and dep:
+            data["deployment"] = dep + [list(dep[0])] * (TEAM_SETS - len(dep))   # 其余几套用同一站位
+        data.setdefault("team_select", 0)          # RoleSyncData.teamSelect 的 JSON 名
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         chunks = utf8_chunks(payload)
+        if DEBUG:
+            self.log("队伍顺序（%d 字节）：%s" % (len(self.role_team), self.role_team[:120]))
         self.log("改写角色同步：%d 个角色，deployment → %d 套，%d 片"
-                 % (len(data.get("roles") or {}), len(data["deployment"]), len(chunks)))
+                 % (len(data.get("roles_data") or {}), len(data["deployment"]), len(chunks)))
         out = [(MSG_RPC, encode(R.C_ROLE, [[513], []], None, None, [[str(len(chunks))]], head))]
         for i, c in enumerate(chunks):
             last = i == len(chunks) - 1
@@ -280,6 +299,6 @@ class Upstream(Rewriter):
             self.shared.arena.append((mode, fence))
             return keep + [(mtype, encode(R.S_SESSION, [[HEARTBEAT_REQ]], [[fence]], None, None, head))]
         if index == R.S_ROLE and cmd == 258 and strs and strs[0]:
-            strs[0][0] = team_to_pc(strs[0][0])
+            strs[0][0] = team_to_pc(strs[0][0], warn=self.log)
             return [(mtype, encode(index, u32, u64, s32, strs, head))]
         return keep
