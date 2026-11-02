@@ -1,0 +1,62 @@
+"""core/ 的测试：路由、错误边界、业务日。"""
+import os
+import sys
+from datetime import datetime, timezone
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from server.core.clock import JST, FixedClock, business_day        # noqa: E402
+from server.core.context import Ctx                                # noqa: E402
+from server.core.dispatch import Router, command                   # noqa: E402
+from server.core.errors import GameError                           # noqa: E402
+from server.net.rpc import Rpc                                     # noqa: E402
+
+MOD, REPLY = 100, 101
+
+
+def ctx():
+    return Ctx(FixedClock(datetime(2026, 11, 3, tzinfo=timezone.utc)), {})
+
+
+def test_command_from_u32_or_s32():
+    assert command(Rpc.make(MOD, u32=[[263], [2]])) == 263
+    assert command(Rpc.make(MOD, s32=[[257]])) == 257              # 商城这类命令号在 sint32
+    assert command(Rpc.make(MOD)) is None
+
+
+def test_duplicate_route_raises():
+    r = Router()
+    r.route(MOD, 1)(lambda c, q: None)
+    with pytest.raises(ValueError):
+        r.route(MOD, 1)(lambda c, q: None)
+
+
+def test_dispatch_outcomes(caplog):
+    r = Router()
+
+    @r.route(MOD, 1)
+    def ok(c, q):
+        c.send(REPLY, u32=[[1], [q.u32[1][0] * 2]])
+
+    @r.route(MOD, 2)
+    def refused(c, q):
+        c.send(REPLY, u32=[[2], [0]])                              # 失败前排的消息不发
+        raise GameError("不够", Rpc.make(REPLY, u32=[[2], [9]]))
+
+    @r.route(MOD, 3)
+    def broken(c, q):
+        c.send(REPLY, u32=[[3]])
+        return 1 // 0
+
+    assert r.handles(Rpc.make(MOD, u32=[[1]])) and not r.handles(Rpc.make(MOD, u32=[[4]]))
+    assert r.dispatch(ctx(), Rpc.make(MOD, u32=[[1], [21]])) == [Rpc.make(REPLY, u32=[[1], [42]])]
+    assert r.dispatch(ctx(), Rpc.make(MOD, u32=[[2]])) == [Rpc.make(REPLY, u32=[[2], [9]])]
+    assert r.dispatch(ctx(), Rpc.make(MOD, u32=[[3]])) == []
+    assert "ZeroDivisionError" in caplog.text                       # 预期外的异常记下调用栈
+
+
+def test_business_day_turns_at_jst_six():
+    assert str(business_day(datetime(2026, 11, 3, 5, 59, tzinfo=JST))) == "2026-11-02"
+    assert str(business_day(datetime(2026, 11, 3, 6, 0, tzinfo=JST))) == "2026-11-03"
+    assert str(business_day(datetime(2026, 11, 2, 21, 0, tzinfo=timezone.utc))) == "2026-11-03"   # = JST 06:00
