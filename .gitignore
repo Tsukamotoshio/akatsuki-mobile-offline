@@ -16,3 +16,22 @@ server/*.tsv
 !server/tower_floor_lineups.json
 !server/mob_overrides.json
 logs/
+server/*.jsonl
+server/peek_*.py
+server/probe_*.py
+server/check_*.py
+server/verify_*.py
+server/dump_*.py
+server/inspect_*.py
+server/scan_*.py
+server/find_*.py
+server/list_*.py
+server/why_*.py
+server/poke_*.py
+server/poke2_*.py
+!server/peek_quest.py
+# 分叉的 BASEDIR 是 tools/jp_mobile/：服务器在这里写的触发文件、GM 写的 battle_spec.json、导出时的资源副本
+/*_now.txt
+/battle_spec.json
+/webroot*/
+/_incoming/
