@@ -1,4 +1,4 @@
-"""回放对照：把旧实现桥录下的夹具（JPM_RECORD，见 server/legacy_bridge.py）喂给新实现，逐条比较发出的消息和处理后的状态。
+"""回放对照：把会话层录下的夹具（JPM_RECORD，见 server/record.py）喂给新实现，逐条比较发出的消息和处理后的状态。
 
 用法：python tools/jp_mobile/replay.py [夹具目录或文件…]（默认 _scratch/jpm/fixtures）
 - 每个文件从头按顺序走，把每条记录"之后"的状态累加进会话，还原出每个请求发生时的完整状态

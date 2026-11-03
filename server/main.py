@@ -23,7 +23,8 @@ async def serve(bind, port):
     store = legacy_bridge.start(design)
     legacy_bridge.add_save_keys(store, modules.save_keys())
     srv = await asyncio.start_server(
-        lambda r, w: Session(r, w, router, clock, store, design, legacy_bridge.LegacyConn).run(), bind, port)
+        lambda r, w: Session(r, w, router, clock, store, design, legacy_bridge.LegacyConn,
+                             modules.login.enter).run(), bind, port)
     logging.info("监听 %s:%d", bind, port)
     async with srv:
         await srv.serve_forever()

@@ -39,6 +39,8 @@ def test_sync_and_tutorials():
     d = synced(run(new, 256))
     assert d["checkpoint_id"] == 16 and d["name"] == "Player" and d["tutorial"] == "{}" and d["age"] == 0
     assert json.loads(synced(run(new, 272, [101]))["tutorial"]) == {"101": 1}
+    d = synced(run({"login_times": {"first": 1, "last": 2, "login": 3}}, 256))
+    assert (d["first_login"], d["last_login"], d["login"]) == (1, 2, 3)
     played = {"quests": {"1": 1}}                                   # 玩过的旧存档：补成全部已读
     assert json.loads(synced(run(played, 256))["tutorial"]) == {"7": 1, "101": 1}
 

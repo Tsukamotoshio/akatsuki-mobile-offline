@@ -24,6 +24,14 @@ class Store:
         with open(self.path, encoding="utf-8") as f:
             return json.load(f)
 
+    def restore(self):
+        """登录读档：存档键里有值的。没有存档 = 新号；存档坏了照常抛出（不能当新号开始，下次落盘会冲掉它）。"""
+        try:
+            data = self.load()
+        except FileNotFoundError:
+            return {}
+        return {k: data[k] for k in self.keys if data.get(k)}
+
     def save(self, state):
         """只写存档键里有值的（和旧实现一致）。同目录临时文件 → fsync → 替换；替换前留一份 .bak。
         没有任务进度（quests）不写：读档失败时的空状态不能把存档冲掉（旧 persist 的保护，所有落盘入口共用）。"""

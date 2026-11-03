@@ -12,7 +12,7 @@
 旧实现把全部教程标成已读（PC 版图集缺失时弹窗会卡住结算界面），这里照原版记账：
 新号从空表开始；已经玩过的旧存档没有这个键，第一次同步时补成全部已读（客户端以前看到的就是全部已读）。
 存档里包一层 {"ids": {...}}：存档只写有值的键，空表 {} 存不下来，下次登录会被当成旧存档补满。
-登录时间（login / first_login / last_login / is_first_login）随登录模块做，现在和旧实现一样给 0。
+登录时间来自登录模块记的 login_times（modules/login.py）；is_first_login 的含义没查清，和旧实现一样给 false。
 
 存档键沿用旧实现的 player_name / change_name_cnt / player_context，新加 tutorials {"ids": {id: 1}}、personal {age, sex, icon, area, teamname}。
 """
@@ -32,7 +32,7 @@ def _dumps(v):
 
 
 def sync_json(s):
-    p = s.get("personal") or {}
+    p, t = s.get("personal") or {}, s.get("login_times") or {}
     return _dumps({
         "acc": "", "uid": "uid-local-1", "ptype": 0, "pid": "", "acc_platform": 0,
         "authority": {"acc_enabled": True, "gm_enabled": False, "console_enabled": False},
@@ -41,7 +41,8 @@ def sync_json(s):
         "teamname": p.get("teamname", ""),
         "context": s.get("player_context") or "",
         "tutorial": _dumps((s.get("tutorials") or {}).get("ids", {})),     # 内容是 JSON 对象的字符串
-        "login": 0, "first_login": 0, "last_login": 0, "last_lv_up_time": 0,
+        "login": t.get("login", 0), "first_login": t.get("first", 0), "last_login": t.get("last", 0),
+        "last_lv_up_time": 0,
         "change_name_cnt": int(s.get("change_name_cnt") or 0),
         "design_timestamps": {}, "is_first_login": False,
         **{k: p.get(k, 0) for k in PERSONAL},
@@ -50,7 +51,7 @@ def sync_json(s):
 
 
 def register(router):
-    keys = ("player_name", "change_name_cnt", "player_context", "tutorials", "personal")
+    keys = ("player_name", "change_name_cnt", "player_context", "tutorials", "personal", "login_times")
 
     def push_sync(ctx):
         ctx.send(C_GENERAL, u32=[[SYNC_REPLY], []], strs=[[sync_json({k: ctx.state(k) for k in keys})]])
