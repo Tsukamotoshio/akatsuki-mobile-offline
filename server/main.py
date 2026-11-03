@@ -20,7 +20,8 @@ async def serve(bind, port):
     router, clock = Router(), SystemClock()
     modules.register_all(router)                      # 重写过的模块；没有路由的请求交给旧实现桥
     design = Design()
-    store = legacy_bridge.start(design)               # 新模块的存档键用 legacy_bridge.add_save_keys 注册
+    store = legacy_bridge.start(design)
+    legacy_bridge.add_save_keys(store, modules.save_keys())
     srv = await asyncio.start_server(
         lambda r, w: Session(r, w, router, clock, store, design, legacy_bridge.LegacyConn).run(), bind, port)
     logging.info("监听 %s:%d", bind, port)
