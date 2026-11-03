@@ -1,7 +1,8 @@
 """新服务器（server/）的代码规则检查，不查 legacy/（原作者代码，只读）。
 
   1. 不吞异常：禁止裸 except，禁止 except 块里只有 pass（错误边界只在 core/dispatch）。
-  2. 模块之间不互相 import：server/modules/<甲>/ 里不能 import server/modules/<乙>/（跨模块走核心接口）。
+  2. 模块之间不互相 import：server/modules/<甲>/ 或 <甲>.py 里不能 import 别的模块（跨模块走核心接口）；
+     modules/__init__.py 负责汇总注册，不算。
 路由重复不在这里查：Router 注册时已经直接报错。
 
 用法：python tools/jp_mobile/check.py [目录]   有违规时列出并以 1 退出
@@ -25,7 +26,12 @@ def imported(node, package):
 def check_file(path, root):
     tree = ast.parse(open(path, encoding="utf-8").read(), path)
     package = ["server"] + os.path.relpath(os.path.dirname(path), root).split(os.sep)
-    own = package[2] if package[1:2] == ["modules"] and len(package) > 2 else None
+    if package[1:2] == ["modules"] and len(package) > 2:
+        own = package[2]                                            # modules/<甲>/…
+    elif package[1:] == ["modules"] and not path.endswith("__init__.py"):
+        own = os.path.splitext(os.path.basename(path))[0]           # 单文件模块 modules/<甲>.py
+    else:
+        own = None
     for node in ast.walk(tree):
         if isinstance(node, ast.ExceptHandler):
             if node.type is None:
