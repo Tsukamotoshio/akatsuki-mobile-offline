@@ -54,6 +54,7 @@ class Session:
         for r in rpcs:
             if self._router.handles(r):
                 out = self._router.dispatch(Ctx(self._clock, self.legacy.state, self._store), r)
-                self.send([(MSG_RPC, encode_rpcs(out))] if out else [])
+                # 每条 RPC 一个帧：客户端 on_message 只执行 msg.rpc_pack[0]，同一帧里后面的 RPC 会被丢掉
+                self.send([(MSG_RPC, encode_rpcs([o])) for o in out])
             else:
                 self.legacy.feed(MSG_RPC, encode_rpcs([r]))

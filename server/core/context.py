@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from ..net.rpc import Rpc
 
 log = logging.getLogger(__name__)
+SEGMENT = 50000
 
 
 @dataclass
@@ -22,6 +23,21 @@ class Ctx:
 
     def send(self, index, u32=(), u64=(), s32=(), strs=()):
         self.out.append(Rpc.make(index, u32, u64, s32, strs))
+
+    def send_segment(self, index, cmd, payload):
+        """客户端 DataSegment 协议：先发片数（字符串形式的整数），再按顺序发各片，客户端拼起来再解析。
+        按 UTF-8 切成 ≤50000 字节的片，不切断多字节字符（和旧实现一致，回放能逐条对上）。"""
+        data, chunks = payload.encode("utf-8"), []
+        while data:
+            n = min(SEGMENT, len(data))
+            while n < len(data) and data[n] & 0xC0 == 0x80:          # 落在多字节字符中间就往前退
+                n -= 1
+            chunks.append(data[:n].decode("utf-8"))
+            data = data[n:]
+        chunks = chunks or [""]
+        self.send(index, u32=[[cmd], []], strs=[[str(len(chunks))]])
+        for c in chunks:
+            self.send(index, u32=[[cmd], []], strs=[[c]])
 
     def state(self, key, default=None):
         if key not in self._work:

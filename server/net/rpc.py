@@ -142,7 +142,8 @@ def decode_client(body: bytes) -> ClientMsg:
 
 
 def encode_rpcs(rpcs) -> bytes:
-    """下行包体：若干 RPC。"""
+    """下行包体。注意客户端每个帧只执行第一条 RPC（on_message 里 dispatch(msg.rpc_pack[0])），
+    要发多条就每条一个帧，一个包体里只放一条。"""
     return b"".join(_field(31, r.encode()) for r in rpcs)
 
 
