@@ -58,6 +58,7 @@ def start(design):
     install_energy(design)
     install_currency()
     install_notification()
+    install_monster_book(design)
     GS._backup_save("startup")
     threading.Thread(target=GS.command_watcher, daemon=True).start()
     return store
@@ -157,6 +158,40 @@ def install_notification():
     NF.has = lambda conn, nid: str(int(nid)) in store(conn)
     NF.add = lambda conn, nid, push=True: apply(conn, N.add(store(conn), int(nid), int(time.time())), push)
     NF.remove = lambda conn, nid, push=True: apply(conn, N.remove(store(conn), int(nid)), push)
+
+
+def install_monster_book(design):
+    """旧实现的战斗、副本、竞技场还在调 legacy/battlestats.py（开战、胜利、アナライズ、各项计数）：换成新实现。
+    和旧实现一样不在这里落盘（战斗流程自己会存）。登录时的旧档迁移（backfill、migrate_book_ids）随登录模块走。"""
+    import battlestats as BS
+    from .ids import C_MONSTER_BOOK
+    from .modules import monster_book as N
+    known = N.entries(design)
+
+    def push(conn, pushes):
+        for u32, strs in pushes:
+            conn.push(C_MONSTER_BOOK, uint32=u32, strings=strs)
+
+    def roles(conn):
+        return [int(r) for r in (conn.state.get("battle_mobs") or {}).get("roles") or []]
+
+    def watch_role(conn, rid, push_=True):
+        rid = int(rid or 0)
+        if rid > 0:
+            pushes = N.watch(BS.book(conn), rid)
+            if push_:
+                push(conn, pushes)
+        return rid
+
+    BS.bump = lambda conn, key, n=1: push(conn, N.count(BS.stats(conn), {key: int(n)}))
+    BS.sbreak = lambda conn: push(conn, N.count(BS.stats(conn), {"sbreak": 1}))
+    BS.dungeon_clear = lambda conn: push(conn, N.count(BS.stats(conn), {"dungeon": 1}))
+    BS.battle_start = lambda conn: push(conn, N.count(BS.stats(conn), {"total": 1, "common": 1})
+                                        + N.meet(BS.book(conn), known, roles(conn)))
+    BS.battle_win = lambda conn: push(conn, N.count(BS.stats(conn), {"victory": 1})
+                                      + N.win(BS.book(conn), known, roles(conn)))
+    BS.watch_role = watch_role
+    BS.record_payload = lambda conn: N.record(BS.stats(conn))
 
 
 def add_save_keys(store, keys):
