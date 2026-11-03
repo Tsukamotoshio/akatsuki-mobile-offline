@@ -1,15 +1,15 @@
 """日服手游离线服务器入口。
 
 用法（在 tools/jp_mobile 下）：
-  python -m server.main [--port 22710] [--bind 127.0.0.1]
-local_server.py（本地 Web API）下发给客户端的游戏服端口默认就是 22710。
+  python -m server.main [--config 配置文件]
+监听地址和端口在 config/server.json（首次运行生成，见 config.py）；local_server.py 下发给客户端的端口默认就是 22710。
 运行数据（PC 版导出的 json）现在还放在 legacy/ 里，见 legacy/FORK.md。
 """
 import argparse
 import asyncio
 import logging
 
-from . import legacy_bridge
+from . import config, legacy_bridge
 from .core.clock import SystemClock
 from .core.dispatch import Router
 from .net.session import Session
@@ -27,11 +27,10 @@ async def serve(bind, port):
 
 def main():
     ap = argparse.ArgumentParser(description="日服手游离线服务器")
-    ap.add_argument("--port", type=int, default=22710)
-    ap.add_argument("--bind", default="127.0.0.1")
-    a = ap.parse_args()
+    ap.add_argument("--config", default=config.DEFAULT_PATH)
+    cfg = config.load(ap.parse_args().config)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
-    asyncio.run(serve(a.bind, a.port))
+    asyncio.run(serve(cfg["bind"], cfg["port"]))
 
 
 if __name__ == "__main__":

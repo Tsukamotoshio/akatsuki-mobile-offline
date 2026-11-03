@@ -44,3 +44,5 @@ legacy/poke2_*.py
 /battle_spec.json
 /webroot*/
 /_incoming/
+# 新服务器的运行配置（首次运行按默认值生成，见 server/config.py）
+/config/
