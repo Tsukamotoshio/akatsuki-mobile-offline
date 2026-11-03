@@ -16,16 +16,16 @@ from .data import Design
 from .net.session import Session
 
 
-async def serve(bind, port):
+async def serve(cfg):
     router, clock = Router(), SystemClock()
     modules.register_all(router)                      # 重写过的模块；没有路由的请求交给旧实现桥
     design = Design()
-    store = legacy_bridge.start(design)
+    store = legacy_bridge.start(design, skip_tutorials=cfg["skip_tutorials"])
     legacy_bridge.add_save_keys(store, modules.save_keys())
     srv = await asyncio.start_server(
         lambda r, w: Session(r, w, router, clock, store, design, legacy_bridge.LegacyConn,
-                             modules.login.enter).run(), bind, port)
-    logging.info("监听 %s:%d", bind, port)
+                             modules.login.enter).run(), cfg["bind"], cfg["port"])
+    logging.info("监听 %s:%d", cfg["bind"], cfg["port"])
     async with srv:
         await srv.serve_forever()
 
@@ -35,7 +35,7 @@ def main():
     ap.add_argument("--config", default=config.DEFAULT_PATH)
     cfg = config.load(ap.parse_args().config)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
-    asyncio.run(serve(cfg["bind"], cfg["port"]))
+    asyncio.run(serve(cfg))
 
 
 if __name__ == "__main__":

@@ -19,12 +19,13 @@ class Design:
     def table(self, name):
         return {
             "item": {
-                POTION: {"_class": 2, "_setting": 17, "_backpack_stack": 5, "_storage_stack": 999},
-                ORE: {"_class": 3, "_setting": 17, "_backpack_stack": 999, "_storage_stack": 999},
+                POTION: {"_class": 2, "_setting": 17, "_backpack_stack": 5, "_storage_stack": 999, "_sell": 10},
+                ORE: {"_class": 3, "_setting": 17, "_backpack_stack": 999, "_storage_stack": 999, "_sell": 5, "_sellCost": 77},
                 SWORD: {"_class": 12, "_setting": 14, "_backpack_stack": 1, "_storage_stack": 1},
                 QUARTZ: {"_class": 6, "_setting": 28, "_backpack_stack": 1, "_storage_stack": 999},
                 BLUEPRINT: {"_class": 0, "_setting": 24, "_backpack_stack": 1, "_storage_stack": 99},
             },
+            "cost": {77: {"_currType": [0], "_currAmount": [0], "_itemId": [BLUEPRINT], "_itemAmount": [2]}},
             "item_setting": {14: {"_backpack_group": 2}, 17: {"_backpack_group": 1}, 24: {"_backpack_group": 0},
                              28: {"_backpack_group": 0}},
         }[name]
@@ -100,10 +101,58 @@ def test_sync_on_new_save():
     assert [o.u32 for o in out] == [((82,), (0, 1))] and json.loads(out[0].strs[0][0]) == {"backpack_type": {}}
 
 
-def test_buy_capacity_refused_without_charging():
-    s = {"currencies": {"1": [600, 0]}}
-    out = run(s, 29, [2])
-    assert [(o.u32, o.u64) for o in out] == [(((30,), (0, 26)), ((7,),))] and s == {"currencies": {"1": [600, 0]}}
+def run_rpc(session, cmd, args=(), text=None):
+    r = Router()
+    N.register(r)
+    return r.dispatch(Ctx(FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), session, design=Design()),
+                      Rpc.make(S_BACKPACK, u32=[[cmd], list(args)], u64=[[7]], strs=[[text]] if text else [[]]))
+
+
+def replies(out, cmd):
+    return [o.u32[1] for o in out if o.u32[0] == (cmd,)]
+
+
+def test_buy_capacity():
+    s = {"currencies": {"1": [100, 0]}}
+    assert replies(run_rpc(s, 29, [2]), 30) == [(0, 0)]                      # 倉庫 +5，扣 70 BC
+    assert s["backpack_buys"] == {"2": 1} and s["currencies"]["1"] == [30, 0]
+    assert replies(run_rpc(s, 29, [2]), 30) == [(0, 200)] and s["currencies"]["1"] == [30, 0]     # BC 不够：不扣
+    s = {"currencies": {"1": [9999, 0]}, "backpack_buys": {"1": 20}}
+    assert replies(run_rpc(s, 29, [1]), 30) == [(0, 19)] and s["currencies"]["1"] == [9999, 0]   # 到上限
+    assert replies(run_rpc(s, 29, [6]), 30) == [(0, 19)]                     # キューブ不能买
+
+
+def test_sell_all_or_nothing():
+    s = {}
+    N.grant(s, R, POTION, 3, in_dungeon=False)                                  # 槽 1
+    N.grant(s, R, ORE, 2, in_dungeon=False)                                     # 槽 2
+    assert replies(run_rpc(s, 3, [2], json.dumps({"1": 1, "2": 5})), 4) == [(0, 23)]
+    assert N.count(s, POTION) == 3 and N.count(s, ORE) == 2                     # 一格不对就都不卖
+    assert replies(run_rpc(s, 3, [2], json.dumps({"1": 2, "2": 2})), 4) == [(0, 0)]
+    assert N.count(s, POTION) == 1 and N.count(s, ORE) == 0
+    assert s["currencies"]["16"] == [2 * 10 + 2 * 5, 0] and N.count(s, BLUEPRINT) == 4   # 米拉 + cost 行的物品
+
+
+def test_exchange_and_drop():
+    s = {}
+    N.grant(s, R, POTION, 7, in_dungeon=False)                                  # 倉庫 7（槽 1）
+    assert replies(run_rpc(s, 25, [2, 1, 1, 7]), 26) == [(0, 0)]                # 进リュック：叠 5 → 两格
+    assert sorted(r["a"] for r in s["items"].values() if r["bp"] == 2) == [2, 5]
+    assert replies(run_rpc(s, 25, [2, 1, 99, 1]), 26) == [(0, 13)]              # 没有这格
+    N.grant(s, R, BLUEPRINT, 1, in_dungeon=False)
+    slot = s["items"][str(BLUEPRINT)]["slot"]
+    assert replies(run_rpc(s, 25, [2, 1, slot, 1]), 26) == [(0, 21)]            # 不能进リュック
+    ruck = [r["slot"] for r in s["items"].values() if r["bp"] == 2]
+    out = run_rpc(s, 23, [1, *ruck])
+    assert replies(out, 24) == [(0, 0)] and sorted(json.loads(out[-1].strs[0][0])) == [[POTION, 2], [POTION, 5]]
+    assert N.count(s, POTION) == 0
+
+
+def test_exchange_refuses_when_target_full():
+    s = {"items": {str(9000 + i): {"a": 1, "slot": 100 + i, "bp": 2} for i in range(20)}}   # リュック 20 格满
+    N.grant(s, R, POTION, 1, in_dungeon=False)
+    slot = s["items"][str(POTION)]["slot"]
+    assert replies(run_rpc(s, 25, [2, 1, slot, 1]), 26) == [(0, 34)] and s["items"][str(POTION)]["bp"] == 3
 
 
 def test_bridge_keeps_legacy_signatures():
@@ -138,3 +187,22 @@ def test_bridge_keeps_legacy_signatures():
         for n, f in saved.items():
             setattr(IT, n, f)
         Q.persist = persist
+
+
+def test_exchange_merges_even_when_target_over_capacity():
+    s = {"items": {str(9000 + i): {"a": 1, "slot": 100 + i, "bp": 3} for i in range(151)}}  # 倉庫 151 / 150
+    N.grant(s, R, POTION, 2, in_dungeon=False)                                  # 倉庫已有一叠
+    N.grant(s, R, POTION, 1, in_dungeon=True)                                   # リュック 1
+    ruck = next(r["slot"] for r in s["items"].values() if r["bp"] == 2)
+    assert replies(run_rpc(s, 25, [1, 2, ruck, 1]), 26) == [(0, 0)]             # 叠进已有一格：不占新格
+    assert N.count(s, POTION) == 3 and not any(r["bp"] == 2 for r in s["items"].values())
+
+
+def test_sell_and_drop_only_rucksack_or_storage():
+    s = {}
+    N.grant(s, R, QUARTZ, 1, in_dungeon=False)
+    assert replies(run_rpc(s, 3, [5], json.dumps({"1": 1})), 4) == [(0, 10)]
+    assert replies(run_rpc(s, 23, [5, 1]), 24) == [(0, 10)] and N.count(s, QUARTZ) == 1
+    N.grant(s, R, POTION, 1, in_dungeon=True)
+    slot = next(r["slot"] for r in s["items"].values() if r["bp"] == 2)
+    assert replies(run_rpc(s, 23, [1, slot, slot]), 24) == [(0, 0)]             # 同一格写两次

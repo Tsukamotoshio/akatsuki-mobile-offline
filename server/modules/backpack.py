@@ -8,8 +8,10 @@
     这里沿用旧实现的 3 普通 / 4 装备 / 5 素材；
   - 新装备不滚随机词条（原作者的自创体系）。
 容量（BackpackType 顺序，82 / 145 的 info 串）：リュック 20（每次 +1、最多 20 次，PC wiki）、倉庫 150（每次 +5，手游 wiki）、
-  キューブ 10（手游 wiki）；其余几个包没查到，沿用旧实现的 100。倉庫最多扩几次 wiki 两处说法不一（PC +150、手游最大 700），
-  2c 做扩容时核对；满了拿不到（原版文本 2000104）也在 2c 做。飞行船的容量加成留了参数（bonus），第 8 组接上。
+  キューブ 10（手游 wiki）；其余几个包没查到，沿用旧实现的 100。倉庫最多扩到 700（手游 wiki，BUY_LIMIT）。
+  扩容价格、步长客户端写死（70 BC，リュック +1 / 倉庫 +5）。飞行船的容量加成留了参数（bonus），第 8 组接上。
+  满了拿不到（原版文本 2000104）暂不在发放时强制（2026-11-04 用户同意）：旧代码的商店、邮件、奖励都不先查容量，
+  现在限制会"扣了钱却拿不到"；那些模块迁过来、每处先查容量后再打开。移动（25）查目标空位，满了就不动。
 
 和旧实现共用存档 `items`（2f 导力器、2e 装备、第 3 组星石还在旧代码里，按这个格式读写，所以格式不变）：
   {键: {"a": 数量, "slot": 背包槽, "bp": 客户端页签, "loc": 石英所在处, "attr": {...}}}，键 = 物品 id，同 id 第二条起 "<id>@<槽>"；
@@ -23,17 +25,24 @@ import json
 
 from ..core.context import utf8_chunks
 from ..ids import C_BACKPACK, S_BACKPACK
+from ..services import currency as CUR
 
-SYNC, SYNC_REPLY, CHANGE, BUY_CAPACITY, BUY_CAPACITY_REPLY = 81, 82, 145, 29, 30
-BUY_CAPACITY_FAIL = 26          # BackpackRpcErrno
+SYNC, SYNC_REPLY, CHANGE, EXTENDED = 81, 82, 145, 146
+SELL, SELL_REPLY, DROP, DROP_REPLY, EXCHANGE, EXCHANGE_REPLY, BUY_CAPACITY, BUY_CAPACITY_REPLY = 3, 4, 23, 24, 25, 26, 29, 30
+# BackpackRpcErrno（手游 dump）；应答 u32 参数 [0, 错误码]（客户端读第二个）
+OK, UNKNOW_BP, EMPTY_SLOT, NO_MORE_EXTEND, INVALID_CARRY, NO_ENOUGH_ITEM, ADD_ITEM_FAIL = 0, 10, 13, 19, 21, 23, 34
+NO_ENOUGH_CURR = 200
+BAG_DUNGEON, BAG_STORAGE, BAG_QUARTZ = 1, 2, 5     # 服务端 BackpackType
+BUY_COST = 70                   # BC，每次扩容（客户端 BuyBackpackCapacity / BuyStorageCapacity 写死）
 QUEST, DUNGEON, STORAGE, STORAGE_EQ, STORAGE_MAT, REMAINS, QUARTZ, SOUL, STAR = 1, 2, 3, 4, 5, 6, 8, 9, 16
 QUARTZ_CLASSES = (6, 7, 15)
+MIRA_TYPE, BC_TYPE = CUR.MIRA, CUR.BC
 EQUIP_CLASSES = (4, 5, 12, 13, 14)
 # 客户端页签 → 服务端 BackpackType（反汇编 PlayerBackpack.ClientBackpackTypeTransferToBackpackType 的跳转表）
 SERVER_TYPE = {1: 3, 2: 1, 3: 2, 4: 2, 5: 2, 6: 6, 7: 4, 8: 5, 9: 7, 10: 2, 11: 2, 12: 2, 13: 2, 14: 2, 16: 8}
 BASE_CAP = {1: 20, 2: 150, 3: 100, 4: 100, 5: 100, 6: 10, 7: 100, 8: 100}
 BUY_STEP = {1: 1, 2: 5}
-BUY_LIMIT = {1: 20, 2: 110}
+BUY_LIMIT = {1: 20, 2: 110}     # リュック最多 +20（PC wiki 1400BC）；倉庫最大 700（手游 wiki）= 150 + 110 次 × 5，wiki 写的 9800BC 对不上
 
 
 class Rules:
@@ -167,19 +176,127 @@ def take_slot(s, slot, amount, equipped=()):
     return False, []
 
 
-def info_json(s, bonus=None):
+def bag_of(rec, equipped=()):
+    """记录占的是哪个服务端包的格子：石英没装着时按所在处（リュック / 倉庫），装着的占石英包。"""
+    if rec.get("bp") == QUARTZ:
+        return BAG_QUARTZ if rec["slot"] in equipped else SERVER_TYPE[rec.get("loc") or STORAGE]
+    return SERVER_TYPE.get(rec.get("bp") or DUNGEON, BAG_DUNGEON)
+
+
+def used(s, bag, equipped=()):
+    return sum(1 for rec in (s.get("items") or {}).values() if bag_of(rec, equipped) == bag)
+
+
+def capacity(s, bag, bonus=None):
+    bought = int((s.get("backpack_buys") or {}).get(str(bag), 0))
+    return BASE_CAP[bag] + bought * BUY_STEP.get(bag, 0) + (bonus or {}).get(bag, 0)
+
+
+def info_json(s, bonus=None, equipped=()):
     """容量信息：BackpackType 1..8 各 [容量, 已用格数, 最多扩几次, 已扩几次]。"""
-    used = {}
-    for rec in (s.get("items") or {}).values():
-        t = SERVER_TYPE.get(rec.get("bp") or DUNGEON, 1)
-        used[t] = used.get(t, 0) + 1
     buys = s.get("backpack_buys") or {}
-    out = []
-    for t, base in BASE_CAP.items():
-        bought = int(buys.get(str(t), 0))
-        cap = base + bought * BUY_STEP.get(t, 0) + (bonus or {}).get(t, 0)
-        out.append([cap, used.get(t, 0), BUY_LIMIT.get(t, 0), bought])
-    return json.dumps(out, separators=(",", ":"))
+    return json.dumps([[capacity(s, t, bonus), used(s, t, equipped), BUY_LIMIT.get(t, 0), int(buys.get(str(t), 0))]
+                       for t in BASE_CAP], separators=(",", ":"))
+
+
+def _find(s, slot):
+    for k, rec in (s.get("items") or {}).items():
+        if rec["slot"] == slot:
+            return k, rec
+    return None, None
+
+
+def _fits(rec, fields, limit, equipped):
+    return all(rec.get(f) == v for f, v in fields.items()) and rec["slot"] not in equipped and rec["a"] < limit
+
+
+def exchange(s, rules, src, dst, slot, amount, equipped=()):
+    """リュック（1）⇄ 倉庫（2）移动：先补目标里同物品的叠层，再开新格；目标格子不够就整个不动。
+    返回 (错误码, [变化])。带 attr 的（装备实例等）只能整格移动，记录原样搬过去。"""
+    if {src, dst} != {BAG_DUNGEON, BAG_STORAGE}:
+        return UNKNOW_BP, []
+    key, rec = _find(s, slot)
+    if rec is None or bag_of(rec, equipped) != src:
+        return EMPTY_SLOT, []
+    amount = amount or rec["a"]                       # 0 = 整格
+    if amount > rec["a"]:
+        return NO_ENOUGH_ITEM, []
+    iid, to_ruck = key_iid(key), dst == BAG_DUNGEON
+    if to_ruck and not rules.rucksack_ok(iid):
+        return INVALID_CARRY, []
+    if rec.get("bp") == QUARTZ:
+        fields = {"bp": QUARTZ, "loc": DUNGEON if to_ruck else STORAGE}
+    else:
+        fields = {"bp": DUNGEON if to_ruck else rules.page(iid)}
+    free = capacity(s, dst) - used(s, dst, equipped)
+    if rec.get("attr"):                               # 实例：整格搬
+        if amount != rec["a"] or free < 1:
+            return ADD_ITEM_FAIL, []
+        old = push_types(rec, equipped), rec["slot"], 0, 0, {}
+        rec.update(fields)
+        return OK, [old, _change(rec, iid, equipped)]
+    limit = rules.stack(iid, to_ruck)
+    room = sum(limit - r["a"] for _, r in _recs(s, iid) if r is not rec and _fits(r, fields, limit, equipped))
+    new_slots = -(-max(0, amount - room) // limit)
+    if new_slots and new_slots > free:                # 只有要新开格子时才看空位（叠进已有的格子不占新格）
+        return ADD_ITEM_FAIL, []
+    changes, left = [_take_from(s, key, rec, amount, iid, equipped)], amount
+    for _, r in _recs(s, iid):
+        if left and _fits(r, fields, limit, equipped):
+            add = min(left, limit - r["a"])
+            r["a"] += add
+            left -= add
+            changes.append(_change(r, iid, equipped))
+    while left:
+        add = min(left, limit)
+        changes.append(_change(_new_rec(s, iid, {"a": add, **fields}), iid, equipped))
+        left -= add
+    return OK, changes
+
+
+def sell(s, rules, costs, bag, sell_list, equipped=()):
+    """卖却 {背包槽: 数量}：全部校验通过才卖（有一格不对就都不卖）。得到 item 表 `_sell` 米拉 × 数量，
+    加 `_sellCost`（cost 行的货币 / 物品）× 数量。返回 (错误码, [背包变化], [(货币, 数)], [(物品, 数)])。"""
+    if bag not in (BAG_DUNGEON, BAG_STORAGE):
+        return UNKNOW_BP, [], [], []
+    picked = []
+    for slot, n in sell_list.items():
+        key, rec = _find(s, slot)
+        if rec is None or bag_of(rec, equipped) != bag:
+            return EMPTY_SLOT, [], [], []
+        if n <= 0 or n > rec["a"]:
+            return NO_ENOUGH_ITEM, [], [], []
+        picked.append((key, rec, n))
+    changes, cur, got = [], {}, {}
+    for key, rec, n in picked:
+        iid = key_iid(key)
+        row = rules.row(iid)
+        cost = costs.get(row.get("_sellCost"), {})
+        changes.append(_take_from(s, key, rec, n, iid, equipped))
+        for t, a in [(MIRA_TYPE, row.get("_sell", 0)), *zip(cost.get("_currType", []), cost.get("_currAmount", []))]:
+            if t and a:
+                cur[t] = cur.get(t, 0) + a * n
+        for i, a in zip(cost.get("_itemId", []), cost.get("_itemAmount", [])):
+            if i and a:
+                got[i] = got.get(i, 0) + a * n
+    return OK, changes, sorted(cur.items()), sorted(got.items())
+
+
+def drop(s, bag, slots, equipped=()):
+    """丢弃（探索中リュック的"廃棄"）：整格扔掉。返回 (错误码, [变化], [(物品, 数)])。"""
+    if bag not in (BAG_DUNGEON, BAG_STORAGE):
+        return UNKNOW_BP, [], []
+    picked = []
+    for slot in dict.fromkeys(slots):                 # 同一格写了两次只算一次
+        key, rec = _find(s, slot)
+        if rec is None or bag_of(rec, equipped) != bag:
+            return EMPTY_SLOT, [], []
+        picked.append((key, rec))
+    changes, dropped = [], []
+    for key, rec in picked:
+        dropped.append((key_iid(key), rec["a"]))
+        changes.append(_take_from(s, key, rec, rec["a"], key_iid(key), equipped))
+    return OK, changes, dropped
 
 
 def _item_json(slot, iid, amount, attr):
@@ -203,9 +320,9 @@ def change_json(changes):
     return json.dumps({"backpack_type": by_type}, ensure_ascii=False, separators=(",", ":"))
 
 
-def change_rpcs(s, changes):
+def change_rpcs(s, changes, equipped=()):
     """145 推送的参数（u32, u64, strs）。客户端 82 之前收到的 145 会丢掉，所以登录时以 82 全量为准。"""
-    return [[CHANGE], [0, 1]], [[0]], [[change_json(changes), info_json(s)]]
+    return [[CHANGE], [0, 1]], [[0]], [[change_json(changes), info_json(s, equipped=equipped)]]
 
 
 def register(router):
@@ -216,13 +333,85 @@ def register(router):
     def sync(ctx, rpc):
         s = {"items": ctx.state("items", {}), "backpack_buys": ctx.state("backpack_buys", {})}
         equipped = equipped_slots(ctx.state("orbments"))
-        info = info_json(s)
+        info = info_json(s, equipped=equipped)
         chunks = utf8_chunks(sync_json(s, equipped))
         for i, c in enumerate(chunks):                 # 客户端按请求 id 拼接，u32 参数 [错误码, 1 = 最后一片]
             ctx.send(C_BACKPACK, u32=[[SYNC_REPLY], [0, int(i == len(chunks) - 1)]], u64=[[rid(rpc)]], strs=[[c, info]])
 
+    def state(ctx):
+        return {"items": ctx.state("items", {}), "item_slot_next": ctx.state("item_slot_next", 1),
+                "backpack_buys": ctx.state("backpack_buys", {})}
+
+    def commit(ctx, s, changes):
+        for k, v in s.items():
+            ctx.put(k, v)
+        if changes:
+            u32, u64, strs = change_rpcs(s, changes, equipped_slots(ctx.state("orbments")))
+            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
+
+    def pay_out(ctx, currencies, updates):
+        ctx.put("currencies", currencies["currencies"])
+        for update in updates:
+            index, u32, s32, strs = CUR.update_rpc(update)
+            ctx.send(index, u32=u32, s32=s32, strs=strs)
+
+    def reply(ctx, rpc, cmd, err, strs=((),)):
+        ctx.send(C_BACKPACK, u32=[[cmd], [0, err]], u64=[[rid(rpc)]], strs=[list(x) for x in strs])
+
+    def args(rpc):
+        return list(rpc.u32[1]) if len(rpc.u32) > 1 else []
+
+    @router.route(S_BACKPACK, EXCHANGE)
+    def exchange_req(ctx, rpc):
+        a = args(rpc) + [0, 0, 0, 0]
+        s = state(ctx)
+        err, changes = exchange(s, Rules(ctx.design), a[0], a[1], a[2], a[3], equipped_slots(ctx.state("orbments")))
+        if err == OK:
+            commit(ctx, s, changes)                    # 先推 145 再回 26
+        reply(ctx, rpc, EXCHANGE_REPLY, err)
+
+    @router.route(S_BACKPACK, SELL)
+    def sell_req(ctx, rpc):
+        """手游上行：u32 [背包类型] + strs [JSON {背包槽: 数量}]（UIStorage 可以一次选多格卖；PC 版是一次一格）。"""
+        a = args(rpc)
+        text = rpc.strs[0][0] if rpc.strs and rpc.strs[0] else "{}"
+        s, rules, currencies = state(ctx), Rules(ctx.design), {"currencies": ctx.state("currencies", {})}
+        err, changes, cur, got = sell(s, rules, ctx.design.table("cost"), a[0] if a else 0,
+                                      {int(k): int(v) for k, v in json.loads(text).items()},
+                                      equipped_slots(ctx.state("orbments")))
+        if err == OK:
+            for iid, n in got:                         # 卖石英得粉末之类：进倉庫
+                changes += grant(s, rules, iid, n, False)
+            commit(ctx, s, changes)
+            updates = []
+            for t, n in cur:
+                updates += CUR.grant(currencies, t, n)[1]
+            pay_out(ctx, currencies, updates)
+        reply(ctx, rpc, SELL_REPLY, err)
+
+    @router.route(S_BACKPACK, DROP)
+    def drop_req(ctx, rpc):
+        a = args(rpc)
+        s = state(ctx)
+        err, changes, dropped = drop(s, a[0] if a else 0, a[1:], equipped_slots(ctx.state("orbments")))
+        if err == OK:
+            commit(ctx, s, changes)
+        reply(ctx, rpc, DROP_REPLY, err, [[json.dumps([list(d) for d in dropped], separators=(",", ":"))]])
+
     @router.route(S_BACKPACK, BUY_CAPACITY)
     def buy_capacity(ctx, rpc):
-        """扩容 2c 按原版重做（要扣 BC，跨货币模块）。在那之前一律回失败、不扣：
-        旧实现按它自己的上限和步长扣 BC，和上面的容量信息对不上，会白扣。"""
-        ctx.send(C_BACKPACK, u32=[[BUY_CAPACITY_REPLY], [0, BUY_CAPACITY_FAIL]], u64=[[rid(rpc)]], strs=[[]])
+        """扩容：リュック +1 / 倉庫 +5，每次 70 BC（客户端写死的数）；到上限或 BC 不够就不扣、回错误码。"""
+        a = args(rpc)
+        bag = a[0] if a else 0
+        s, currencies = state(ctx), {"currencies": ctx.state("currencies", {})}
+        bought = int(s["backpack_buys"].get(str(bag), 0))
+        if bag not in BUY_LIMIT or bought >= BUY_LIMIT[bag]:
+            return reply(ctx, rpc, BUY_CAPACITY_REPLY, NO_MORE_EXTEND)
+        paid, updates = CUR.spend(currencies, [(BC_TYPE, BUY_COST)])
+        if not paid:
+            return reply(ctx, rpc, BUY_CAPACITY_REPLY, NO_ENOUGH_CURR)
+        s["backpack_buys"][str(bag)] = bought + 1
+        ctx.put("backpack_buys", s["backpack_buys"])
+        pay_out(ctx, currencies, updates)
+        reply(ctx, rpc, BUY_CAPACITY_REPLY, OK)
+        ctx.send(C_BACKPACK, u32=[[EXTENDED], [0, 1]], u64=[[0]], strs=[[info_json(s, equipped=equipped_slots(ctx.state("orbments")))]])

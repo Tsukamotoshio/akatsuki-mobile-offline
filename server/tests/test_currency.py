@@ -9,7 +9,8 @@ from server.core.clock import FixedClock                           # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_CURRENCY, S_CURRENCY                      # noqa: E402
-from server.modules import currency as N                           # noqa: E402
+from server.modules import currency as M                           # noqa: E402
+from server.services import currency as N                          # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 
 
@@ -30,7 +31,7 @@ def test_grant_and_new_player():
 
 def test_sync():
     r = Router()
-    N.register(r)
+    M.register(r)
     session = {"currencies": {"16": [9000, 0], "64": [5, 0]}, "quests": {"1": 1}}
     out = r.dispatch(Ctx(FixedClock(datetime(2026, 11, 3, tzinfo=timezone.utc)), session), Rpc.make(S_CURRENCY, u32=[[256]]))
     assert out[0].index == C_CURRENCY and out[0].u32 == ((512,),) and out[0].s32 == ((),)

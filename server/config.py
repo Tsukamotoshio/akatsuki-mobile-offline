@@ -9,6 +9,7 @@ DEFAULT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 DEFAULTS = {
     "bind": "127.0.0.1",      # 真机连局域网时改成 0.0.0.0
     "port": 22710,            # local_server.py 下发给客户端的游戏服端口要和它一致
+    "skip_tutorials": True,   # 跳过教学引导（新手教学任务一接就直接完成）；第 5 组按原版做好教学后改成 false
 }
 
 

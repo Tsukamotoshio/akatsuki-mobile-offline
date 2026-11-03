@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 # 会话状态锁（离线只有一个玩家，一把就够）：请求处理（会话层）、旧代码的定时器回调、GM 命令排队执行，
 # 不然定时器改存档时新模块的工作副本会把它覆盖掉（修改丢失），或者两边同时改同一个字典改出半截状态。
 STATE_LOCK = threading.RLock()
+LOGIN_FIXES = []                # 登录后额外要做的存档修正（install_* 按配置加进来；LegacyConn.after_login 依次执行）
 
 
 class _LockedTimer(threading.Timer):
@@ -61,7 +62,7 @@ def _gm_watcher():
         GS.command_watcher()
 
 
-def start(design):
+def start(design, skip_tutorials=False):
     """旧服务器离线模式 main() 里除监听以外的事：启动时备份存档、GM 触发文件线程。
     另外把旧实现的落盘（quests.persist，离线时直接覆盖写文件）换成 Store 的原子写，返回这个 Store；
     已经重写的模块，把旧实现里对应的函数换成调新实现（install_*）。"""
@@ -93,6 +94,8 @@ def start(design):
     install_leveling(design)
     install_backpack(design)
     install_rewards()
+    if skip_tutorials:
+        install_tutorial_skip(design)
     GS._backup_save("startup")
     threading.Timer = _LockedTimer                   # 旧代码都按 threading.Timer / 别名.Timer 取，换模块属性就都生效
     threading.Thread(target=_gm_watcher, daemon=True).start()
@@ -127,6 +130,70 @@ def install_energy(design):
     # 上限改按等级算以后，旧存档的 AP 可能高于上限，给旧代码的上限取两者较大的，免得回复反而变少
     E.get_cap = lambda conn: max(N.cap(conn.state, rules, N.ACTION), N.get(conn.state, rules, N.ACTION, time.time()))
     E.sync_payload = lambda conn: N.sync_payload(conn.state, rules, time.time())
+
+
+def install_tutorial_skip(design):
+    """跳过教学引导（配置 skip_tutorials，2026-11-04 用户要求先关掉）。
+    手游的新手教学是一条链：9018 成就 → 9046 鉴定 → 9004 抽卡 → 9047 训练 → 9013 → 9010 编成 → 9035 新人訓練，
+    另有 9050 → 9051、打开依頼面板时的 9021。每一环由服务器执行触发器接续（95461 等，客户端不发；手游表里有这一套，
+    旧实现的 quests.TUTORIAL_CASCADE 就是它）。旧实现照 PC 流程推进，手游上引导会卡住：例如 9046 的鉴定引导指向快捷栏，
+    而快捷栏启动时抛异常（训练活动数据）没建好，引导走不完、遮罩一直在。
+    这里只管这条链上的任务（不是整个 quest type 32：那里面还有剧情子任务和章节标记，提前完成会坏剧情）：
+      - 接取（start / start_tutorial_windowed）时先推 513（客户端 HasQuest 守卫，没接过就丢掉完成消息），紧接着照常
+        complete（完成推送、解锁）；complete 后旧实现照常接续下一环，下一环一接又直接完成，整条链自动走完，
+        后面依赖它的东西照常解锁（9013 → 编成按钮、9010 → 主线 160）；
+      - 旧代码有两处不经过接取、直接把链上任务写成进行中（exam_flags_apply、tutorial_chain_heal，都在任务同步里跑）：
+        跑完后把它们收掉；登录时（客户端同步之前）也收一次。这两种时机只改状态、不推包，接下来的同步会带上。
+    第 5 组按原版做好教学后把配置改成 false 就恢复。"""
+    import quests as Q
+    triggers = design.table("trigger")
+    chain = set(Q.TUTORIAL_CASCADE) | {triggers[t]["_aQuestId"] for ts in Q.TUTORIAL_CASCADE.values() for t in ts} | {9021}
+    start, windowed, heal, exam = Q.start, Q.start_tutorial_windowed, Q.tutorial_chain_heal, Q.exam_flags_apply
+
+    def start_or_finish(conn, qid):
+        if int(qid) not in chain:
+            return start(conn, qid)
+        if Q.done(conn, qid):
+            return False
+        Q._push_quest(conn, 513, int(qid))
+        return Q.complete(conn, int(qid))
+
+    def windowed_or_finish(conn, qid, tag=""):
+        return start_or_finish(conn, qid) if int(qid) in chain else windowed(conn, qid, tag)
+
+    def finish_quietly(conn):
+        """进行中的链上任务完成掉；上一环已完成、下一环还没接的（老存档、或以前关过接续）补接，接上即完成。不推包。"""
+        if "push" in vars(conn):                     # 嵌套（complete → 任务同步 → 又走到这里）：外层已经在收
+            return
+        before = {qid for qid in chain if Q.done(conn, qid)}
+        conn.push = lambda *a, **k: None
+        try:
+            for qid in sorted(chain):
+                if Q.started(conn, qid):
+                    Q.complete(conn, qid)            # complete 里会接续下一环
+            for prev in Q.TUTORIAL_CASCADE:
+                if Q.done(conn, prev):
+                    Q.tutorial_cascade(conn, prev)
+        finally:
+            del conn.push                            # 恢复类上的 push
+        finished = sorted({qid for qid in chain if Q.done(conn, qid)} - before)
+        if finished:
+            log.info("跳过教学：完成教学任务 %s", finished)
+
+    def heal_then_finish(conn):
+        changed = heal(conn)
+        finish_quietly(conn)
+        return changed
+
+    def exam_then_finish(conn, push=True):
+        got = exam(conn, push=push)
+        finish_quietly(conn)
+        return got
+
+    Q.start, Q.start_tutorial_windowed = start_or_finish, windowed_or_finish
+    Q.tutorial_chain_heal, Q.exam_flags_apply = heal_then_finish, exam_then_finish
+    LOGIN_FIXES.append(finish_quietly)
+    return chain
 
 
 def install_rewards():
@@ -165,7 +232,7 @@ def install_backpack(design):
 
     def send_changes(conn, changes):
         if changes:
-            u32, u64, strs = N.change_rpcs(conn.state, changes)
+            u32, u64, strs = N.change_rpcs(conn.state, changes, eq(conn))
             conn.push(C_BACKPACK, uint32=u32, uint64=u64, strings=strs)
 
     def grant(conn, item_id, amount=1, push=True, bp=None, attr=None):             # 旧调用方会按关键字传 push= / attr=
@@ -215,7 +282,7 @@ def install_backpack(design):
     IT.push_types = lambda conn, iid, rec: N.push_types(rec, eq(conn))
     IT.sync_json = lambda conn: N.sync_json(conn.state, eq(conn))
     IT.move_rucksack_to_storage = lambda conn, push=True: 0
-    H.backpack_info_json = lambda conn: N.info_json(conn.state)
+    H.backpack_info_json = lambda conn: N.info_json(conn.state, equipped=eq(conn))
 
 
 def install_leveling(design):
@@ -235,14 +302,14 @@ def install_leveling(design):
 
 
 def install_currency():
-    """旧实现的商店、扭蛋、训练、副本等还在调 legacy/currency.py：换成新实现（modules/currency.py）。
+    """旧实现的商店、扭蛋、训练、副本等还在调 legacy/currency.py：换成新实现（services/currency.py）。
     旧 grant 顺带做的两件事（副本战利品记账、米拉的每日成就计数）属于旧实现的其他模块，留在这里照做。"""
     import achv
     import currency as C
     import items
     import quests as Q
     from .ids import C_CURRENCY
-    from .modules import currency as N
+    from .services import currency as N
 
     def apply(conn, result):
         value, updates = result
@@ -372,7 +439,8 @@ class LegacyConn(GS.Conn):
         import player_data as PD
         import training as T
         self.logged_in = True
-        for fix in (T.backfill_stars, BS.backfill, BS.migrate_book_ids, PD.heal_stale_role_state, PD.heal_role_ownership):
+        for fix in (T.backfill_stars, BS.backfill, BS.migrate_book_ids, PD.heal_stale_role_state, PD.heal_role_ownership,
+                    *LOGIN_FIXES):
             try:
                 fix(self)
             except Exception:
