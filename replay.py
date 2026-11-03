@@ -5,7 +5,7 @@
   （登录那条包含恢复出来的全部存档键）。
 - 时间用录制时的时间戳（没有时间戳的旧夹具用现在，依赖时间的结果可能不同）。
 - 只回放新实现有路由、并且一行只含一个 RPC 的请求（多个 RPC 录在一行，分不开各自的输出，跳过并计数）。
-- 状态只比较新实现写了的键和旧实现这一条改了的键；空值视为相同（存档层只写有值的键）。
+- 状态只比较新实现写了的键和旧实现这一条改了的键；空值视为相同（存档层只写有值的键），下划线开头的会话标记不比较。
 """
 import copy
 import glob
@@ -72,7 +72,9 @@ def check(router, design, rpc, e, session, after, changes):
     legacy = [m for out in e["out"] if isinstance(out, list) for m in out]
     keys = {k for k in s.keys() | session.keys() if s.get(k) != session.get(k)} | set(changes)
     # 空值（None、{}、[]、0）当作相同：存档层只写有值的键，落盘后没有区别
-    state = {k: (s.get(k), after.get(k)) for k in sorted(keys) if (s.get(k) or None) != (after.get(k) or None)}
+    # 下划线开头的是只在本次连接有效的会话标记（不落盘），新实现可以有自己的，不比较
+    state = {k: (s.get(k), after.get(k)) for k in sorted(keys)
+             if not k.startswith("_") and (s.get(k) or None) != (after.get(k) or None)}
     if mine != legacy or state:
         return mine, legacy, state
     return None

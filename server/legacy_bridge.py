@@ -57,6 +57,7 @@ def start(design):
     Q.persist = persist
     install_energy(design)
     install_currency()
+    install_notification()
     GS._backup_save("startup")
     threading.Thread(target=GS.command_watcher, daemon=True).start()
     return store
@@ -133,6 +134,29 @@ def install_currency():
     C.spend = lambda conn, cs: apply(conn, N.spend(conn.state, costs(cs)))
     C.grant = grant
     C.set_value = lambda conn, t, v: apply(conn, N.set_value(conn.state, int(t), int(v)))
+
+
+def install_notification():
+    """旧实现的成就模块还在调 legacy/notifications.py（发奖时加"报酬可领取"通知、领奖后移除）：换成新实现。
+    手游没有 Poll，所以变更直接推 Update(18)；push=False 时只记录不推（和旧实现一样）。"""
+    import notifications as NF
+    import quests as Q
+    from .ids import C_NOTIFICATION
+    from .modules import notification as N
+
+    def store(conn):
+        return conn.state.setdefault("notifications", {})
+
+    def apply(conn, changes, push=True):
+        if changes:
+            Q.persist(conn)
+            if push and conn.state.get(N.SYNCED):          # 客户端同步通知之前只记录，同步时会带上完整列表
+                conn.push(C_NOTIFICATION, uint32=[[N.UPDATE], [0]], uint64=[[0]], strings=[[N.update_json(changes)]])
+        return bool(changes)
+
+    NF.has = lambda conn, nid: str(int(nid)) in store(conn)
+    NF.add = lambda conn, nid, push=True: apply(conn, N.add(store(conn), int(nid), int(time.time())), push)
+    NF.remove = lambda conn, nid, push=True: apply(conn, N.remove(store(conn), int(nid)), push)
 
 
 def add_save_keys(store, keys):
