@@ -2,8 +2,8 @@
 
 处理器是普通函数 handler(ctx, rpc)，按（模块哈希, 命令号）注册。命令号多数在第一个 uint32 桶；
 Dungeon、EndlessTower、Mall、Raid、Referee 的签名第一个参数是 int，命令号在第一个 sint32 桶。
-错误边界只在这里：模块里不捕获异常。出错时只丢掉排队的消息，不回滚会话状态（存档事务是 K3a 的事），
-所以处理器先校验、再改状态。
+错误边界只在这里：模块里不捕获异常。存档状态经 ctx.state 取工作副本，只有成功才提交（写回会话并落盘），
+出错时排队的消息和改了一半的状态一起丢掉。
 """
 import logging
 
@@ -36,7 +36,8 @@ class Router:
 
     def dispatch(self, ctx, rpc):
         """处理一条 RPC，返回要发出的消息。三种结局：
-        成功 → ctx.out；GameError → 只发它带的错误应答；其他异常 → 记调用栈，什么都不发（连接不断）。"""
+        成功 → 提交状态，发 ctx.out；GameError → 不提交，只发它带的错误应答；
+        其他异常 → 不提交，记调用栈，什么都不发（连接不断）。"""
         fn = self._routes[rpc.index, command(rpc)]
         try:
             fn(ctx, rpc)
@@ -46,4 +47,5 @@ class Router:
         except Exception:
             log.exception("%s 出错，请求：%r", fn.__qualname__, rpc)
             return []
+        ctx.commit()
         return ctx.out

@@ -17,9 +17,9 @@ from .net.session import Session
 
 async def serve(bind, port):
     router, clock = Router(), SystemClock()            # 模块重写后在这里注册路由
-    legacy_bridge.start()
+    store = legacy_bridge.start()                     # 新模块的存档键用 legacy_bridge.add_save_keys 注册
     srv = await asyncio.start_server(
-        lambda r, w: Session(r, w, router, clock, legacy_bridge.LegacyConn).run(), bind, port)
+        lambda r, w: Session(r, w, router, clock, store, legacy_bridge.LegacyConn).run(), bind, port)
     logging.info("监听 %s:%d", bind, port)
     async with srv:
         await srv.serve_forever()

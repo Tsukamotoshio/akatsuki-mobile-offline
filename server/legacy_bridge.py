@@ -20,6 +20,7 @@ import time
 
 from .net.frame import MSG_LOGIN, MSG_RPC
 from .net.rpc import decode_client
+from .save import Store
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "legacy"))
 import game_server as GS                                              # noqa: E402
@@ -30,9 +31,39 @@ RECORD_DIR = os.environ.get("JPM_RECORD")
 
 
 def start():
-    """旧服务器离线模式 main() 里除监听以外的事：启动时备份存档、GM 触发文件线程。"""
+    """旧服务器离线模式 main() 里除监听以外的事：启动时备份存档、GM 触发文件线程。
+    另外把旧实现的落盘（quests.persist，离线时直接覆盖写文件）换成 Store 的原子写，返回这个 Store。"""
+    import quests as Q
+    import resume_state
+    import server_config as SC
+    # 只支持离线模式：线上 / 多账号模式按账号分档，这里的 Store 只有一个全局存档
+    assert not (SC.ONLINE or SC.DEV_MULTI), "日服手游服务器只支持离线模式（不要设 AKATSUKI_ONLINE / AKATSUKI_DEV_MULTI）"
+    store = Store(Q.SAVE_PATH, Q.SAVE_KEYS)
+
+    def persist(conn):
+        # 和旧 persist 的离线分支一样：只认真实连接（"没有任务进度不写"在 Store.save 里）
+        if not hasattr(conn, "addr"):
+            return
+        try:
+            resume_state.snapshot(conn)              # 断线续玩的恢复点；失败也照样存档（和旧实现一致）
+        except Exception:
+            log.exception("断线续玩快照失败")
+        try:
+            store.save(conn.state)
+        except Exception:                            # 旧代码调 persist 时不预期异常
+            log.exception("存档失败")
+
+    Q.persist = persist
     GS._backup_save("startup")
     threading.Thread(target=GS.command_watcher, daemon=True).start()
+    return store
+
+
+def add_save_keys(store, keys):
+    """新模块的存档键：旧实现 restore 按 SAVE_KEYS 装回，Store 按自己的键写出，两边都要加。"""
+    import quests as Q
+    store.add_keys(keys)
+    Q.SAVE_KEYS = tuple(store.keys)
 
 
 def describe(mtype, body, upstream=True):

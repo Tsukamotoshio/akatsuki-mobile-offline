@@ -1,0 +1,48 @@
+"""存档。过渡期就是旧实现的 save_state.json（格式不变：顶层是各个存档键），写入改成原子的。
+
+旧实现和新模块经同一个 Store 落盘：桥启动时用它接管旧的 quests.persist，新模块要存的键用 add_keys 注册
+（旧实现只存白名单 SAVE_KEYS 里的键，不注册就会在它下一次落盘时被冲掉）。
+等模块都迁完再换成按账号分行的 SQLite。
+"""
+import json
+import os
+import shutil
+import tempfile
+import threading
+
+
+class Store:
+    def __init__(self, path, keys):
+        self.path = path
+        self.keys = list(keys)
+        self._lock = threading.Lock()                # 旧代码的定时器、GM 线程也会落盘
+
+    def add_keys(self, keys):
+        self.keys += [k for k in keys if k not in self.keys]
+
+    def load(self):
+        with open(self.path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def save(self, state):
+        """只写存档键里有值的（和旧实现一致）。同目录临时文件 → fsync → 替换；替换前留一份 .bak。
+        没有任务进度（quests）不写：读档失败时的空状态不能把存档冲掉（旧 persist 的保护，所有落盘入口共用）。"""
+        if not state.get("quests"):
+            return
+        with self._lock:
+            self._write({k: state[k] for k in self.keys if state.get(k)})
+
+    def _write(self, data):
+        d = os.path.dirname(os.path.abspath(self.path))
+        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(self.path) + ".", suffix=".tmp", dir=d)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            if os.path.exists(self.path):
+                shutil.copyfile(self.path, self.path + ".bak")
+            os.replace(tmp, self.path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)

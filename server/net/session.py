@@ -14,9 +14,9 @@ log = logging.getLogger(__name__)
 
 
 class Session:
-    def __init__(self, reader, writer, router, clock, make_legacy):
+    def __init__(self, reader, writer, router, clock, store, make_legacy):
         self._reader, self._writer = reader, writer
-        self._router, self._clock = router, clock
+        self._router, self._clock, self._store = router, clock, store
         self._loop = asyncio.get_running_loop()
         self._enc = FrameEncoder(KEY_S2C)
         self.addr = writer.get_extra_info("peername")[:2]
@@ -53,7 +53,7 @@ class Session:
             return
         for r in rpcs:
             if self._router.handles(r):
-                out = self._router.dispatch(Ctx(self._clock, self.legacy.state), r)
+                out = self._router.dispatch(Ctx(self._clock, self.legacy.state, self._store), r)
                 self.send([(MSG_RPC, encode_rpcs(out))] if out else [])
             else:
                 self.legacy.feed(MSG_RPC, encode_rpcs([r]))
