@@ -1,5 +1,6 @@
 """会话层：新路由的每条输出单独一个帧（客户端每帧只执行第一条 RPC，合进一帧会丢）；登录。"""
 import asyncio
+import threading
 import os
 import sys
 from datetime import datetime, timezone
@@ -32,6 +33,7 @@ class Writer:
 class Legacy:
     def __init__(self, addr, out):
         self.state = {}
+        self.lock = threading.RLock()
         self.healed = False
 
     def feed(self, mtype, body):
@@ -99,3 +101,40 @@ def test_corrupt_save_rejects_login(tmp_path):
     frames = F.FrameDecoder(F.KEY_S2C).feed(data)
     assert len(frames) == 1 and frames[0][0] == F.MSG_LOGIN and not s.legacy.healed
     assert path.read_text(encoding="utf-8") == "{"                       # 坏档原样留着
+
+
+def test_legacy_timer_waits_for_request():
+    """请求处理中途旧代码的定时器改同一个存档键：要等请求提交完再改，两边的修改都在（不加锁时请求的工作副本会盖掉定时器的修改）。"""
+    try:
+        from server import legacy_bridge as B
+    except Exception as e:                                         # CI 没有旧实现的运行数据
+        import pytest
+        pytest.skip("旧实现导入失败：%r" % e)
+    import time
+    from server.core.dispatch import command
+
+    class Locked(Legacy):
+        def __init__(self, addr, out):
+            super().__init__(addr, out)
+            self.lock = B.STATE_LOCK
+
+    r, timers = Router(), []
+
+    @r.route(S_STATUS, 999)
+    def slow(ctx, rpc):
+        items = ctx.state("items", {})
+        timers[0].start()
+        time.sleep(0.2)                                            # 定时器在这期间到点
+        items["request"] = 1
+        ctx.put("items", items)
+
+    async def run():
+        s = Session(None, Writer(), r, FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), None, None, Locked,
+                    login.enter)
+        timers.append(B._LockedTimer(0.05, lambda: s.legacy.state.setdefault("items", {}).update(timer=1)))
+        s.on_message(F.MSG_RPC, encode_rpcs([Rpc.make(S_STATUS, u32=[[999]])]))
+        timers[0].join()
+        return s.legacy.state["items"]
+
+    assert command(Rpc.make(S_STATUS, u32=[[999]])) == 999
+    assert asyncio.run(run()) == {"request": 1, "timer": 1}

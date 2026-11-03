@@ -56,10 +56,12 @@ class Session:
             log.info("%s:%d 关闭", *self.addr)
 
     def on_message(self, mtype, body):
-        if self._rec:
-            self._rec.request(mtype, body, self.legacy.state, lambda: self._handle(mtype, body))
-        else:
-            self._handle(mtype, body)
+        """同一连接的消息本来就按到达顺序一个一个处理；再持旧实现桥的状态锁，和旧代码的定时器、GM 命令排队。"""
+        with self.legacy.lock:
+            if self._rec:
+                self._rec.request(mtype, body, self.legacy.state, lambda: self._handle(mtype, body))
+            else:
+                self._handle(mtype, body)
 
     def _ctx(self):
         return Ctx(self._clock, self.legacy.state, self._store, self._design)

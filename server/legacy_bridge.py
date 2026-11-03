@@ -21,6 +21,44 @@ import game_server as GS                                              # noqa: E4
 from . import rewrite as RW                                           # noqa: E402
 
 log = logging.getLogger(__name__)
+# 会话状态锁（离线只有一个玩家，一把就够）：请求处理（会话层）、旧代码的定时器回调、GM 命令排队执行，
+# 不然定时器改存档时新模块的工作副本会把它覆盖掉（修改丢失），或者两边同时改同一个字典改出半截状态。
+STATE_LOCK = threading.RLock()
+
+
+class _LockedTimer(threading.Timer):
+    """旧代码约 40 处 threading.Timer（战斗结算、副本、任务的延时处理）：回调先拿 STATE_LOCK。"""
+
+    def __init__(self, interval, function, args=None, kwargs=None):
+        def run(*a, **k):
+            with STATE_LOCK:
+                return function(*a, **k)
+        super().__init__(interval, run, args, kwargs)
+
+
+class _GmTime:
+    """GM 线程（GS.command_watcher）平时持锁，只在每轮 sleep 时放开。game_server 里只有这个循环调 time.sleep。"""
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def __init__(self):
+        self._gm = threading.current_thread()
+
+    def sleep(self, seconds):
+        if threading.current_thread() is not self._gm:     # 以后同步上游时别处加的 sleep：不碰锁
+            return time.sleep(seconds)
+        STATE_LOCK.release()
+        try:
+            time.sleep(seconds)
+        finally:
+            STATE_LOCK.acquire()
+
+
+def _gm_watcher():
+    GS.time = _GmTime()
+    with STATE_LOCK:
+        GS.command_watcher()
 
 
 def start(design):
@@ -55,7 +93,8 @@ def start(design):
     install_leveling(design)
     install_backpack(design)
     GS._backup_save("startup")
-    threading.Thread(target=GS.command_watcher, daemon=True).start()
+    threading.Timer = _LockedTimer                   # 旧代码都按 threading.Timer / 别名.Timer 取，换模块属性就都生效
+    threading.Thread(target=_gm_watcher, daemon=True).start()
     return store
 
 
@@ -292,6 +331,7 @@ class LegacyConn(GS.Conn):
         self._up = RW.Upstream(say, self._shared)
         self._down = RW.Downstream(say, self._shared)
         self._out = out
+        self.lock = STATE_LOCK                       # 会话层处理每个上行消息时持有
 
     def send(self, msg_type, body):
         with self._send_lock:                        # 旧代码的定时器线程也会推消息；Downstream 有状态（角色同步分片等）
