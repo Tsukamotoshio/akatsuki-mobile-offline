@@ -56,6 +56,7 @@ def start(design):
 
     Q.persist = persist
     install_energy(design)
+    install_currency()
     GS._backup_save("startup")
     threading.Thread(target=GS.command_watcher, daemon=True).start()
     return store
@@ -87,6 +88,51 @@ def install_energy(design):
     E.get = lambda conn, t: N.get(conn.state, rules, int(t), time.time())
     E.get_cap = lambda conn: N.cap(conn.state, rules, N.ACTION)
     E.sync_payload = lambda conn: N.sync_payload(conn.state, rules, time.time())
+
+
+def install_currency():
+    """旧实现的商店、扭蛋、训练、副本等还在调 legacy/currency.py：换成新实现（modules/currency.py）。
+    旧 grant 顺带做的两件事（副本战利品记账、米拉的每日成就计数）属于旧实现的其他模块，留在这里照做。"""
+    import achv
+    import currency as C
+    import items
+    import quests as Q
+    from .ids import C_CURRENCY
+    from .modules import currency as N
+
+    def apply(conn, result):
+        value, updates = result
+        if updates:
+            Q.persist(conn)
+            for j in updates:
+                conn.push(C_CURRENCY, uint32=[[N.UPDATE]], sint32=[[]], strings=[[j]])
+            log.info("货币变动：%s", "；".join(updates))
+        return value
+
+    def grant(conn, t, amount):
+        t, amount = int(t), int(amount)
+        result = N.grant(conn.state, t, amount)
+        if amount > 0:
+            try:                                     # 旧实现里这两件出错也不影响发货币
+                items._acc_loot(conn, "currency", t, amount)   # 副本战利品：要在落盘前记上（和旧实现顺序一致）
+            except Exception:
+                log.exception("副本战利品记账失败")
+        value = apply(conn, result)
+        if amount > 0 and t == N.MIRA:
+            try:
+                achv.on_daily(conn, "d_mira", amount)
+            except Exception:
+                log.exception("米拉每日成就计数失败")
+        return value
+
+    costs = lambda cs: [(int(t), int(a)) for t, a in cs]
+    C.get = lambda conn, t: N.get(conn.state, int(t))
+    C.paid = lambda conn, t: N.paid(conn.state, int(t))
+    C.payload = lambda conn: N.sync_payload(conn.state)
+    C.can_pay = lambda conn, cs: N.can_pay(conn.state, costs(cs))
+    C.spend = lambda conn, cs: apply(conn, N.spend(conn.state, costs(cs)))
+    C.grant = grant
+    C.set_value = lambda conn, t, v: apply(conn, N.set_value(conn.state, int(t), int(v)))
 
 
 def add_save_keys(store, keys):
