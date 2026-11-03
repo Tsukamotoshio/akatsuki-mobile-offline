@@ -102,3 +102,13 @@ def test_rewrite():
     print("T6 中途重推角色同步 OK")
 
     print("ALL OK")
+
+
+def test_training_event_sync_keys():
+    """手游训练活动同步：五个字典都要有、键名是 JsonProperty 的短名（缺了客户端字典是 null，快捷栏启动时空引用）。"""
+    down = RW.Downstream(lambda *_: None, RW.Shared())
+    pc = RW.encode(R.C_TRAINING_EVENT, [[17], [0]], [[5]], None, [['{"entrance": {"1001": 2}, "purchase": {}}']])
+    [(_, body)] = down.feed(T.MSG_RPC, pc)
+    u32, u64, s32, strs = T.rpc_buckets(T.parse_rpc(RW.split_body(body)[1][0]))
+    assert u32[1] == [0, 0] and json.loads(strs[0][0]) == {
+        "hidden": {}, "reward": {}, "reset": {}, "entrance": {"1001": 2}, "purchase": {}}

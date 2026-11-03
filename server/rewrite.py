@@ -26,7 +26,7 @@ feed(消息类型, 包体) 返回要发出去的 [(消息类型, 包体)]：可�
   - 手游独有、PC 服务器不认识的请求由桥代答（Shared.replies）：S_BACKPACK 115 EnchantTimesReq → 116；
     手游独有模块的同步见 STUBS
   - 无限之塔同步（C_ENDLESS_TOWER 4098，命令在 sint32）：手游多读 3 个字符串（队伍数据），补 {} [] []
-  - 训练活动同步（C_TRAINING_EVENT 17）：手游读 intArgs[0..1]，数据是 hiddenData / rewardData；
+  - 训练活动同步（C_TRAINING_EVENT 17）：手游读 intArgs[0..1]，JSON 五个字典 hidden / reward / reset / entrance / purchase；
     暂时给空数据（玩法没对接）
 """
 import collections
@@ -223,11 +223,16 @@ class Downstream(Rewriter):
                 self.shared.teams[no - 1] = strs[0][0]  # 以 PC 实际存下的为准（PC 拒绝保存时回原来那套）
             return [(mtype, encode(index, [[514], [no]], u64, s32, strs, head))]
         if index == R.C_TRAINING_EVENT and cmd == 17:
-            # 手游的训练活动是另一套（hiddenData / rewardData，另有激活 / 失效命令），
-            # PC 是 entranceData / purchaseData。先给空数据让同步不崩，玩法对接待做
+            # 手游的 TrainingEventSyncData 有五个字典，JSON 名是 hidden / reward / reset / entrance / purchase
+            # （json_names.py 读的；PC 只有 entrance / purchase）。缺哪个客户端那个字典就是 null：
+            # 没有任务的关卡（手游 4273 关里 3784 关）判"已通关"查的是 reward，快捷栏启动时就空引用，
+            # 主界面左列建不起来，指向它的教学引导走不完、遮罩一直在（2026-11-04 实机）。
+            # entrance / purchase 照旧实现的数据给；reward（通关的关卡）等训练模块重写时记账，先给空的
             ints = list(u32[1]) if len(u32) > 1 else []
             ints += [0] * (2 - len(ints))
-            strs = [[json.dumps({"hiddenData": {}, "rewardData": {}})]]
+            pc = json.loads(strs[0][0]) if strs and strs[0] and strs[0][0] else {}
+            strs = [[json.dumps({"hidden": {}, "reward": {}, "reset": {},
+                                 "entrance": pc.get("entrance", {}), "purchase": pc.get("purchase", {})})]]
             return [(mtype, encode(index, [u32[0], ints], u64, s32, strs, head))]
         if index == R.C_ENDLESS_TOWER and cmd == 4098:
             # 手游的无限之塔同步多了队伍数据：读 strArgs[0]（JSON 对象）、[1] [2]（JSON 数组），
