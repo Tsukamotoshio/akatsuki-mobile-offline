@@ -53,6 +53,7 @@ def start(design):
     install_notification()
     install_monster_book(design)
     install_leveling(design)
+    install_backpack(design)
     GS._backup_save("startup")
     threading.Thread(target=GS.command_watcher, daemon=True).start()
     return store
@@ -86,6 +87,77 @@ def install_energy(design):
     # 上限改按等级算以后，旧存档的 AP 可能高于上限，给旧代码的上限取两者较大的，免得回复反而变少
     E.get_cap = lambda conn: max(N.cap(conn.state, rules, N.ACTION), N.get(conn.state, rules, N.ACTION, time.time()))
     E.sync_payload = lambda conn: N.sync_payload(conn.state, rules, time.time())
+
+
+def install_backpack(design):
+    """旧实现到处调 legacy/items.py 的 grant / take / count / remove / take_slot：换成新实现（modules/backpack.py）。
+    items.py 里没换的函数（卖却、移动、拆叠层、石英强化等）也按模块名调这些，所以一起走新规则。
+    还留在旧代码里的：星石（每颗独立实例 + 星盘推送，第 3 组）照旧走旧 grant；装备的强化块（attr.enhancement，
+    客户端显示装备回数 / 强化等级要用）由旧 equip 补，2e 迁走。离开探索地自动搬回倉庫是原作者加的，关掉。"""
+    import equip as EQ
+    import handlers as H
+    import items as IT
+    import quests as Q
+    from .ids import C_BACKPACK
+    from .modules import backpack as N
+    rules, legacy_grant = N.Rules(design), IT.grant
+
+    def eq(conn):
+        return N.equipped_slots(conn.state.get("orbments"))
+
+    def send_changes(conn, changes):
+        if changes:
+            u32, u64, strs = N.change_rpcs(conn.state, changes)
+            conn.push(C_BACKPACK, uint32=u32, uint64=u64, strings=strs)
+
+    def grant(conn, item_id, amount=1, push=True, bp=None, attr=None):             # 旧调用方会按关键字传 push= / attr=
+        iid, amount = int(item_id or 0), int(amount or 0)
+        if iid <= 0 or amount <= 0:
+            return 0
+        if rules.row(iid).get("_class") == N.STAR:
+            return legacy_grant(conn, iid, amount, push, bp, attr)
+        if rules.row(iid).get("_class") in N.EQUIP_CLASSES:
+            attr = EQ._normalize_eq_attrs(attr or {}, iid)
+        changes = N.grant(conn.state, rules, iid, amount, bool(conn.state.get("dungeon_instance")), attr, eq(conn))
+        IT._acc_loot(conn, "item", iid, amount)          # 副本战利品记账（通关报告用），落盘前记上
+        Q.persist(conn)
+        if push:
+            send_changes(conn, changes)
+        log.info("物品 +%d x%d（现有 %d）", iid, amount, N.count(conn.state, iid, eq(conn)))
+        return N.count(conn.state, iid, eq(conn))
+
+    def take(conn, item_id, amount=1):
+        ok, changes = N.take(conn.state, int(item_id or 0), int(amount or 0), eq(conn))
+        if ok and changes:
+            Q.persist(conn)
+            send_changes(conn, changes)
+        return ok and bool(changes)
+
+    def remove(conn, item_id, amount=None, push=True):
+        iid = int(item_id or 0)
+        n = min(N.count(conn.state, iid, eq(conn)), N.count(conn.state, iid, eq(conn)) if amount is None else int(amount))
+        if n <= 0:
+            return 0
+        _, changes = N.take(conn.state, iid, n, eq(conn))
+        Q.persist(conn)
+        if push:
+            send_changes(conn, changes)
+        return n
+
+    def take_slot(conn, slot, n=1):
+        ok, changes = N.take_slot(conn.state, int(slot), int(n), eq(conn))
+        if ok:
+            Q.persist(conn)
+            send_changes(conn, changes)
+        return ok
+
+    IT.grant, IT.take, IT.remove, IT.take_slot = grant, take, remove, take_slot
+    IT.count = lambda conn, item_id: N.count(conn.state, int(item_id), eq(conn))
+    IT.bag_for_item = lambda item_id: rules.page(int(item_id))
+    IT.push_types = lambda conn, iid, rec: N.push_types(rec, eq(conn))
+    IT.sync_json = lambda conn: N.sync_json(conn.state, eq(conn))
+    IT.move_rucksack_to_storage = lambda conn, push=True: 0
+    H.backpack_info_json = lambda conn: N.info_json(conn.state)
 
 
 def install_leveling(design):
@@ -187,11 +259,11 @@ def install_monster_book(design):
     def roles(conn):
         return [int(r) for r in (conn.state.get("battle_mobs") or {}).get("roles") or []]
 
-    def watch_role(conn, rid, push_=True):
+    def watch_role(conn, rid, push_now=True):
         rid = int(rid or 0)
         if rid > 0:
             pushes = N.watch(BS.book(conn), rid)
-            if push_:
+            if push_now:
                 push(conn, pushes)
         return rid
 
