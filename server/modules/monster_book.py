@@ -16,6 +16,10 @@ maintitle 3、titlelevel 3 的行的 _param。条目表用手游自己的 bookta
 最高排名不是累加的（客户端 AddData 对第 15 项非 0 就直接覆盖），用 best_rank，等重写竞技场时调
 （旧竞技场现在直接写 combat_stats["arena_rank"]）。
 
+登记规则按原版（手游 wiki「戦闘手帳」：看全部情报要用クラフト / アーツ「アナライズ」解析；主线、支线的敌人
+不解析也显示全部）：开战记遭遇，只有解析才记"已解析"。主线、支线敌人的例外是客户端自己做的
+（UIMonsterRecord.SetRecord：已解析，或图鉴条目标了 meet 且遇到过就全显示）。旧实现胜利就把敌人都登记成已解析，是简化，不搬。
+
 存档键沿用旧实现：monster_book {"meet": {role id: n}, "watch": {role id: true}}、combat_stats {计数名: n}。
 旧实现的战斗、副本、竞技场还在调 legacy/battlestats.py，桥把它们换成调这里（legacy_bridge.install_monster_book）。
 下面的函数只操作这两个字典，返回要推的 [(u32, strs), …]。
@@ -74,17 +78,12 @@ def meet(book, known, roles):
 
 
 def watch(book, rid):
-    """登记"已解析"（胜利、アナライズ）。图鉴没有条目的也记（客户端只当已解析，情报卡要用）。"""
+    """登记"已解析"（アナライズ、バトルスコープ）。图鉴没有条目的也记（客户端只当已解析，情报卡要用）。"""
     tbl = book.setdefault("watch", {})
     if tbl.get(str(rid)):
         return []
     tbl[str(rid)] = True
     return [([[WATCH_CHANGED], [rid]], [[]])]
-
-
-def win(book, known, roles):
-    """胜利：这场图鉴里有条目的敌人都登记。"""
-    return [p for rid in sorted(set(roles) & known) for p in watch(book, rid)]
 
 
 def register(router):

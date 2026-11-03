@@ -52,6 +52,7 @@ def start(design):
     install_currency()
     install_notification()
     install_monster_book(design)
+    install_leveling(design)
     GS._backup_save("startup")
     threading.Thread(target=GS.command_watcher, daemon=True).start()
     return store
@@ -79,10 +80,28 @@ def install_energy(design):
     E.grant = lambda conn, t, n: apply(conn, N.grant(conn.state, rules, int(t), int(n or 0), time.time()))
     E.set_energy = lambda conn, t, v: apply(conn, N.set_energy(conn.state, rules, int(t), int(v), time.time()))
     E.fill_all = lambda conn, v=None: apply(conn, N.fill_all(conn.state, rules, v, time.time()))
-    E.raise_cap_and_fill = lambda conn, d: apply(conn, N.raise_cap_and_fill(conn.state, rules, int(d or 0), time.time()))
+    E.raise_cap_and_fill = lambda conn, d: apply(conn, N.level_up(conn.state, rules, time.time()))   # 旧等级模块先写好 player_lv 再调
     E.get = lambda conn, t: N.get(conn.state, rules, int(t), time.time())
-    E.get_cap = lambda conn: N.cap(conn.state, rules, N.ACTION)
+    # 旧商店（BC 买 AP、AP 药）按 min(当前 + 回复量, 上限) 写回，以前上限不会低于当前值；
+    # 上限改按等级算以后，旧存档的 AP 可能高于上限，给旧代码的上限取两者较大的，免得回复反而变少
+    E.get_cap = lambda conn: max(N.cap(conn.state, rules, N.ACTION), N.get(conn.state, rules, N.ACTION, time.time()))
     E.sync_payload = lambda conn: N.sync_payload(conn.state, rules, time.time())
+
+
+def install_leveling(design):
+    """GM 直接设等级（legacy/leveling.set_level）：AP 上限随等级变，推一条 AP 更新让 HUD 刷新（不回满）。"""
+    import leveling as L
+    from .ids import C_ENERGY
+    from .modules import energy as N
+    rules, set_level = N.Rules(design), L.set_level
+
+    def wrapped(conn, lv, xp=0):
+        lv = set_level(conn, lv, xp)
+        N.get(conn.state, rules, N.ACTION, time.time())
+        conn.push(C_ENERGY, uint32=[[N.UPDATE], []], strings=[[N._json(conn.state, rules, N.ACTION, time.time())]])
+        return lv
+
+    L.set_level = wrapped
 
 
 def install_currency():
@@ -181,8 +200,7 @@ def install_monster_book(design):
     BS.dungeon_clear = lambda conn: push(conn, N.count(BS.stats(conn), {"dungeon": 1}))
     BS.battle_start = lambda conn: push(conn, N.count(BS.stats(conn), {"total": 1, "common": 1})
                                         + N.meet(BS.book(conn), known, roles(conn)))
-    BS.battle_win = lambda conn: push(conn, N.count(BS.stats(conn), {"victory": 1})
-                                      + N.win(BS.book(conn), known, roles(conn)))
+    BS.battle_win = lambda conn: push(conn, N.count(BS.stats(conn), {"victory": 1}))
     BS.watch_role = watch_role
     BS.record_payload = lambda conn: N.record(BS.stats(conn))
 
@@ -216,15 +234,14 @@ class LegacyConn(GS.Conn):
 
     def after_login(self):
         """旧实现登录后对存档做的回填和自愈（属于还没重写的模块，随各模块迁走）。
-        和旧 _after_login 一样逐项做，一项出错不影响别的；线上模式的几项（回收开局货币等）不做。"""
+        和旧 _after_login 一样逐项做，一项出错不影响别的。不做的：线上模式的几项（回收开局货币等），
+        以及原作者自创的玩法（只做原版机制，2026-11-04 用户定）：开服新人礼包邮件（giftbox 990001，手游表里没有）、
+        装备套装标签（随机词条体系）、男女主默认石英实物化。"""
         import battlestats as BS
-        import equip_affix as EA
-        import handlers as H
         import player_data as PD
         import training as T
         self.logged_in = True
-        for fix in (T.backfill_stars, BS.backfill, BS.migrate_book_ids, H.ensure_welcome_mail,
-                    EA.heal_set_tags, PD.heal_stale_role_state, PD.heal_role_ownership, PD.ensure_default_quartz):
+        for fix in (T.backfill_stars, BS.backfill, BS.migrate_book_ids, PD.heal_stale_role_state, PD.heal_role_ownership):
             try:
                 fix(self)
             except Exception:

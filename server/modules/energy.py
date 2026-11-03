@@ -5,7 +5,11 @@
 自然回复：只有回复类型 0（按间隔）由客户端本地算（Energy.Refresh），服务器按同一模型记账：
   energy_cycle[类型] = 当前周期起点（epoch 秒）；低于上限时按 经过秒数 // 周期 兑现，余数就是 refresh_time_bias；
   到上限停表；满值被消耗时新周期从消耗时刻起算。
-存档键沿用旧实现：energies {类型: 值}、energy_cycle、energy_cap（主 AP 上限，随分队升级提高）。
+存档键沿用旧实现：energies {类型: 值}、energy_cycle。
+主 AP 上限按分队等级算（player_lv，等级模块的键，这里只读）：表里只有初值 40，往上是服务器规则。
+手游 wiki「分隊レベル経験値表」Lv1–72：每升一级 +3，升到 Lv2 和 5 的倍数级 +6（逐级核对一致）；
+Lv73 以后（等级上限后来到 105）wiki 没有，按同一规律延伸（自定）。旧实现每级只 +1，存的 energy_cap 不再用。
+升级时 AP 回满：客户端升级会弹「AP 全回復、MAX AP アップ！」。
 
 旧实现的训练、副本、成就等还在调 legacy/energy.py 的函数，桥把它们换成调这里（legacy_bridge.install_energy），
 规则只有这一份。下面的函数都只操作一个装着这三个键的字典 s，返回 (值, [要推的 513 更新 JSON])。
@@ -19,7 +23,7 @@ from ..ids import C_ENERGY, S_ENERGY
 SYNC, SYNC_REPLY, UPDATE = 256, 512, 513
 TYPES = (1, 16, 17, 256, 4096)
 ACTION = 1
-KEYS = ("energies", "energy_cycle", "energy_cap")
+KEYS = ("energies", "energy_cycle")
 
 
 class Rules:
@@ -40,13 +44,14 @@ class Rules:
         return int(r["_energyAutoFillParam"]) if r["_energyAutoFillType"] == 0 else 0
 
 
+def ap_cap(base, level):
+    return base + sum(6 if lv == 2 or lv % 5 == 0 else 3 for lv in range(2, level + 1))
+
+
 def cap(s, rules, t):
     if t != ACTION:
         return rules.cap_default(t)
-    if s.get("energy_cap") is not None:
-        return s["energy_cap"]
-    # 没升过分队的旧存档没有 energy_cap，AP 可能还是旧实现的初值 100：取较大的，免得显示 100/40、越用越少
-    return max(rules.cap_default(t), (s.get("energies") or {}).get(str(t), 0))
+    return ap_cap(rules.cap_default(t), int(s.get("player_lv") or 1))
 
 
 def _regen(s, rules, t, now):
@@ -127,17 +132,17 @@ def set_energy(s, rules, t, value, now):
 
 
 def fill_all(s, rules, value, now):
-    """GM 全部补满（value 为空时各自补到上限）。"""
+    """GM 全部补满（value 为空时各自补到上限；已经超过上限的不往下压）。"""
     updates = []
     for t in TYPES:
-        updates += set_energy(s, rules, t, cap(s, rules, t) if value is None else value, now)[1]
+        target = max(cap(s, rules, t), get(s, rules, t, now)) if value is None else value
+        updates += set_energy(s, rules, t, target, now)[1]
     return value, updates
 
 
-def raise_cap_and_fill(s, rules, delta, now):
-    """分队升级：AP 上限 +delta 并回满。"""
-    new_cap = cap(s, rules, ACTION) + max(0, delta)
-    s["energy_cap"] = new_cap
+def level_up(s, rules, now):
+    """分队升级（s["player_lv"] 已经是新等级）：AP 回满到新上限。"""
+    new_cap = cap(s, rules, ACTION)
     s.setdefault("energies", {})[str(ACTION)] = new_cap
     s.setdefault("energy_cycle", {}).pop(str(ACTION), None)
     return new_cap, [_json(s, rules, ACTION, now)]
@@ -147,7 +152,7 @@ def register(router):
     @router.route(S_ENERGY, SYNC)
     def sync(ctx, rpc):
         s = {"energies": ctx.state("energies", {}), "energy_cycle": ctx.state("energy_cycle", {}),
-             "energy_cap": ctx.state("energy_cap")}
+             "player_lv": ctx.state("player_lv")}
         payload = sync_payload(s, Rules(ctx.design), ctx.clock.now().timestamp())
         for k in KEYS:
             ctx.put(k, s[k])

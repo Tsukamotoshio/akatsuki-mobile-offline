@@ -40,10 +40,9 @@ def test_spend_from_full_starts_cycle_and_regen():
     assert N.get(s, R, 1, T0 + 360 * 100) == 40 and "1" not in s["energy_cycle"]        # 到上限停表
 
 
-def test_grant_can_exceed_cap_and_raise_cap():
+def test_grant_can_exceed_cap():
     s = {}
     assert N.grant(s, R, 256, 5, T0)[0] == 8                         # 钥匙 3 + 5，超过上限 3
-    assert N.raise_cap_and_fill(s, R, 2, T0)[0] == 42 and N.get(s, R, 1, T0) == 42
 
 
 def test_sync_handler_commits_state():
@@ -67,7 +66,13 @@ def test_sync_on_empty_session():
     assert json.loads(out[0].strs[0][0])["energies"]["1"]["energy"] == 40 and session["energies"]["1"] == 40
 
 
-def test_old_save_without_cap_keeps_its_ap():
-    s = {"energies": {"1": 100}}                                   # 旧实现的初值 100，没升过分队、没有 energy_cap
-    assert N.cap(s, R, 1) == 100 and N.get(s, R, 1, T0) == 100
-    assert N.raise_cap_and_fill(s, R, 1, T0)[0] == 101 and s["energies"]["1"] == 101
+def test_ap_cap_follows_squad_level():
+    """手游 wiki 分隊レベル経験値表：Lv1 40、Lv2 46、Lv5 58、Lv10 76、Lv72 298。"""
+    assert [N.ap_cap(40, lv) for lv in (1, 2, 3, 4, 5, 10, 72)] == [40, 46, 49, 52, 58, 76, 298]
+    s = {"energies": {"1": 12}, "player_lv": 5}
+    assert N.cap(s, R, 1) == 58
+    assert N.level_up(s, R, T0)[0] == 58 and s["energies"]["1"] == 58
+    s = {"energies": {"1": 101}, "player_lv": 2}                   # 旧实现的上限 100+1：超过上限的照留，不回复
+    assert N.get(s, R, 1, T0 + 3600) == 101
+    N.fill_all(s, R, None, T0)
+    assert s["energies"]["1"] == 101         # GM 补满不往下压
