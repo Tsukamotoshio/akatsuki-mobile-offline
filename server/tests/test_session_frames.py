@@ -41,7 +41,7 @@ def test_each_rpc_in_its_own_frame():
         r = Router()
         status.register(r)
         w = Writer()
-        s = Session(None, w, r, FixedClock(datetime(2026, 11, 3, tzinfo=timezone.utc)), None, Legacy)
+        s = Session(None, w, r, FixedClock(datetime(2026, 11, 3, tzinfo=timezone.utc)), None, None, Legacy)
         s.on_message(F.MSG_RPC, encode_rpcs([Rpc.make(S_STATUS, u32=[[256]])]))
         await asyncio.sleep(0)                                     # 让排进事件循环的写出执行
         return w.data

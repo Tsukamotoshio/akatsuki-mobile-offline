@@ -18,6 +18,7 @@ class Ctx:
     clock: object
     session: dict                                    # 这条连接的会话状态（和旧实现共用 conn.state，旧存档在里面）
     store: object = None                             # save.Store；测试里可以不给
+    design: object = None                            # data.Design（设计表，只读）
     out: list = field(default_factory=list)         # 本次请求要发出的 RPC，处理器成功后统一发
     _work: dict = field(default_factory=dict)
 

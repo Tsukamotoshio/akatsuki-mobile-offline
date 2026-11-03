@@ -7,8 +7,8 @@ LegacyConn 继承旧的 Conn，但不开线程、不碰 socket：
 每重写完一个模块，就从这里拿掉它（新路由先于桥匹配），rewrite 里对应的改写一起删。
 
 录制（K5 回放对照用）：设环境变量 JPM_RECORD=<目录>，每条连接写一个 JSONL，每个请求一行
-  {"in": 手游发来的, "out": [发回手游的], "state": {变了的会话状态键: [之前, 之后]}}
-旧代码定时器推的消息单独一行 {"push": …}。两边都是手游格式；登录只记用户名。
+  {"t": 时间, "in": 手游发来的, "out": [发回手游的], "state": {变了的会话状态键: [之前, 之后]}}
+旧代码定时器推的消息单独一行 {"t", "push"}。登录那行的状态变化包含恢复出来的全部存档键，回放从它开始累加就能还原完整状态。两边都是手游格式；登录只记用户名。
 """
 import copy
 import json
@@ -30,9 +30,10 @@ log = logging.getLogger(__name__)
 RECORD_DIR = os.environ.get("JPM_RECORD")
 
 
-def start():
+def start(design):
     """旧服务器离线模式 main() 里除监听以外的事：启动时备份存档、GM 触发文件线程。
-    另外把旧实现的落盘（quests.persist，离线时直接覆盖写文件）换成 Store 的原子写，返回这个 Store。"""
+    另外把旧实现的落盘（quests.persist，离线时直接覆盖写文件）换成 Store 的原子写，返回这个 Store；
+    已经重写的模块，把旧实现里对应的函数换成调新实现（install_*）。"""
     import quests as Q
     import resume_state
     import server_config as SC
@@ -54,9 +55,38 @@ def start():
             log.exception("存档失败")
 
     Q.persist = persist
+    install_energy(design)
     GS._backup_save("startup")
     threading.Thread(target=GS.command_watcher, daemon=True).start()
     return store
+
+
+def install_energy(design):
+    """旧实现的训练、副本、成就等还在调 legacy/energy.py：把那些函数换成新实现（modules/energy.py），
+    规则只有一份。改了值就落盘并推 513 更新（和旧实现一样）。"""
+    import energy as E
+    import quests as Q
+    from .ids import C_ENERGY
+    from .modules import energy as N
+    rules = N.Rules(design)
+
+    def apply(conn, result):
+        value, updates = result
+        if updates:
+            Q.persist(conn)
+            for j in updates:
+                conn.push(C_ENERGY, uint32=[[N.UPDATE], []], strings=[[j]])
+        return value
+
+    # 旧调用方传的数可能是 None / 字符串，照旧实现转成 int
+    E.spend = lambda conn, t, n: apply(conn, N.spend(conn.state, rules, int(t), int(n or 0), time.time()))
+    E.grant = lambda conn, t, n: apply(conn, N.grant(conn.state, rules, int(t), int(n or 0), time.time()))
+    E.set_energy = lambda conn, t, v: apply(conn, N.set_energy(conn.state, rules, int(t), int(v), time.time()))
+    E.fill_all = lambda conn, v=None: apply(conn, N.fill_all(conn.state, rules, v, time.time()))
+    E.raise_cap_and_fill = lambda conn, d: apply(conn, N.raise_cap_and_fill(conn.state, rules, int(d or 0), time.time()))
+    E.get = lambda conn, t: N.get(conn.state, rules, int(t), time.time())
+    E.get_cap = lambda conn: N.cap(conn.state, rules, N.ACTION)
+    E.sync_payload = lambda conn: N.sync_payload(conn.state, rules, time.time())
 
 
 def add_save_keys(store, keys):
@@ -104,7 +134,7 @@ class LegacyConn(GS.Conn):
         if self._sent is not None:
             self._sent += msgs
         elif self._rec and msgs:
-            self._record(lambda: {"push": [describe(*m, upstream=False) for m in msgs]})
+            self._record(lambda: {"t": time.time(), "push": [describe(*m, upstream=False) for m in msgs]})
         self._out(msgs)
 
     def _record(self, entry):
@@ -125,7 +155,7 @@ class LegacyConn(GS.Conn):
         if not self._rec:
             return self._feed(mtype, body)
         try:
-            before = copy.deepcopy(self.state)
+            t, before = time.time(), copy.deepcopy(self.state)
         except Exception:                            # 别的线程正在改状态：这一条不录
             log.exception("录制失败，跳过这一条")
             return self._feed(mtype, body)
@@ -136,7 +166,7 @@ class LegacyConn(GS.Conn):
             with self._send_lock:
                 sent, self._sent = self._sent, None
         self._record(lambda: {
-            "in": describe(mtype, body), "out": [describe(*m, upstream=False) for m in sent],
+            "t": t, "in": describe(mtype, body), "out": [describe(*m, upstream=False) for m in sent],
             "state": {k: [before.get(k), self.state.get(k)]
                       for k in before.keys() | self.state.keys() if before.get(k) != self.state.get(k)}})
 
