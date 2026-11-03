@@ -3,6 +3,7 @@
   1. 不吞异常：禁止裸 except，禁止 except 块里只有 pass（错误边界只在 core/dispatch）。
   2. 模块之间不互相 import：server/modules/<甲>/ 或 <甲>.py 里不能 import 别的模块（跨模块走核心接口）；
      modules/__init__.py 负责汇总注册，不算。
+  3. 服务不依赖模块：server/services/ 里不能 import server.modules（服务是模块共用的下层）。
 路由重复不在这里查：Router 注册时已经直接报错。
 
 用法：python tools/jp_mobile/check.py [目录]   有违规时列出并以 1 退出
@@ -38,10 +39,12 @@ def check_file(path, root):
                 yield node.lineno, "裸 except"
             elif all(isinstance(s, ast.Pass) for s in node.body):
                 yield node.lineno, "except 里只有 pass（吞掉了异常）"
-        if own and isinstance(node, (ast.Import, ast.ImportFrom)):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
             for parts in imported(node, package):
-                if parts[:2] == ["server", "modules"] and len(parts) > 2 and parts[2] != own:
+                if own and parts[:2] == ["server", "modules"] and len(parts) > 2 and parts[2] != own:
                     yield node.lineno, "模块 %s 直接 import 了模块 %s" % (own, parts[2])
+                if package[1:2] == ["services"] and parts[:2] == ["server", "modules"]:
+                    yield node.lineno, "服务 import 了模块 %s" % ".".join(parts[2:3])
 
 
 def check(root=SERVER):

@@ -92,6 +92,7 @@ def start(design):
     install_monster_book(design)
     install_leveling(design)
     install_backpack(design)
+    install_rewards()
     GS._backup_save("startup")
     threading.Timer = _LockedTimer                   # 旧代码都按 threading.Timer / 别名.Timer 取，换模块属性就都生效
     threading.Thread(target=_gm_watcher, daemon=True).start()
@@ -126,6 +127,24 @@ def install_energy(design):
     # 上限改按等级算以后，旧存档的 AP 可能高于上限，给旧代码的上限取两者较大的，免得回复反而变少
     E.get_cap = lambda conn: max(N.cap(conn.state, rules, N.ACTION), N.get(conn.state, rules, N.ACTION, time.time()))
     E.sync_payload = lambda conn: N.sync_payload(conn.state, rules, time.time())
+
+
+def install_rewards():
+    """旧实现的战斗、副本、采集、训练、登录奖励等调 legacy/rewards.py 的奖励组解析：换成新服务（services/rewards.py），
+    规则按原版（每个池都抽）。数据仍用旧实现的表：调用方给的 id 都来自旧实现 PC 导出的表，见服务的说明。
+    发放（grant_result）还在旧代码里，它调的货币、物品已经是新实现，角色等第 3 组。"""
+    import design as D
+    import rewards as RW
+    from .services.rewards import Rewards
+    r = Rewards({int(k): v for k, v in D.table("giftbox").items()}, {int(k): v for k, v in D.table("itemdrop").items()})
+    RW.roll_itemdrop_into = lambda gid, out, depth=0: r.roll(int(gid), out, depth)
+    RW.open_giftbox_into = lambda gid, out: r.open_giftbox(int(gid), out)
+    RW.resolve_group = lambda gid, force=None: r.resolve(int(gid), force)
+    # 旧实现的训练关"一次性补发"（training.backfill_stage_drops，补它自己早期漏发的礼盒差额）每次登录都跑，
+    # 但通关结算不记"已补"，之后新通关的每一关登录时都会再发一次（审查实测 626 关里 259 关会重复）。
+    # 我们的存档不需要这份历史补发，关掉；训练模块迁移时整个删掉。
+    import training as T
+    T.backfill_stage_drops = lambda conn: 0
 
 
 def install_backpack(design):
