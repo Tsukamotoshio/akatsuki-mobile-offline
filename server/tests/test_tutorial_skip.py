@@ -6,13 +6,28 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 
 def legacy():
+    import pytest
     try:
         from server import legacy_bridge as B
+        import design as D
         import quests as Q
     except Exception as e:                                         # CI 没有旧实现的运行数据
-        import pytest
         pytest.skip("旧实现导入失败：%r" % e)
+    try:
+        D.trigger(95461)                                           # 接续要读旧实现的触发器表（导出的运行数据）
+    except FileNotFoundError as e:
+        pytest.skip("没有旧实现的运行数据：%s" % e)
     return B, Q
+
+
+# 手游触发器表里教学链接续的那几行（_aQuestId = 下一环），不读导出的设计表
+TRIGGERS = {95461: 9046, 95041: 9004, 95471: 9047, 95131: 9013, 95101: 9010, 95351: 9035, 95511: 9051}
+
+
+class Design:
+    def table(self, name):
+        assert name == "trigger"
+        return {t: {"_aQuestId": q} for t, q in TRIGGERS.items()}
 
 
 class Conn:
@@ -25,7 +40,6 @@ class Conn:
 
 def test_chain_only_and_cascades():
     B, Q = legacy()
-    from server.data import Design
     names = ("start", "start_tutorial_windowed", "tutorial_chain_heal", "exam_flags_apply", "persist")
     saved, fixes = {n: getattr(Q, n) for n in names}, list(B.LOGIN_FIXES)
     try:
