@@ -77,3 +77,13 @@ class Rewards:
         if force in (None, 0) and self.roll(gid, out) is not None:
             return out
         return out if gift else None
+
+    def identify(self, item_row):
+        """鉴定一个容器（item 表 _class 8）：_param2 1 = giftbox（确定内容 + 每个池都抽），0 = itemdrop 抽一次。
+        依据：容器说明多写「鑑定するとランダムで…一個」；没写的（セピス箱、プレゼント箱、原木の破片……）池里是同类的几种，
+        一次给一种才说得通（旧实现"说明没写ランダム就整池全给"是原作者按他用户的要求改的，不是原版）。
+        池不存在（手游表里两百多个这样的旧容器，多是当前拿不到的）返回 None，调用方不要扣掉它。"""
+        p1, out = item_row.get("_param1"), empty()
+        if item_row.get("_param2") == 1:
+            return out if self.open_giftbox(p1, out) else None
+        return out if self.roll(p1, out) is not None else None

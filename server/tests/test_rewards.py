@@ -76,3 +76,11 @@ def test_legacy_hollow_rows():
     assert r.roll(100, {"currency": {}, "items": {}, "roles": {}}) is None and r.resolve(101) is None
     assert r.resolve(5007) == {"currency": {}, "items": {9: 1}, "roles": {}}           # 空壳 giftbox → itemdrop
     assert r.resolve(5008) == {"currency": {}, "items": {}, "roles": {}}
+
+
+def test_identify_container():
+    r = rewards(1)
+    assert r.identify({"_param1": 22, "_param2": 0})["items"] in ({400: 1}, {401: 1})     # itemdrop 型：抽一次
+    out = r.identify({"_param1": 10, "_param2": 1})                                    # giftbox 型：照 open_giftbox
+    assert out["currency"] == {16: 500, 32: 300}
+    assert r.identify({"_param1": 99999, "_param2": 0}) is None                        # 池不存在：保留容器

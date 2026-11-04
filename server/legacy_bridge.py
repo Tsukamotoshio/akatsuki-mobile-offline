@@ -94,6 +94,7 @@ def start(design, skip_tutorials=False):
     install_leveling(design)
     install_backpack(design)
     install_rewards()
+    install_identify(design)
     if skip_tutorials:
         install_tutorial_skip(design)
     GS._backup_save("startup")
@@ -212,6 +213,54 @@ def install_rewards():
     # 我们的存档不需要这份历史补发，关掉；训练模块迁移时整个删掉。
     import training as T
     T.backfill_stage_drops = lambda conn: 0
+
+
+def install_identify(design):
+    """鉴定（S_BACKPACK 27）：旧 handlers 的 27 分支照旧调 rewards.identify_all，把它换成按原版规则（services/rewards.identify）。
+    容器来自玩家背包，所以按手游 item 表和手游的 giftbox / itemdrop 解析（和 install_rewards 不同：那边的 id 来自旧实现 PC 表）。
+    一叠里每个容器各抽一次；先把全部容器解析完，再扣容器、再发奖（解析不了的容器留着不扣；
+    要出角色而角色栏放不下、或角色旧实现还不支持的，那一叠也留着不扣）。
+    发放走旧 grant_result（货币、物品已经是新实现；鉴定能直接出角色——188 种容器、みっしぃ推薦等——角色等第 3 组）。"""
+    import items as IT
+    import player_data as PD
+    import rewards as RW
+    from .modules import backpack as BP
+    from .services.rewards import Rewards
+    items, r = design.table("item"), Rewards(design.table("giftbox"), design.table("itemdrop"))
+
+    def identify_all(conn):
+        totals, lines, used = {"currency": {}, "items": {}, "roles": {}}, [], []
+        slots_left = PD.role_slots_left(conn)                 # 角色栏：每个角色实例占一格（複製体也占）
+        for key, rec in sorted((conn.state.get("items") or {}).items(), key=lambda kr: kr[1]["slot"]):
+            if rec.get("bp") != BP.REMAINS:
+                continue
+            iid = BP.key_iid(key)
+            got = [r.identify(items.get(iid, {})) for _ in range(rec["a"])]
+            if any(g is None for g in got):
+                log.warning("鉴定：%d 不是能解析的容器，保留", iid)
+                continue
+            roles = [rid for g in got for rid, n in g["roles"].items() for _ in range(n)]
+            # 出角色的：角色栏放不下，或旧实现的角色表里没有（手游独有的 75002–75008，入账了也同步不出来）→ 这一叠不鉴定、不扣
+            if len(roles) > slots_left or any(PD.role_def(rid) is None for rid in roles):
+                log.warning("鉴定：%d 要出角色 %s，角色栏不够（剩 %d）或角色未支持，保留", iid, roles, slots_left)
+                continue
+            slots_left -= len(roles)
+            for g in got:
+                RW.merge_into(totals, g)
+            used.append((rec["slot"], rec["a"]))
+            lines.append("  %d x%d" % (iid, rec["a"]))
+        if not used:
+            return None, None
+        for slot, n in used:
+            if not IT.take_slot(conn, slot, n):              # 刚解析过、在状态锁里，不会失败；失败就整次不发
+                raise RuntimeError("鉴定：扣容器失败（槽 %d）" % slot)
+        RW.grant_result(conn, totals, tag="鉴定")
+        return {"identify": {"item": {str(k): v for k, v in totals["items"].items()},
+                             "currency": {str(k): v for k, v in totals["currency"].items()},
+                             "role": {str(k): v for k, v in totals["roles"].items()}}}, lines
+
+    RW.identify_all = identify_all
+    RW.identify_container = lambda iid: r.identify(items.get(int(iid), {}))
 
 
 def install_backpack(design):

@@ -12,7 +12,7 @@ from server.ids import C_BACKPACK, S_BACKPACK                      # noqa: E402
 from server.modules import backpack as N                           # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 
-POTION, ORE, SWORD, QUARTZ, BLUEPRINT = 100, 200, 300, 400, 500
+POTION, ORE, SWORD, QUARTZ, BLUEPRINT, CUBE = 100, 200, 300, 400, 500, 600
 
 
 class Design:
@@ -24,9 +24,10 @@ class Design:
                 SWORD: {"_class": 12, "_setting": 14, "_backpack_stack": 1, "_storage_stack": 1},
                 QUARTZ: {"_class": 6, "_setting": 28, "_backpack_stack": 1, "_storage_stack": 999},
                 BLUEPRINT: {"_class": 0, "_setting": 24, "_backpack_stack": 1, "_storage_stack": 99},
+                CUBE: {"_class": 8, "_setting": 22, "_backpack_stack": 1, "_storage_stack": 999},
             },
             "cost": {77: {"_currType": [0], "_currAmount": [0], "_itemId": [BLUEPRINT], "_itemAmount": [2]}},
-            "item_setting": {14: {"_backpack_group": 2}, 17: {"_backpack_group": 1}, 24: {"_backpack_group": 0},
+            "item_setting": {22: {"_backpack_group": 4}, 14: {"_backpack_group": 2}, 17: {"_backpack_group": 1}, 24: {"_backpack_group": 0},
                              28: {"_backpack_group": 0}},
         }[name]
 
@@ -206,3 +207,9 @@ def test_sell_and_drop_only_rucksack_or_storage():
     N.grant(s, R, POTION, 1, in_dungeon=True)
     slot = next(r["slot"] for r in s["items"].values() if r["bp"] == 2)
     assert replies(run_rpc(s, 23, [1, slot, slot]), 24) == [(0, 0)]             # 同一格写两次
+
+
+def test_own_bags_never_go_to_rucksack():
+    s = {}
+    N.grant(s, R, CUBE, 1, in_dungeon=True)
+    assert [r["bp"] for r in s["items"].values()] == [6]

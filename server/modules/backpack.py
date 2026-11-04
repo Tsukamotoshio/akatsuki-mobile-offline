@@ -3,6 +3,7 @@
 规则按原版（2026-11-04 查证，见本地 docs/mobile/03-开发计划.md 5.2.2）：
   - 叠加上限按 item 表：リュック里 `_backpack_stack`，倉庫里 `_storage_stack`（装备、大师石英、星石都是 1，一件一格）；
   - 探索中获得的进リュック（客户端教学文本 4010），但 item_setting `_backpack_group` 为 0 的不能进リュック，进倉庫；
+    任务物品、キューブ、灵魂、星石有自己的包，不进リュック；
     离开探索地**不**自动搬回倉庫（旧实现那样做是原作者加的）；
   - 其他获得进倉庫。倉庫的分类页签由客户端按 item_setting `_storage_group` 自己分，服务器给哪个倉庫页签号都行，
     这里沿用旧实现的 3 普通 / 4 装备 / 5 素材；
@@ -119,8 +120,9 @@ def count(s, iid, equipped=()):
 def grant(s, rules, iid, amount, in_dungeon, attr=None, equipped=()):
     """发放：先补满同页签已有的叠层，再开新格。给了 attr = 按实例发放（脱下归还等），每件一格不合并。
     返回 [变化]。"""
-    rucksack = in_dungeon and rules.rucksack_ok(iid)
     page = rules.page(iid)
+    # 任务物品、キューブ（未鉴定）、灵魂、星石各有自己的包（キューブ初始 10 格，手游 wiki），探索中也不进リュック
+    rucksack = in_dungeon and page in (STORAGE, STORAGE_EQ, STORAGE_MAT, QUARTZ) and rules.rucksack_ok(iid)
     if page == QUARTZ:
         fields = {"bp": QUARTZ, "loc": DUNGEON if rucksack else STORAGE}
     else:
