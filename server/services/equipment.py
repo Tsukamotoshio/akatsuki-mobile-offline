@@ -17,11 +17,23 @@
     以后做加成活动时扣费也要按同一个加成算。
   - 满级（lvMax）不能再强化；超出满级的经验作废。手游表里 _nextItem 全是 0（强化满级不会变成别的物品），
     PC 版那段"满级进化"不实现，以后有数据再在 plan 里接。
+
+装備錬成（S_BACKPACK 99 → 100）：客户端 UITransmute.Recreate / EnhancedItem.SyntheticCheck：
+  - 目标要满级；素材按 enhanced_item._syntheticRequirement 凑：数组里每个非 0 值是一个强化组（素材 enhanced_item._group），
+    出现几次就要几个，素材不能多也不能少（多一个、混进别组都不行）。素材等级不限。
+  - 费用 = cost[_syntheticPrice] 整行（客户端按"已放素材 / 需要数"的比例显示，凑齐时是 1）；
+    keepAttr = 1 时另扣 96 装備属性安定剤 1 个，产出保留目标的装備ステータスボーナス（attr.eq_extra_attr）。
+  - 产出从 itemdrop[_syntheticBox] 抽一次（嵌套池接着抽，见 services/rewards）。
+  - 客户端显示费用前同样会套加成（equipment_forging_resource），说明同上。
 """
 import math
 import struct
+from collections import Counter
+
+from .rewards import ITEM
 # UpgradeRpcErrno（手游 dump）
 OK, FAIL, NO_CURRENCY, NO_ITEMS, MAX_RANK, RARITY = 0, 1, 2, 3, 9, 10
+KEEP_ATTR_ITEM = 96                  # 装備属性安定剤（客户端 UITransmute.KEEP_ATTR_ITEM_ID）
 WEAPON, ARMOR = 0, 1
 MAX_LV = 9
 
@@ -151,3 +163,31 @@ class Enhance:
                     if t and a:
                         out[t] = out.get(t, 0) + (math.ceil(_f32(rate * a)) or 1)
         return OK, curr, items, nlv, nxp
+
+
+class Recreate:
+    def __init__(self, design, rewards):
+        self._x, self._cost, self._rw = Enhance(design), design.table("cost"), rewards
+
+    def requirement(self, iid):
+        """{强化组: 个数}（客户端 DesignEnhancedItemRow.OnParsed）。"""
+        return Counter(g for g in self._x.row(iid).get("_syntheticRequirement", []) if g)
+
+    def plan(self, iid, lv, mats, keep):
+        """目标 iid 当前强化等级 lv，素材 [物品 id]，keep 是否保留属性。
+        返回 (错误码, {货币: 数}, {物品: 数}, 产出物品 id)。"""
+        row = self._x.row(iid) if self._x.can_enhance(iid) else None
+        if not row or not row.get("_syntheticBox") or lv < self._x.levels(iid)[2]:
+            return FAIL, {}, {}, 0
+        groups = Counter((self._x.row(m) or {}).get("_group") for m in mats)
+        if not mats or groups != self.requirement(iid):
+            return FAIL, {}, {}, 0
+        cost = self._cost.get(row.get("_syntheticPrice"), {})
+        curr = {t: a for t, a in zip(cost.get("_currType", []), cost.get("_currAmount", [])) if t and a}
+        items = {i: a for i, a in zip(cost.get("_itemId", []), cost.get("_itemAmount", [])) if i and a}
+        if keep:
+            items[KEEP_ATTR_ITEM] = items.get(KEEP_ATTR_ITEM, 0) + 1
+        got = self._rw.roll(row["_syntheticBox"], {"currency": {}, "items": {}, "roles": {}})
+        if not got or got[0] != ITEM:
+            return FAIL, {}, {}, 0
+        return OK, curr, items, got[1]

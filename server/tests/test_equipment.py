@@ -52,11 +52,17 @@ def test_dirty_override_falls_back_to_base():
 
 
 # ---- 装備強化 ----
-T, M, M2, JUNK = 410000, 400000, 400001, 900
+T, M, M2, JUNK, T2 = 410000, 400000, 400001, 900, 420000
 ENH_TABLES = {
-    "item": {T: {"_enhancedItem": T}, M: {"_enhancedItem": M}, M2: {"_enhancedItem": M}, JUNK: {"_enhancedItem": 0}},
-    "enhanced_item": {T: {"_levelGroup": 1001, "_upgradePrice": 200011, "_expGroup": 101, "_nextItem": 0},
-                      M: {"_levelGroup": 1001, "_upgradePrice": 200011, "_expGroup": 0, "_nextItem": 0}},
+    "item": {T: {"_enhancedItem": T, "_class": 12}, M: {"_enhancedItem": M, "_class": 12},
+             M2: {"_enhancedItem": M, "_class": 12}, JUNK: {"_enhancedItem": 0}, T2: {"_enhancedItem": T, "_class": 12},
+             96: {"_class": 3, "_storage_stack": 999}},
+    "item_setting": {},
+    "enhanced_item": {T: {"_group": 111, "_levelGroup": 1001, "_upgradePrice": 200011, "_expGroup": 101, "_nextItem": 0,
+                          "_syntheticRequirement": [101, 101, 0], "_syntheticPrice": 205010, "_syntheticBox": 300},
+                      M: {"_group": 101, "_levelGroup": 1001, "_upgradePrice": 200011, "_expGroup": 0, "_nextItem": 0}},
+    "giftbox": {},
+    "itemdrop": {300: {"_type": [4], "_item": [301], "_amount": [1]}, 301: {"_type": [2], "_item": [T2], "_amount": [1]}},
     "level": {1001: {"_lvMin": 0, "_lvMax": 3, "_ivalIdStart": 10001, "_ivalIdEnd": 10004}},
     "level_ival": {10001: {"_xpCap": 100, "_lvAutoUpdate": True}, 10002: {"_xpCap": 200, "_lvAutoUpdate": True},
                    10003: {"_xpCap": 300, "_lvAutoUpdate": True}, 10004: {"_xpCap": 999999, "_lvAutoUpdate": True}},
@@ -64,7 +70,8 @@ ENH_TABLES = {
                  3: {"_group": 0, "_lv": 2, "_exp": 100000}, 4: {"_group": 0, "_lv": 3, "_exp": 100}},
     "cost": {200011: {"_currType": [16], "_currAmount": [1000], "_itemId": [75201], "_itemAmount": [3]},
              200012: {"_currType": [16], "_currAmount": [2000], "_itemId": [], "_itemAmount": []},
-             200013: {"_currType": [16], "_currAmount": [3000], "_itemId": [], "_itemAmount": []}},
+             200013: {"_currType": [16], "_currAmount": [3000], "_itemId": [], "_itemAmount": []},
+             205010: {"_currType": [16], "_currAmount": [6000], "_itemId": [75101], "_itemAmount": [100]}},
 }
 
 
@@ -103,8 +110,9 @@ def test_enhance_rejects_bad_input():
 
 
 class EnhConn:
-    def __init__(self, mira, items):
+    def __init__(self, mira, items, extra=None):
         self.state, self.pushed = {"currencies": {"16": mira}, "items": items, "item_slot_next": 20}, []
+        self.state.update(extra or {})
 
     def push(self, index, **kw):
         self.pushed.append((index, kw.get("uint32")))
@@ -119,11 +127,11 @@ def test_enhance_bridge_all_or_nothing():
     except Exception as e:                                         # CI 没有旧实现的运行数据
         import pytest
         pytest.skip("旧实现导入失败：%r" % e)
-    keep = (EQ._enhance, EQ._level_group, EQ._lv_limits, Q.persist)
+    keep = (EQ._enhance, EQ._recreate, EQ._level_group, EQ._lv_limits, Q.persist)
     try:
         saved = []
         Q.persist = lambda conn: saved.append(1)
-        B.install_enhance(EnhDesign())
+        B.install_transmute(EnhDesign())
         items = lambda: {str(T): {"a": 1, "slot": 1, "bp": 2}, str(M): {"a": 1, "slot": 2, "bp": 2},
                          "75201": {"a": 2, "slot": 3, "bp": 2}}
         req = lambda c, *uids: EQ._enhance(c, [[97], [0, 1]], [[7]], [], [["", *uids]])
@@ -154,4 +162,72 @@ def test_enhance_bridge_all_or_nothing():
         EQ._enhance(c, [[97], [1, 1]], [[7]], [], [["", "item-1", "item-5"]])   # 石英强化（transmuteType 1）还没接
         assert c.pushed[-1][1] == [[98], [0, E.FAIL, 0]] and str(M) in c.state["items"]
     finally:
-        EQ._enhance, EQ._level_group, EQ._lv_limits, Q.persist = keep
+        EQ._enhance, EQ._recreate, EQ._level_group, EQ._lv_limits, Q.persist = keep
+
+
+# ---- 装備錬成 ----
+R = E.Recreate(EnhDesign(), __import__("server.services.rewards", fromlist=["Rewards"]).Rewards(
+    ENH_TABLES["giftbox"], ENH_TABLES["itemdrop"]))
+
+
+def test_recreate_needs_max_level_and_exact_materials():
+    assert R.plan(T, 3, [M, M2], False) == (E.OK, {16: 6000}, {75101: 100}, T2)     # 嵌套池抽到 T2
+    assert R.plan(T, 3, [M, M2], True)[2] == {75101: 100, 96: 1}                     # 保留属性另扣 1 个安定剤
+    assert R.plan(T, 2, [M, M2], False)[0] == E.FAIL                                # 没满级
+    assert R.plan(T, 3, [M], False)[0] == E.FAIL                                    # 少一个
+    assert R.plan(T, 3, [M, M2, M], False)[0] == E.FAIL                             # 多一个
+    assert R.plan(T, 3, [M, T2], False)[0] == E.FAIL                                # 混进别组
+    assert R.plan(M, 3, [T, T2], False)[0] == E.FAIL                                # 没有錬成池的装备
+
+
+def test_recreate_bridge():
+    """桥层：背包里的目标和素材扣掉、产出进背包；保留属性带走 eq_extra_attr；穿着的产出还穿着；「改造」不收。"""
+    try:
+        from server import legacy_bridge as B
+        import equip as EQ
+        import quests as Q
+    except Exception as e:                                         # CI 没有旧实现的运行数据
+        import pytest
+        pytest.skip("旧实现导入失败：%r" % e)
+    keep = (EQ._enhance, EQ._recreate, EQ._level_group, EQ._lv_limits, Q.persist)
+    try:
+        saved = []
+        Q.persist = lambda conn: saved.append(1)
+        B.install_transmute(EnhDesign())
+        lv3 = {"enhancement": {"level": {"id": 1001, "lv": 3, "xp": 0}}, "eq_extra_attr": {"eqExtraAttrData": {"1": {}}}}
+        items = lambda: {str(T): {"a": 1, "slot": 1, "bp": 2, "attr": lv3}, str(M): {"a": 1, "slot": 2, "bp": 2},
+                         str(M2): {"a": 1, "slot": 3, "bp": 2}, "75101": {"a": 100, "slot": 4, "bp": 3}}
+        req = lambda c, keep_attr, *uids: EQ._recreate(c, [[99], [0, 1, keep_attr]], [[7]], [], [["", *uids]])
+        c = EnhConn(6000, items())
+        req(c, 1, "item-1", "item-2", "item-3")                    # 要保留属性但没有安定剤
+        assert c.pushed[-1][1] == [[100], [0, E.NO_ITEMS]] and c.state["items"] == items() and not saved
+        req(c, 21, "item-1", "item-2", "item-3")                   # 旧实现自创的「改造」
+        assert c.pushed[-1][1] == [[100], [0, E.FAIL]] and not saved
+        c.state["items"]["96"] = {"a": 1, "slot": 5, "bp": 3}
+        req(c, 1, "item-1", "item-2", "item-3")
+        assert c.pushed[-1][1] == [[100], [0, E.OK, T2]] and saved == [1]
+        assert set(c.state["items"]) == {str(T2)} and c.state["currencies"]["16"][0] == 0
+        attr = c.state["items"][str(T2)]["attr"]
+        assert attr["eq_extra_attr"] == lv3["eq_extra_attr"] and attr["enhancement"]["level"]["lv"] == 0
+        req(c, 1, "item-1", "item-2", "item-3")                    # 连点：目标已经没了
+        assert c.pushed[-1][1] == [[100], [0, E.FAIL]] and saved == [1]
+        from server.services import currency as CN                 # 校验过了却扣不成（bug）：全部还原，回失败
+        spend, CN.spend = CN.spend, lambda s, costs: (False, [])
+        try:
+            c = EnhConn(6000, {**items(), "96": {"a": 1, "slot": 5, "bp": 3}})
+            before = repr(c.state)
+            req(c, 1, "item-1", "item-2", "item-3")
+        finally:
+            CN.spend = spend
+        assert repr(c.state) == before
+        assert c.pushed[-1][1] == [[100], [0, E.FAIL]] and saved == [1]
+
+        worn = {"role-1": {"1": {"iid": T, "slot": 9, "attr": lv3}}}
+        c = EnhConn(6000, {k: v for k, v in items().items() if k != str(T)}, {"equip_items": worn})
+        req(c, 0, "item-9", "item-2", "item-3")                    # 不保留属性
+        rec = c.state["equip_items"]["role-1"]["1"]
+        assert c.pushed[-1][1] == [[100], [0, E.OK, T2]]
+        assert rec["iid"] == T2 and rec["slot"] == 9 and "eq_extra_attr" not in rec["attr"]
+        assert set(c.state["items"]) == set()                      # 素材、费用物品都扣了，产出不进背包
+    finally:
+        EQ._enhance, EQ._recreate, EQ._level_group, EQ._lv_limits, Q.persist = keep

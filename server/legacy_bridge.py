@@ -96,7 +96,7 @@ def start(design, skip_tutorials=False):
     install_rewards()
     install_identify(design)
     install_proficiency(design)
-    install_enhance(design)
+    install_transmute(design)
     if skip_tutorials:
         install_tutorial_skip(design)
     GS._backup_save("startup")
@@ -271,22 +271,33 @@ def install_proficiency(design):
     EQ._upgrade_equipment = upgrade
 
 
-def install_enhance(design):
-    """装備強化（S_BACKPACK 97 → 98）：旧 equip._enhance 不扣钱也不扣费用素材、经验按 PC 表，换成手游表的规则
-    （services/equipment.Enhance，费用和客户端界面显示的一致）。上行 u32 [97] [transmuteType, 装备种类]
-    + strs [角色 uid, 目标 uid, 素材 uid…]（角色 uid 没穿着时是空串，占位不能滤掉）。
+def install_transmute(design):
+    """装備強化（S_BACKPACK 97 → 98）和装備錬成（99 → 100）：旧 equip._enhance / _recreate 换成手游表的规则
+    （services/equipment 的 Enhance / Recreate，费用和客户端界面显示的一致）。
+    上行 u32 [cmd] [transmuteType, 装备种类(, keepAttr)] + strs [角色 uid, 目标 uid, 素材 uid…]（角色 uid 没穿着时是空串，占位不能滤掉）。
     目标在背包或穿在角色身上（旧 _find_target 定位）；素材必须在背包里、各不相同、不是目标、不是装在导力器上的石英。
-    先全部校验，再在同一份存档里扣货币、扣费用物品、扣素材、改目标等级，落盘一次，然后推送、回包。
-    石英强化（transmuteType 1）先不放行（和旧实现一样回失败）：装着的石英要推导力器 / 角色更新，2f 导力器时再接、再实机验。
+    先全部校验，再在同一份存档里扣货币、扣费用物品、扣素材、改目标，落盘一次，然后推送、回包。
+    石英（transmuteType 1）先不放行（和旧实现一样回失败）：装着的石英要推导力器 / 角色更新，2f 导力器时再接、再实机验。
     旧代码按 PC 表查等级组和每级上限（_level_group / _lv_limits），任务同步时还会用它把存档里的强化等级"规范化"
-    （items.migrate_bags → _normalize_level_pair），PC 和手游的上限不同，强化后的等级会被改掉：两个都换成手游表。"""
+    （items.migrate_bags → _normalize_level_pair），PC 和手游的上限不同，强化后的等级会被改掉：两个都换成手游表。
+    錬成和旧实现的差别：素材按强化组凑齐才行（旧实现不查）；产出只按 _syntheticBox 抽（旧实现抽不到时从高一星、
+    再不行同星的装备池里随便给）；保留属性只带 eq_extra_attr（原版的装備ステータスボーナス），旧实现还带原作者自创的
+    特殊词条 eq_traits、补套装 eq_set_id，自创机制不迁移，有意丢弃；
+    穿着的装备錬成后产出还穿在原角色身上（客户端提示"残り装備回数 −1"，原版不脱下；旧实现脱下放进背包）；
+    原作者自创的「改造」（keepAttr ≥ 20 重滚单条词条 / 套装）不迁移，回失败。
+    装備回数（enhanced_item._equippedTimes，原版有）随穿脱在第 3 组做，现在仍是旧实现的 −1（无限）。"""
+    import copy
+
     import equip as EQ
     import quests as Q
     from .ids import C_BACKPACK, C_CURRENCY
     from .modules import backpack as N
     from .services import currency as CN
     from .services import equipment as E
+    from .services.rewards import Rewards
     rules = E.Enhance(design)
+    remake = E.Recreate(design, Rewards(design.table("giftbox"), design.table("itemdrop")))
+    bag_rules = N.Rules(design)
     max_mats = 5                                    # 客户端素材格 5 个
 
     def level_group(iid):
@@ -306,63 +317,113 @@ def install_enhance(design):
         lv = ((rec.get("attr") or {}).get("enhancement") or {}).get("level") or {}
         return int(lv.get("lv") or 0), int(lv.get("xp") or 0)
 
-    def check(conn, args, uids):
-        """返回 (错误码, 目标信息, 素材 [(槽, 物品 id)], 计划)。"""
+    def equipped(conn):
+        return N.equipped_slots(conn.state.get("orbments"))
+
+    def inputs(conn, args, uids):
+        """定位目标和素材。返回 (目标 (iid, 记录, mode, 槽, owner), 素材 [(槽, 物品 id, 强化等级)])，不合法返回 (None, [])。"""
         if len(uids) < 3 or not args or args[0] != 0:
-            return E.FAIL, None, [], None
-        tiid, trec, mode, tslot, owner = EQ._find_target(conn, uids[1], str(uids[0] or ""))
+            return None, []
+        target = EQ._find_target(conn, uids[1], str(uids[0] or ""))
         slots = [EQ._slot_of(u) for u in uids[2:]]
         found = [N.find(conn.state, sl) for sl in slots]
-        eq = N.equipped_slots(conn.state.get("orbments"))
-        if (not trec or len(slots) > max_mats or len(set(slots)) != len(slots) or tslot in slots
+        eq = equipped(conn)
+        if (not target[1] or len(slots) > max_mats or len(set(slots)) != len(slots) or target[3] in slots
                 or any(rec is None or sl in eq for sl, (_, rec) in zip(slots, found))):
-            return E.FAIL, None, [], None
-        mats = [(sl, N.key_iid(k), level_of(rec)[0]) for sl, (k, rec) in zip(slots, found)]
-        plan = rules.plan(tiid, *level_of(trec), [(i, lv) for _, i, lv in mats])
-        err, curr, items = plan[:3]
-        if err == E.OK and not CN.can_pay(conn.state, list(curr.items())):
-            err = E.NO_CURRENCY
+            return None, []
+        return target, [(sl, N.key_iid(k), level_of(rec)[0]) for sl, (k, rec) in zip(slots, found)]
+
+    def afford(conn, mats, curr, items):
+        if not CN.can_pay(conn.state, list(curr.items())):
+            return E.NO_CURRENCY
         used = {}                                    # 费用物品和素材是同一种时，素材那几个不能再算进持有数
         for _, i, _ in mats:
             used[i] = used.get(i, 0) + 1
-        if err == E.OK and not all(N.count(conn.state, i, eq) - used.get(i, 0) >= n for i, n in items.items()):
-            err = E.NO_ITEMS
-        return err, (tiid, trec, mode, tslot, owner), mats, plan
+        eq = equipped(conn)
+        return E.OK if all(N.count(conn.state, i, eq) - used.get(i, 0) >= n for i, n in items.items()) else E.NO_ITEMS
+
+    def charge(conn, what, mats, curr, items, extra_slots=()):
+        """扣素材（和 extra_slots）、费用物品、货币，返回 (145 变化, 货币更新)。
+        afford 刚校验过够扣，扣不成是 bug：把物品和货币还原成扣之前的样子，返回 None，调用方回失败。"""
+        before = {k: copy.deepcopy(conn.state[k]) for k in ("items", "currencies") if k in conn.state}
+        eq = equipped(conn)
+        took = [N.take_slot(conn.state, sl, 1, eq) for sl in [m[0] for m in mats] + list(extra_slots)]
+        took += [N.take(conn.state, i, n, eq) for i, n in items.items()]
+        paid, updates = CN.spend(conn.state, list(curr.items()))
+        if not (paid and all(ok for ok, _ in took)):
+            conn.state.update(before)
+            log.error("%s：校验通过但扣除失败，已还原", what)
+            return None
+        return [c for _, cs in took for c in cs], updates
+
+    def send(conn, updates, changes):
+        for j in updates:
+            conn.push(C_CURRENCY, uint32=[[CN.UPDATE]], sint32=[[]], strings=[[j]])
+        if changes:
+            u32_, u64_, strs_ = N.change_rpcs(conn.state, changes, equipped(conn))
+            conn.push(C_BACKPACK, uint32=u32_, uint64=u64_, strings=strs_)
+
+    def request(u32, u64, strs):
+        rid_req = u64[0][0] if u64 and u64[0] else 0
+        return rid_req, (list(u32[1]) if len(u32) > 1 else []), (list(strs[0]) if strs and strs[0] else [])
 
     def enhance(conn, u32, u64, s32, strs):
-        rid_req = u64[0][0] if u64 and u64[0] else 0
-        args = list(u32[1]) if len(u32) > 1 else []
-        uids = list(strs[0]) if strs and strs[0] else []
-        err, target, mats, plan = check(conn, args, uids)
-        lv_up, updates, changes = 0, [], []
-        if err == E.OK:
+        rid_req, args, uids = request(u32, u64, strs)
+        target, mats = inputs(conn, args, uids)
+        err, plan, lv_up = E.FAIL, None, 0
+        if target:
             tiid, trec, mode, tslot, owner = target
-            _, curr, items, nlv, nxp = plan
-            eq = N.equipped_slots(conn.state.get("orbments"))
-            took = [N.take_slot(conn.state, sl, 1, eq) for sl, _, _ in mats]
-            took += [N.take(conn.state, i, n, eq) for i, n in items.items()]
-            paid, updates = CN.spend(conn.state, list(curr.items()))
-            if not (paid and all(ok for ok, _ in took)):          # check 刚校验过够扣；走到这里是 check 和扣除对不上，不落盘
-                raise RuntimeError("装備強化：校验通过但扣除失败 %r" % (uids,))
-            changes = [c for _, cs in took for c in cs]
+            plan = rules.plan(tiid, *level_of(trec), [(i, lv) for _, i, lv in mats])
+            err = plan[0] if plan[0] != E.OK else afford(conn, mats, plan[1], plan[2])
+        charged = charge(conn, "装備強化", mats, plan[1], plan[2]) if err == E.OK else None
+        err = E.FAIL if err == E.OK and charged is None else err
+        if err == E.OK:
+            _, _, _, nlv, nxp = plan
+            changes, updates = charged
             lv_up = int(nlv > level_of(trec)[0])
-            attr = trec.setdefault("attr", {})
-            e = attr.setdefault("enhancement", {})
+            e = trec.setdefault("attr", {}).setdefault("enhancement", {})
             e["level"] = {**(e.get("level") or {}), "id": rules.levels(tiid)[0], "lv": nlv, "xp": nxp}
             Q.persist(conn)
-            for j in updates:
-                conn.push(C_CURRENCY, uint32=[[CN.UPDATE]], sint32=[[]], strings=[[j]])
             if mode == "bag":
-                changes.append(N.change(trec, tiid, eq))
-            if changes:
-                u32_, u64_, strs_ = N.change_rpcs(conn.state, changes, eq)
-                conn.push(C_BACKPACK, uint32=u32_, uint64=u64_, strings=strs_)
+                changes.append(N.change(trec, tiid, equipped(conn)))
+            send(conn, updates, changes)
             if mode == "worn":
                 EQ._push_after_enh(conn, trec, mode, tslot, tiid, owner)
         EQ._reply(conn, EQ._REPLY_ENHANCE, rid_req, 0, err, lv_up)
         log.info("装備強化：目标 %s 素材 %s → %s，错误码 %d", uids[1:2], [m[1] for m in mats], plan and plan[3:], err)
 
-    EQ._enhance = enhance
+    def recreate(conn, u32, u64, s32, strs):
+        rid_req, args, uids = request(u32, u64, strs)
+        keep = len(args) > 2 and args[2] == 1
+        ok_args = len(args) > 2 and args[2] in (0, 1)            # ≥ 20 是旧实现自创的「改造」，不迁移
+        target, mats = inputs(conn, args, uids) if ok_args else (None, [])
+        err, result = E.FAIL, 0
+        if target:
+            tiid, trec, mode, tslot, owner = target
+            err, curr, items, result = remake.plan(tiid, level_of(trec)[0], [i for _, i, _ in mats], keep)
+            if err == E.OK:
+                err = afford(conn, mats, curr, items)
+        charged = charge(conn, "装備錬成", mats, curr, items, [tslot] if mode == "bag" else []) if err == E.OK else None
+        err = E.FAIL if err == E.OK and charged is None else err
+        if err == E.OK:
+            changes, updates = charged
+            extra = (trec.get("attr") or {}).get("eq_extra_attr")
+            attr = EQ._normalize_eq_attrs({"eq_extra_attr": copy.deepcopy(extra)} if keep and extra else {}, result)
+            if mode == "bag":
+                changes += N.grant(conn.state, bag_rules, result, 1, bool(conn.state.get("dungeon_instance")),
+                                   attr, equipped(conn))
+            else:
+                trec["iid"], trec["attr"] = result, attr          # 还穿在原角色身上，槽号（客户端 uid）不变
+            Q.persist(conn)
+            send(conn, updates, changes)
+            if mode == "worn":
+                EQ._push_after_enh(conn, trec, mode, tslot, result, owner)
+            EQ._reply(conn, EQ._REPLY_RECREATE, rid_req, 0, err, result)
+        else:
+            EQ._reply(conn, EQ._REPLY_RECREATE, rid_req, 0, err)
+        log.info("装備錬成：目标 %s 素材 %s keep=%s → %s，错误码 %d", uids[1:2], [m[1] for m in mats], keep, result, err)
+
+    EQ._enhance, EQ._recreate = enhance, recreate
 
 
 def install_identify(design):
