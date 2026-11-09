@@ -662,6 +662,9 @@ def install_monster_book(design):
     BS.record_payload = lambda conn: N.record(BS.stats(conn))
 
 
+BRIDGE_SAVE_KEYS = ("teams",)                        # 桥自己存的键：rewrite 的编成各套（3a-1；新角色模块接管后移走）
+
+
 def add_save_keys(store, keys):
     """新模块的存档键：旧实现 restore 按 SAVE_KEYS 装回，Store 按自己的键写出，两边都要加。"""
     import quests as Q
@@ -673,11 +676,18 @@ class LegacyConn(GS.Conn):
     def __init__(self, addr, out):
         super().__init__(None, addr)                 # 只设属性、登记到 ACTIVE_CONNS（GM 触发要用），不 start
         say = lambda text: log.info("%s:%d %s", addr[0], addr[1], text)
-        self._shared = RW.Shared()
+        self._shared = RW.Shared(lambda: self.state.get("teams"), self._save_teams)
         self._up = RW.Upstream(say, self._shared)
         self._down = RW.Downstream(say, self._shared)
         self._out = out
         self.lock = STATE_LOCK                       # 会话层处理每个上行消息时持有
+
+    def _save_teams(self, data):
+        """rewrite 的编成各套写进存档（BRIDGE_SAVE_KEYS），有变化就马上落盘：选套本身不会触发旧实现落盘。"""
+        import quests as Q
+        if data.get("sets") and data != self.state.get("teams"):
+            self.state["teams"] = data
+            Q.persist(self)
 
     def send(self, msg_type, body):
         with self._send_lock:                        # 旧代码的定时器线程也会推消息；Downstream 有状态（角色同步分片等）

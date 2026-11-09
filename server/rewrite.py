@@ -125,6 +125,14 @@ def team_to_mobile(text):
     return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
 
 
+def same_team(a, b):
+    """两个单套 JSON 是否同一个编成（不看空白、格式）。"""
+    try:
+        return json.loads(a) == json.loads(b)
+    except ValueError:
+        return False
+
+
 def is_empty_team(team):
     return all(not uid for row in (team or []) for uid in (row or []))
 
@@ -157,18 +165,38 @@ def utf8_chunks(s, size=CHUNK):
 class Shared:
     """一条连接上、上下行共享的状态。"""
 
-    def __init__(self):
+    def __init__(self, load=None, save=None):
+        # 编成各套存进存档（3a-1，2026-11-10）：load() 取 {"select", "pc", "sets"}，save(同样的字典) 写回并落盘。
+        # 不给就和原来一样只在本次连接有效（测试用）
+        self.load = load or (lambda: None)
+        self.save = save or (lambda data: None)
         # 竞技场：[(模式, 围栏 id)]，队头是服务器正在应答的那个请求
         self.arena = collections.deque()
         self.next_fence = FENCE_BASE
         # 桥自己回给手游的消息（手游独有、PC 服务器不认识的请求），由 legacy_bridge.py 发出
         self.replies = []
         self.team_no = 1           # 手游当前选中的编成套号（从 1 开始）
+        # PC 实际存着的是第几套：选空套、PC 拒绝保存（遠征中的船员等）时它和 team_no 不同。
+        # 角色同步里 PC 那套只能写回这个位置，写到 team_no 会把选中的那套覆盖掉
+        self.pc_no = 1
         # 手游各套编成（单套 JSON，下标 = 套号 - 1），角色同步时填、保存时更新。
         # PC 只存一套，桥让它始终存"当前选中的那套"，战斗按它开
         self.teams = []
-        # 发给 PC 的 258 依次对应的 (套号, 是否桥自己发的)；PC 的 514 按顺序取
+        # 发给 PC 的 258 依次对应的 (套号, 是否桥自己发的, 发出的单套 JSON)；PC 的 514 按顺序取
         self.team_saves = collections.deque()
+
+    def persist(self):
+        self.save({"select": self.team_no, "pc": self.pc_no, "sets": list(self.teams)})
+
+    def restore(self):
+        """读回存档里的各套；形状不对（不是本程序写的、套数变了）就当没有。"""
+        saved = self.load()
+        sets = saved.get("sets") if isinstance(saved, dict) else None
+        if not (isinstance(sets, list) and len(sets) == TEAM_SETS and all(isinstance(t, str) for t in sets)):
+            return
+        no = lambda k: min(max(saved[k], 1), TEAM_SETS) if isinstance(saved.get(k), int) else 1
+        self.teams, self.team_no = list(sets), no("select")
+        self.pc_no = no("pc") if "pc" in saved else self.team_no     # 没有 pc 的早期存档：当时 PC 存的就是选中那套
 
 
 class Rewriter:
@@ -216,11 +244,17 @@ class Downstream(Rewriter):
             # 手游：_team[intargs[0] - 1].SyncTeamOrder(strargs[0])，strargs[0] 是单套。
             # 套号取发出那条 258 时的，不取现在的（等应答期间可能又换了套）
             saves = self.shared.team_saves
-            no, silent = saves.popleft() if saves else (self.shared.team_no, False)
+            sh = self.shared
+            no, silent, sent = saves.popleft() if saves else (sh.team_no, False, None)
+            got = strs[0][0] if strs and strs[0] and strs[0][0] else ""
+            if got and sent and same_team(got, sent):
+                sh.pc_no = no                           # PC 收下了：它现在存的是这一套（拒绝时回的是原来那套）
             if silent:
+                sh.persist()
                 return []                               # 换套时桥替手游同步给 PC 的，手游没在等
-            if strs and strs[0] and strs[0][0] and 0 < no <= len(self.shared.teams):
-                self.shared.teams[no - 1] = strs[0][0]  # 以 PC 实际存下的为准（PC 拒绝保存时回原来那套）
+            if got and 0 < no <= len(sh.teams):
+                sh.teams[no - 1] = got                  # 手游按 514 显示这一套，以 PC 回的为准（拒绝时是原来那套）
+            sh.persist()
             return [(mtype, encode(index, [[514], [no]], u64, s32, strs, head))]
         if index == R.C_TRAINING_EVENT and cmd == 17:
             # 手游的 TrainingEventSyncData 有五个字典，JSON 名是 hidden / reward / reset / entrance / purchase
@@ -269,11 +303,14 @@ class Downstream(Rewriter):
                 sh = self.shared
                 sets = [json.dumps(t, ensure_ascii=False, separators=(",", ":"))
                         for t in json.loads(team_to_mobile(first[1]))]
+                if not sh.teams:
+                    sh.restore()                        # 首次同步：读回存档里的各套
                 if sh.teams:
-                    # 会话中途重推（抽卡、战斗结算等）：PC 存的是当前那套，其余几套用缓存，不清空
-                    sh.teams[sh.team_no - 1] = sets[0]
+                    # PC 存的那套写回它所在的位置（pc_no）；会话中途重推（抽卡、战斗结算等）也一样，其余几套不动
+                    sh.teams[sh.pc_no - 1] = sets[0]
                 else:
-                    sh.teams = sets
+                    sh.teams, sh.team_no, sh.pc_no = sets, 1, 1
+                sh.persist()
                 self.role_team = "[" + ",".join(sh.teams) + "]"
         self.role_left -= 1
         if self.role_left > 0:
@@ -348,13 +385,14 @@ class Upstream(Rewriter):
             no = u32[1][0] if len(u32) > 1 and u32[1] else 1
             no = min(max(no, 1), TEAM_SETS)
             sh.team_no = no
+            sh.persist()
             sh.replies.append((MSG_RPC, encode(R.C_ROLE, [[519], [no]], None, None, [[""]])))
             self.log("选编成第 %d 套（代答 519）" % no)
             team = sh.teams[no - 1] if 0 < no <= len(sh.teams) else ""
             if not team or is_empty_team(json.loads(team)):
                 return []                               # 空套不同步，PC 留着原来那套
             # 把这套同步给 PC，战斗按它开；PC 的 514 应答不转给手游
-            sh.team_saves.append((no, True))
+            sh.team_saves.append((no, True, team))
             return [(mtype, encode(R.S_ROLE, [[258]], None, None, [[team]], head))]
         if index == R.S_ROLE and cmd == 258 and strs and strs[0]:
             # 手游只发当前那一套（单套）；PC 也只存一套，所以哪套都照转，重登后各套只剩最后选的那套
@@ -362,7 +400,7 @@ class Upstream(Rewriter):
             no = self.shared.team_no
             if 0 < no <= len(self.shared.teams):
                 self.shared.teams[no - 1] = team
-            self.shared.team_saves.append((no, False))
+            self.shared.team_saves.append((no, False, team))
             strs[0][0] = team
             return [(mtype, encode(index, u32, u64, s32, strs, head))]
         return keep

@@ -101,6 +101,59 @@ def test_rewrite():
     assert u32 == [[514], [2]] and sh.teams[0] == PC, u32                              # 第 1 套没被覆盖
     print("T6 中途重推角色同步 OK")
 
+    # T7 各套存进存档：重登（新的 Shared）后首次同步读回各套和当前套号，PC 那套放回它所在的位置
+    store = {}
+    load = lambda: store.get("teams")
+    save = lambda data: store.__setitem__("teams", data)
+
+
+    def relog():
+        sh = RW.Shared(load, save); sh.replies.clear()
+        return sh, RW.Upstream(lambda *_: None, sh), RW.Downstream(lambda *_: None, sh)
+
+
+    sh, up, down = relog()
+    role_sync(PC)
+    assert store["teams"]["select"] == 1 and store["teams"]["sets"][0] == PC
+    up.feed(RW.MSG_RPC, req(263, [2], [])); sh.replies.clear()                         # 空套：只记套号
+    assert store["teams"]["select"] == 2 and store["teams"]["pc"] == 1
+    up.feed(RW.MSG_RPC, req(258, [], [T2ND]))
+    down.feed(RW.MSG_RPC, pc514(T2ND))
+    assert store["teams"]["sets"][1] == T2ND and store["teams"]["sets"][0] == PC and store["teams"]["pc"] == 2
+    sh, up, down = relog()
+    strs = role_sync(T2ND)                                                             # PC 存的是第 2 套
+    assert sh.team_no == 2 and json.loads(strs[1][0])["team_select"] == 2
+    assert json.loads(strs[1][1])[0] == json.loads(PC) and json.loads(strs[1][1])[1] == json.loads(T2ND)
+
+    # 选了空的第 3 套就重登：PC 还是第 2 套，第 3 套保持空，不被 PC 那套填上（审查发现）
+    up.feed(RW.MSG_RPC, req(263, [3], [])); sh.replies.clear()
+    sh, up, down = relog()
+    strs = role_sync(T2ND)
+    sets = json.loads(strs[1][1])
+    assert sh.team_no == 3 and RW.is_empty_team(sets[2]) and sets[1] == json.loads(T2ND)
+
+    # PC 拒绝保存（遠征中的船员等）：选第 1 套时桥发的 258 被回成第 2 套，重登后第 1 套原样（审查发现）
+    up.feed(RW.MSG_RPC, req(263, [1], [])); sh.replies.clear()
+    down.feed(RW.MSG_RPC, pc514(T2ND))                                                 # PC 回的还是原来那套
+    assert store["teams"]["pc"] == 2
+    sh, up, down = relog()
+    strs = role_sync(T2ND)
+    sets = json.loads(strs[1][1])
+    assert sh.team_no == 1 and sets[0] == json.loads(PC) and sets[1] == json.loads(T2ND)
+
+    store["teams"] = {"select": 2, "sets": [PC, T2ND] + [json.dumps(RW.EMPTY_TEAM)] * (RW.TEAM_SETS - 2)}
+    sh, up, down = relog()                                                             # 没有 pc 的早期存档：PC 存的是选中那套
+    sets = json.loads(role_sync(T2ND)[1][1])
+    assert sets[0] == json.loads(PC) and sets[1] == json.loads(T2ND) and store["teams"]["pc"] == 2
+
+    for bad in ({"sets": store["teams"]["sets"][:3]}, {"sets": [1] * RW.TEAM_SETS}, ["x"],
+                {"select": "x", "sets": [PC] * RW.TEAM_SETS}):
+        store["teams"] = bad                                                           # 形状不对的存档：当没有，按 PC 那套重建
+        sh, up, down = relog()
+        role_sync(PC)
+        assert len(store["teams"]["sets"]) == RW.TEAM_SETS and store["teams"]["sets"][0] == PC, bad
+    print("T7 编成各套重登后还在 OK")
+
     print("ALL OK")
 
 
