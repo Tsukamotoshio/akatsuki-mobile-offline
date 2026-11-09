@@ -7,7 +7,19 @@
     成本是 cost 表那一行的货币 + 素材，和手游 wiki「熟練度」表一致（+1：ミラ 100、セピス 10、リネン 1 … +9：202 / 18 / 5）。
   - 手游可以一次升 N 级：整串一起算成本，够了才一起扣、一起升。熟練度行的条件都是空的、成功率都是 100%。
 存档键沿用旧实现：equip_lv {角色: [武器 lv, 防具 lv]}、equip_ovr {角色: [武器 equipment id, 防具 equipment id]}。
+
+装備強化（S_BACKPACK 97 → 98，装备和石英共用）：按客户端 EnhancedItem.TestExpUp / UITransmuteCost 的算法，
+服务器扣的就是界面上显示的：
+  - 素材经验 = item_exp[(素材 enhanced_item._expGroup, 素材强化等级)]；目标按 level 表逐级吃经验（Level.CalcNewLv）。
+  - 费用：每个吃到经验的等级 j 一段，占比 = round(这一级吃到的经验 / 这一级上限, 4)，
+    cost 行 = _upgradePrice + (j − lvMin)，每种货币 / 物品 = ceil(占比 × 数量)（float 运算），不足 1 记 1，各段相加。
+  - 客户端显示前还会套强化资源的加成（PlayerBouns，equipment_strengthen_resource）；服务器现在不下发加成所以两边一致，
+    以后做加成活动时扣费也要按同一个加成算。
+  - 满级（lvMax）不能再强化；超出满级的经验作废。手游表里 _nextItem 全是 0（强化满级不会变成别的物品），
+    PC 版那段"满级进化"不实现，以后有数据再在 plan 里接。
 """
+import math
+import struct
 # UpgradeRpcErrno（手游 dump）
 OK, FAIL, NO_CURRENCY, NO_ITEMS, MAX_RANK, RARITY = 0, 1, 2, 3, 9, 10
 WEAPON, ARMOR = 0, 1
@@ -58,3 +70,84 @@ class Proficiency:
                     items[i] = items.get(i, 0) + a
             eqid, lv = (row["_nextEquipId"], 0) if lv >= MAX_LV else (eqid, lv + 1)
         return OK, curr, items, eqid, lv
+
+
+def _f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+class Enhance:
+    def __init__(self, design):
+        self._item, self._ei, self._lv, self._ival, self._cost = (
+            design.table(n) for n in ("item", "enhanced_item", "level", "level_ival", "cost"))
+        self._exp = {(r["_group"], r["_lv"]): r["_exp"] for r in design.table("item_exp").values()}
+
+    def row(self, iid):
+        """物品的 enhanced_item 行；物品没有强化行（_enhancedItem 是 0）返回 None。"""
+        eid = self._item.get(iid, {}).get("_enhancedItem")
+        return self._ei.get(eid) if eid else None
+
+    def can_enhance(self, iid):
+        """客户端 EnhancedItemUtil.CanUpgrade：有强化行、等级组、费用。"""
+        r = self.row(iid)
+        return bool(r and r.get("_levelGroup") and r.get("_upgradePrice") and r["_levelGroup"] in self._lv)
+
+    def levels(self, iid):
+        """(等级组, lvMin, lvMax, {lv: 上限}, {lv: 是否自动升级})；lvMax 那一级上限是 0（客户端 GetXpCapLookup）。"""
+        g = self.row(iid)["_levelGroup"]
+        lv = self._lv[g]
+        lo, hi, start = lv["_lvMin"], lv["_lvMax"], lv["_ivalIdStart"]
+        ival = {i: self._ival.get(start + i - lo, {}) for i in range(lo, hi + 1)}
+        caps = {i: (r.get("_xpCap", 0) if i < hi else 0) for i, r in ival.items()}
+        return g, lo, hi, caps, {i: bool(r.get("_lvAutoUpdate")) for i, r in ival.items()}
+
+    def provided(self, iid, lv):
+        """当素材时给的经验；不能当素材（没有强化行、经验表里没有这一级）返回 0。"""
+        r = self.row(iid)
+        return self._exp.get((r.get("_expGroup"), lv), 0) if r else 0
+
+    @staticmethod
+    def _new_lv(hi, caps, auto, lv, xp, gain):
+        """客户端 Level.CalcNewLv。"""
+        while True:
+            room = caps[lv] - xp
+            if lv >= hi:
+                return lv, max(0, min(xp + gain, room))
+            if gain >= room:
+                if not auto[lv]:
+                    return lv, room                    # 照客户端写法；手游强化用的等级组都自动升级，走不到
+                lv, xp, gain = lv + 1, 0, gain - room
+            else:
+                return lv, xp + gain
+            if gain <= 0:
+                return lv, xp
+
+    def plan(self, iid, lv, xp, mats):
+        """目标物品 iid 当前 (lv, xp)，素材 [(物品 id, 强化等级)]。
+        返回 (错误码, {货币: 数}, {物品: 数}, 新 lv, 新 xp)。"""
+        curr, items = {}, {}
+        if not self.can_enhance(iid) or not mats:
+            return FAIL, curr, items, lv, xp
+        _, lo, hi, caps, auto = self.levels(iid)
+        lv = min(max(lv, lo), hi)
+        if lv >= hi:
+            return MAX_RANK, curr, items, lv, xp
+        gains = [self.provided(m, mlv) for m, mlv in mats]
+        if not all(gains):
+            return FAIL, curr, items, lv, xp
+        nlv, nxp = self._new_lv(hi, caps, auto, lv, xp, sum(gains))
+        if nlv == lv:
+            parts = {lv: nxp - xp}
+        else:
+            parts = {lv: max(caps[lv] - xp, 0), **{j: caps[j] for j in range(lv + 1, nlv)}, nlv: nxp}
+        base = self.row(iid)["_upgradePrice"]
+        for j, part in parts.items():
+            if nlv != lv and not part:
+                continue
+            rate = _f32(round(part / caps[j], 4)) if caps[j] else 0.0
+            cost = self._cost.get(base + j - lo, {})
+            for out, ks in ((curr, ("_currType", "_currAmount")), (items, ("_itemId", "_itemAmount"))):
+                for t, a in zip(cost.get(ks[0], []), cost.get(ks[1], [])):
+                    if t and a:
+                        out[t] = out.get(t, 0) + (math.ceil(_f32(rate * a)) or 1)
+        return OK, curr, items, nlv, nxp

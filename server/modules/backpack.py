@@ -108,7 +108,8 @@ def _new_rec(s, iid, rec):
     return rec
 
 
-def _change(rec, iid, equipped):
+def change(rec, iid, equipped):
+    """一条记录的 145 变化项（别处改了记录的 attr 等也用它推）。"""
     return push_types(rec, equipped), rec["slot"], iid, rec["a"], rec.get("attr") or {}
 
 
@@ -136,19 +137,19 @@ def grant(s, rules, iid, amount, in_dungeon, attr=None, equipped=()):
             add = min(left, limit - rec["a"])
             rec["a"] += add
             left -= add
-            changes.append(_change(rec, iid, equipped))
+            changes.append(change(rec, iid, equipped))
     while left > 0:
         add = min(left, limit)
         rec = _new_rec(s, iid, {"a": add, **fields, **({"attr": dict(attr)} if attr else {})})
         left -= add
-        changes.append(_change(rec, iid, equipped))
+        changes.append(change(rec, iid, equipped))
     return changes
 
 
 def _take_from(s, key, rec, n, iid, equipped):
     if rec["a"] > n:
         rec["a"] -= n
-        return _change(rec, iid, equipped)
+        return change(rec, iid, equipped)
     del s["items"][key]
     return push_types(rec, equipped), rec["slot"], 0, 0, {}
 
@@ -201,7 +202,8 @@ def info_json(s, bonus=None, equipped=()):
                        for t in BASE_CAP], separators=(",", ":"))
 
 
-def _find(s, slot):
+def find(s, slot):
+    """按背包槽找记录，返回 (键, 记录)，找不到 (None, None)。"""
     for k, rec in (s.get("items") or {}).items():
         if rec["slot"] == slot:
             return k, rec
@@ -217,7 +219,7 @@ def exchange(s, rules, src, dst, slot, amount, equipped=()):
     返回 (错误码, [变化])。带 attr 的（装备实例等）只能整格移动，记录原样搬过去。"""
     if {src, dst} != {BAG_DUNGEON, BAG_STORAGE}:
         return UNKNOW_BP, []
-    key, rec = _find(s, slot)
+    key, rec = find(s, slot)
     if rec is None or bag_of(rec, equipped) != src:
         return EMPTY_SLOT, []
     amount = amount or rec["a"]                       # 0 = 整格
@@ -236,7 +238,7 @@ def exchange(s, rules, src, dst, slot, amount, equipped=()):
             return ADD_ITEM_FAIL, []
         old = push_types(rec, equipped), rec["slot"], 0, 0, {}
         rec.update(fields)
-        return OK, [old, _change(rec, iid, equipped)]
+        return OK, [old, change(rec, iid, equipped)]
     limit = rules.stack(iid, to_ruck)
     room = sum(limit - r["a"] for _, r in _recs(s, iid) if r is not rec and _fits(r, fields, limit, equipped))
     new_slots = -(-max(0, amount - room) // limit)
@@ -248,10 +250,10 @@ def exchange(s, rules, src, dst, slot, amount, equipped=()):
             add = min(left, limit - r["a"])
             r["a"] += add
             left -= add
-            changes.append(_change(r, iid, equipped))
+            changes.append(change(r, iid, equipped))
     while left:
         add = min(left, limit)
-        changes.append(_change(_new_rec(s, iid, {"a": add, **fields}), iid, equipped))
+        changes.append(change(_new_rec(s, iid, {"a": add, **fields}), iid, equipped))
         left -= add
     return OK, changes
 
@@ -263,7 +265,7 @@ def sell(s, rules, costs, bag, sell_list, equipped=()):
         return UNKNOW_BP, [], [], []
     picked = []
     for slot, n in sell_list.items():
-        key, rec = _find(s, slot)
+        key, rec = find(s, slot)
         if rec is None or bag_of(rec, equipped) != bag:
             return EMPTY_SLOT, [], [], []
         if n <= 0 or n > rec["a"]:
@@ -290,7 +292,7 @@ def drop(s, bag, slots, equipped=()):
         return UNKNOW_BP, [], []
     picked = []
     for slot in dict.fromkeys(slots):                 # 同一格写了两次只算一次
-        key, rec = _find(s, slot)
+        key, rec = find(s, slot)
         if rec is None or bag_of(rec, equipped) != bag:
             return EMPTY_SLOT, [], []
         picked.append((key, rec))
