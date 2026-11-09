@@ -55,3 +55,31 @@ def test_identify_all():
     finally:
         for (m, n), f in keep.items():
             setattr(m, n, f)
+
+
+def test_role_grant_is_saved():
+    """grant_result 发角色只改内存；桥包了一层，发完要落盘（实机丢过鉴定出的 5 只みっしぃ）。"""
+    try:
+        from server import legacy_bridge as B
+        import design as D
+        import quests as Q
+        import rewards as RW
+        import training as T
+        D.table("giftbox")
+    except Exception as e:                                         # CI 没有旧实现的运行数据
+        import pytest
+        pytest.skip("没有旧实现的运行数据：%r" % e)
+    keep = {(m, n): getattr(m, n) for m, n in ((RW, "grant_result"), (RW, "roll_itemdrop_into"), (RW, "open_giftbox_into"),
+                                             (RW, "resolve_group"), (Q, "persist"), (T, "backfill_stage_drops"))}
+    saved = []
+    try:
+        B.install_rewards()
+        Q.persist = lambda conn: saved.append(dict(conn.state))
+        keep_inner = keep[(RW, "grant_result")]
+        c = Conn({})
+        RW.grant_result(c, {"currency": {}, "items": {}, "roles": {}})
+        assert saved, "发奖后没有落盘"
+        assert keep_inner is not RW.grant_result
+    finally:
+        for (m, n), f in keep.items():
+            setattr(m, n, f)

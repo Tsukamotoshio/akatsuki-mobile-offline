@@ -3,7 +3,7 @@ import os
 import sys
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import given, settings, strategies as st
 
 JPM = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # tools/jp_mobile
 sys.path.insert(0, JPM)
@@ -18,6 +18,7 @@ rpcs = st.builds(P.Rpc.make, st.integers(-2**31, 2**31 - 1), buckets(st.integers
                  buckets(st.text(max_size=20)))
 
 
+@settings(deadline=None)            # 整套测试一起跑、机器忙时单次会超过默认的 200ms，偶发失败
 @given(st.lists(st.tuples(st.sampled_from([121, 122, 131]), st.binary(max_size=300)), max_size=8),
        st.integers(1, 50))
 def test_frame_roundtrip_any_chunking(msgs, chunk):
@@ -44,6 +45,7 @@ def test_rc4_matches_legacy():
     assert F.RC4(F.KEY_C2S).crypt(data) == T.RC4(T.KEY_C2S).crypt(data)
 
 
+@settings(deadline=None)
 @given(rpcs)
 def test_rpc_roundtrip_and_matches_legacy(r):
     body = r.encode()

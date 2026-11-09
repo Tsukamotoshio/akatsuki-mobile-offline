@@ -95,6 +95,7 @@ def start(design, skip_tutorials=False):
     install_backpack(design)
     install_rewards()
     install_identify(design)
+    install_proficiency(design)
     if skip_tutorials:
         install_tutorial_skip(design)
     GS._backup_save("startup")
@@ -208,11 +209,65 @@ def install_rewards():
     RW.roll_itemdrop_into = lambda gid, out, depth=0: r.roll(int(gid), out, depth)
     RW.open_giftbox_into = lambda gid, out: r.open_giftbox(int(gid), out)
     RW.resolve_group = lambda gid, force=None: r.resolve(int(gid), force)
+    # 旧 grant_result 发角色只改内存不落盘（货币、物品各自落盘），旧代码 12 处调用之后也不一定存：
+    # 停服前没有别的落盘，角色就丢了，换角色的东西（容器、邮件、任务）却已经扣掉（2026-11-09 实机：鉴定出的 5 只みっしぃ丢了）
+    import quests as Q
+    grant_result = RW.grant_result
+
+    def grant_and_save(conn, res, tag=""):
+        grant_result(conn, res, tag)
+        Q.persist(conn)
+
+    RW.grant_result = grant_and_save
     # 旧实现的训练关"一次性补发"（training.backfill_stage_drops，补它自己早期漏发的礼盒差额）每次登录都跑，
     # 但通关结算不记"已补"，之后新通关的每一关登录时都会再发一次（审查实测 626 关里 259 关会重复）。
     # 我们的存档不需要这份历史补发，关掉；训练模块迁移时整个删掉。
     import training as T
     T.backfill_stage_drops = lambda conn: 0
+
+
+def install_proficiency(design):
+    """熟練度訓練（S_BACKPACK 35 → 36）：旧 equip.handle_backpack 调 _upgrade_equipment，换成手游表的规则（services/equipment）。
+    手游上行多了次数（一次升 N 级）；成本整串一起校验，够了才扣、才升（同成同败）。角色 uid → 角色 id、
+    升级后推角色更新还用旧代码（角色在第 3 组）。和旧实现的差别：成本、升阶链按手游表，升阶查角色稀有度。"""
+    import currency as C
+    import equip as EQ
+    import handlers as H
+    import items as IT
+    import quests as Q
+    from .services import equipment as E
+    rules = E.Proficiency(design)
+
+    def upgrade(conn, u32, u64, s32, strs):
+        rid_req = u64[0][0] if u64 and u64[0] else 0
+        args = list(u32[1]) if len(u32) > 1 else []
+        kind = E.ARMOR if args and args[0] >= 2 else E.WEAPON          # 客户端发 EquipmentType + 1
+        count = args[1] if len(args) > 1 else 1
+        uid = strs[0][0] if strs and strs[0] else ""
+        rid = H._rid_by_uid(conn, uid) if uid else 0
+        err, curr, items, eqid, lv = rules.plan(conn.state, int(rid), kind, count) if rid else (E.FAIL, {}, {}, 0, 0)
+        if err == E.OK and not C.can_pay(conn, list(curr.items())):
+            err = E.NO_CURRENCY
+        if err == E.OK and not all(IT.count(conn, i) >= n for i, n in items.items()):
+            err = E.NO_ITEMS
+        if err == E.OK and not (C.spend(conn, list(curr.items())) and all(IT.take(conn, i, n) for i, n in items.items())):
+            err = E.FAIL                                  # 上面刚校验过够，不会走到这里
+        if err == E.OK:
+            base = [rules.current({}, int(rid), k)[0] for k in (E.WEAPON, E.ARMOR)]
+            ovr = list((conn.state.get("equip_ovr") or {}).get(str(rid)) or base)
+            ovr += base[len(ovr):]                        # 补齐到武器 / 防具两项
+            ovr[kind] = eqid
+            conn.state.setdefault("equip_ovr", {})[str(rid)] = ovr
+            lvs = list((conn.state.get("equip_lv") or {}).get(str(rid)) or [0, 0])
+            lvs[kind] = lv
+            conn.state.setdefault("equip_lv", {})[str(rid)] = lvs
+            Q.persist(conn)
+        EQ._reply(conn, EQ._REPLY_UPGRADE, rid_req, 0, err)
+        if err == E.OK:
+            H.push_role_update(conn, [int(rid)])
+        log.info("熟練度訓練：角色 %s 类型 %d ×%d → equipment %s +%d，错误码 %d", rid, kind, count, eqid, lv, err)
+
+    EQ._upgrade_equipment = upgrade
 
 
 def install_identify(design):
