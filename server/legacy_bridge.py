@@ -97,6 +97,7 @@ def start(design, skip_tutorials=False):
     install_identify(design)
     install_proficiency(design)
     install_transmute(design)
+    install_role()
     if skip_tutorials:
         install_tutorial_skip(design)
     GS._backup_save("startup")
@@ -662,7 +663,25 @@ def install_monster_book(design):
     BS.record_payload = lambda conn: N.record(BS.stats(conn))
 
 
-BRIDGE_SAVE_KEYS = ("teams",)                        # 桥自己存的键：rewrite 的编成各套（3a-1；新角色模块接管后移走）
+def install_role():
+    """角色同步由新模块拼（modules/role.py）。旧代码发角色、觉醒之后会自己重推一遍同步（handlers.push_role_sync，
+    二十多处调用）：换成用同一个函数拼、直接发出去，不再经 rewrite 改写。"""
+    import handlers as H
+    import quests as Q
+    from .modules import role
+    from .net.frame import MSG_RPC
+    from .net.rpc import Rpc, encode_rpcs
+
+    def push(conn):
+        if "push" in vars(conn):                     # 跳过教学时的静默段（finish_quietly 临时换掉了 conn.push）：不推
+            return
+        teams, msgs = role.sync_messages(conn.state.get("teams"), conn.providers())
+        if teams != conn.state.get("teams"):
+            conn.state["teams"] = teams
+            Q.persist(conn)
+        conn.out([(MSG_RPC, encode_rpcs([Rpc.make(index, u32=u32, strs=strs)])) for index, u32, strs in msgs])
+
+    H.push_role_sync = push
 
 
 def add_save_keys(store, keys):
@@ -676,27 +695,76 @@ class LegacyConn(GS.Conn):
     def __init__(self, addr, out):
         super().__init__(None, addr)                 # 只设属性、登记到 ACTIVE_CONNS（GM 触发要用），不 start
         say = lambda text: log.info("%s:%d %s", addr[0], addr[1], text)
-        self._shared = RW.Shared(lambda: self.state.get("teams"), self._save_teams)
+        self._shared = RW.Shared()
         self._up = RW.Upstream(say, self._shared)
         self._down = RW.Downstream(say, self._shared)
-        self._out = out
+        self.out = out                               # 直接发给手游（不经 rewrite 改写）；任何线程都可以调
         self.lock = STATE_LOCK                       # 会话层处理每个上行消息时持有
 
-    def _save_teams(self, data):
-        """rewrite 的编成各套写进存档（BRIDGE_SAVE_KEYS），有变化就马上落盘：选套本身不会触发旧实现落盘。"""
+    def providers(self):
+        """新模块还要向旧实现要的东西（Ctx.legacy）。每迁走一块就删掉对应的一项。"""
+        import handlers as H
+        import player_data as PD
+        state = self.state
+
+        def roles():
+            H._ensure_role_fit(self)                 # 旧档一次性迁移：栏位垫到装得下现有角色
+            return PD.roles_payload(self)
+
+        return {
+            "roles": roles,
+            "craft_data": lambda: PD.craft_data(self),
+            # 客户端 MaxNumber = additional_number + max_number，MaxCapacity = additional_number + 200
+            "capacity": lambda: (H._ROLE_BASE_MAX + int(state.get("role_max_extra") or 0) - H._ROLE_CLIENT_ADDITIONAL,
+                                 H._ROLE_CLIENT_ADDITIONAL),
+            "deployment": lambda: PD.deploy_slots(self),
+            "team": lambda: PD.team_order_json(self),
+            "save_team": self._save_team,
+            "orbment_resync": self._orbment_resync,
+        }
+
+    def _orbment_resync(self):
+        """角色有增减后要补发的导力器同步；没有就 None。拼不出来只记日志，不连累角色同步（旧处理器也是这样）。"""
+        import handlers as H
+        if not self.state.pop("_orbment_dirty", False):
+            return None
+        try:
+            return H._orbment_payload(self)
+        except Exception:
+            log.exception("角色变化后补发导力器同步失败")
+            return None
+
+    def _save_team(self, raw):
+        """把一套编成交给旧实现保存（旧 258 处理器做的事，不含应答）。收下了返回它存下的那套，否则 None。"""
+        import achv
+        import airship
+        import player_data as PD
         import quests as Q
-        if data.get("sets") and data != self.state.get("teams"):
-            self.state["teams"] = data
-            Q.persist(self)
+        if not raw:
+            return None
+        busy = airship.expedition_members_in_team(self, raw)
+        if busy:
+            GS.log("! [编队] %s 正在遠征，拒绝保存队伍" % ", ".join(busy))
+            return None
+        old = list(PD.deploy_ids(self)) + list(self.state.get("team_sub") or [])
+        if not PD.save_team_order(self, raw):
+            return None
+        Q.persist(self)
+        airship.on_team_changed(self, old)           # 编进队的飞行船船员撤下
+        try:
+            achv.sync_tutorial(self)                 # 新人訓練「3人でチームを組む」按人数补授
+        except Exception:
+            log.exception("编成保存后的新人訓練判定失败")
+        return PD.team_order_json(self)
 
     def send(self, msg_type, body):
-        with self._send_lock:                        # 旧代码的定时器线程也会推消息；Downstream 有状态（角色同步分片等）
-            self._out(self._down.feed(msg_type, body))
+        with self._send_lock:                        # 旧代码的定时器线程也会推消息；Downstream 有状态（竞技场的围栏）
+            self.out(self._down.feed(msg_type, body))
 
     def feed(self, mtype, body):
         forward = self._up.feed(mtype, body)
         replies, self._shared.replies = self._shared.replies, []
-        self._out(replies)                           # 代答先发（和原来的代理一致），再交给旧实现
+        self.out(replies)                            # 代答先发（和原来的代理一致），再交给旧实现
         for m, b in forward:
             self.handle(m, b)
 

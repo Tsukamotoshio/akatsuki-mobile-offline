@@ -1,8 +1,8 @@
 """游戏模块。每个模块先写成单个文件 modules/<名>.py，提供 register(router)；长大了再拆成包。
 模块之间不互相 import（check.py 检查）。"""
-from . import backpack, currency, energy, general, login, monster_book, notification, session, status
+from . import backpack, currency, energy, general, login, monster_book, notification, role, session, status
 
-ALL = (session, general, status, energy, currency, notification, monster_book, backpack)
+ALL = (session, general, status, energy, currency, notification, monster_book, backpack, role)
 
 
 def register_all(router):

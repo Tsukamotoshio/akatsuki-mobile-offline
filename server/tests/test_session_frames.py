@@ -39,6 +39,9 @@ class Legacy:
     def feed(self, mtype, body):
         raise AssertionError("有路由的请求和登录不该交给旧实现")
 
+    def providers(self):
+        return {}
+
     def after_login(self):
         assert self.state.get("quests"), "旧实现的存档自愈要在读档之后"
         self.healed = True

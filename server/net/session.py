@@ -64,7 +64,7 @@ class Session:
                 self._handle(mtype, body)
 
     def _ctx(self):
-        return Ctx(self._clock, self.legacy.state, self._store, self._design)
+        return Ctx(self._clock, self.legacy.state, self._store, self._design, legacy=self.legacy.providers())
 
     def login(self):
         """离线单存档：不验账号；读档装进会话状态，旧实现的存档自愈，再进游戏（on_login）。

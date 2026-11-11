@@ -32,6 +32,9 @@ class Ctx:
     store: object = None                             # save.Store；测试里可以不给
     design: object = None                            # data.Design（设计表，只读）
     out: list = field(default_factory=list)         # 本次请求要发出的 RPC，处理器成功后统一发
+    # 还没重写的部分由旧实现提供的函数（legacy_bridge.LegacyConn.providers）。它们直接改会话状态：
+    # 调用前不要对它们会改的存档键取工作副本，否则提交时会把它们的修改盖掉
+    legacy: dict = field(default_factory=dict)
     _work: dict = field(default_factory=dict)
 
     def send(self, index, u32=(), u64=(), s32=(), strs=()):
