@@ -38,3 +38,16 @@ def test_sync():
     c = json.loads(out[0].strs[0][0])["currencies"]
     assert set(c) == {"1", "16", "32", "33", "34", "35", "36", "37", "38", "48", "64"}
     assert c["16"] == {"type": 16, "amount_r": 0, "amount_v": 9000}
+
+
+def test_server_time_and_incentive_requests_are_answered():
+    """公告面板每次打开都问服务器时间；充值奖励三条先回"没有数据"（付费功能不做），都不能没有应答。"""
+    r = Router()
+    M.register(r)
+    at = datetime(2026, 11, 11, 3, 0, tzinfo=timezone.utc)
+    call = lambda cmd: r.dispatch(Ctx(FixedClock(at), {}), Rpc.make(S_CURRENCY, u32=[[cmd]]))
+    [t] = call(M.SERVER_TIME)
+    assert t.index == C_CURRENCY and t.u32 == ((767,),) and t.s32 == ((int(at.timestamp()),),) and t.strs == ((),)
+    assert all(x.index == C_CURRENCY and x.strs == ((),) for cmd in (259, 260, 261) for x in call(cmd))
+    assert [(x.u32, x.s32) for cmd in (259, 260, 261) for x in call(cmd)] == [(((515,),), ((0,),)), (((516,),), ((0,),)),
+                                                                              (((517,),), ((0,),))]
