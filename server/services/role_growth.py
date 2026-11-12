@@ -13,16 +13,17 @@ CalcSpecialAdvancingResult / CalcAdvancingExtraChance，Level.CalcNewLv），点
   - 觉醒成功率 = upgrade 行的 _chance + 加成，上限 100；加成 = 每个「和目标同角色组，或自己的 _catalyst 带标志 1」的
     素材的 _upgradeBonusChance 之和。普通觉醒变成 _next（费用行 _upgradeRequest），特殊觉醒变成 _specialNext
     （_specialUpgradeRequest）。新形态的等级是它等级组的最低级；特殊觉醒且形态不变时是最高级。
-  - 觉醒要目标满级；满级时要的素材个数：普通觉醒按稀有度 1 – 5 个（★5 以上都是 5），特殊觉醒 1 个。
+  - 觉醒要目标满级。要的素材（手游和 PC 不同，从手游的函数读出来的）：普通觉醒按目标稀有度 ★1 – ★7 要
+    1 / 2 / 3 / 4 / 5 / 5 / 5 个、素材稀有度 = 目标的稀有度；特殊觉醒要 _specialCatalystNum 个、素材稀有度 _specialCatalystRank
+    （表里是 ★6 目标 1 个、★7 2 个、★8 3 个，素材都是 ★6）。「素材稀有度」在界面上怎么用（相等还是不低于）没读，接模块时确认。
 和客户端预览不同的一处：level_ival 的 _lvAutoUpdate 为假的等级（834 行里 13 行）经验满了不自动升级。客户端预览在这里把
 经验写成「还差多少」（像是笔误），这里停在满经验、多出来的不算溢出。角色用的等级组里没有这种等级。
-还没核对的（PC 版没有 ★8，要看手游的函数；接角色模块的觉醒之前先确认）：
-  - ★8 角色（301 个）的 _next 是自己。普通觉醒照 PC 的规则会回到等级组的最低级（130 → 120），不像是真有的入口，
-    advancing 对「普通觉醒、形态不变」先返回 None，不开放。
-  - ★8 觉醒要几个素材（这里按 5）；手游的觉醒预览多了 requiredRarity（对素材稀有度的要求），这里没有算。
-  - upgrade 行的条件（_condition1 / _param1）由调用方检查。
+★8 不能普通觉醒：301 个 ★8 角色的 _next 是自己，而客户端对 ★8 的素材个数给 0 并记一条警告，说明没有这个入口；
+  advancing 对「普通觉醒、形态不变」返回 None。★8 的特殊觉醒是有的。
+upgrade 行的条件（_condition1 / _param1）不在这里，由调用方检查。
 """
 LUCK_MAX, CHANCE_MAX, CATALYST_ANY = 100, 100, 1
+NORMAL_MATERIALS = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 5, 7: 5}
 _training_index = {}
 
 
@@ -92,15 +93,17 @@ def extra_chance(design, target, materials):
     return total
 
 
-def required_materials(rarity, special=False):
-    """满级的角色觉醒要几个素材。"""
-    return 1 if special else min(max(rarity, 0), 5)
+def required_materials(row, special=False):
+    """满级的角色（role 行）觉醒要的素材：(个数, 素材稀有度)。"""
+    if special:
+        return row["_specialCatalystNum"], row["_specialCatalystRank"]
+    return NORMAL_MATERIALS.get(row["_rarity"], 0), row["_rarity"]
 
 
 def advancing(design, target, materials, special=False):
     """觉醒的预期结果；这个角色不能这样觉醒（没有下一形态、表里缺行）返回 None。
     {"id" 新形态, "level" 新等级, "luck", "chance" 成功率（百分数）, "cost" cost 表的行号,
-     "ready" 目标满级没有, "required" 要几个素材}"""
+     "ready" 目标满级没有, "required" 要几个素材, "required_rarity" 素材的稀有度}"""
     row = _role(design, target)
     if not row:
         return None
@@ -112,9 +115,10 @@ def advancing(design, target, materials, special=False):
     unchanged = nxt["_id"] == target["id"]
     if unchanged and not special:                                  # ★8 的 _next 是自己：没核对，不开放（见文件开头）
         return None
+    count, rarity = required_materials(row, special)
     return {"id": nxt["_id"], "level": levels["_lvMax" if unchanged else "_lvMin"],
             "luck": luck_after(design, target, materials),
             "chance": min(upgrade["_chance"] + extra_chance(design, target, materials), CHANCE_MAX),
             "cost": upgrade["_cost"],
             "ready": target["level"] == design.row("level", row["_levelGroup"])["_lvMax"],
-            "required": required_materials(row["_rarity"], special)}
+            "required": count, "required_rarity": rarity}

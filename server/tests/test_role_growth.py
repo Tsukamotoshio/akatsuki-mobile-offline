@@ -7,10 +7,11 @@ from server.services import role_growth as G                       # noqa: E402
 
 
 def role(rid, group, level_group, rarity=4, nxt=0, request=0, special=0, special_request=0, training=1, bonus=10,
-         catalyst=0):
+         catalyst=0, special_num=1, special_rank=6):
     return {"_id": rid, "_roleGroup": group, "_levelGroup": level_group, "_rarity": rarity, "_next": nxt,
             "_upgradeRequest": request, "_specialNext": special, "_specialUpgradeRequest": special_request,
-            "_trainingGroup": training, "_upgradeBonusChance": bonus, "_catalyst": catalyst}
+            "_trainingGroup": training, "_upgradeBonusChance": bonus, "_catalyst": catalyst,
+            "_specialCatalystNum": special_num, "_specialCatalystRank": special_rank}
 
 
 class Design:
@@ -26,7 +27,7 @@ class Design:
                        31: {"_xpCap": 500, "_lvAutoUpdate": True}, 32: {"_xpCap": 600, "_lvAutoUpdate": True},
                        33: {"_xpCap": 999, "_lvAutoUpdate": True}},
         "role": {r["_id"]: r for r in (
-            role(104, 100, 1, nxt=105, request=9001, special=104, special_request=9002),
+            role(104, 100, 1, nxt=105, request=9001, special=104, special_request=9002, special_num=3),
             role(105, 100, 2, rarity=5),
             role(204, 200, 1, training=2, bonus=7),                # 别的角色
             role(304, 300, 1, bonus=25, catalyst=1),               # 万能觉醒素材
@@ -83,15 +84,18 @@ def test_training_sums_xp_and_cost_per_material_level():
 
 def test_advancing_chance_result_and_requirements():
     a = G.advancing(D, unit(104, 4, luck=3), [unit(104, luck=4), unit(204), unit(304)])
-    assert a == {"id": 105, "level": 1, "luck": 7, "chance": 40 + 10 + 25, "cost": 9001, "ready": True, "required": 4}
+    assert a == {"id": 105, "level": 1, "luck": 7, "chance": 40 + 10 + 25, "cost": 9001, "ready": True, "required": 4,
+                 "required_rarity": 4}
     assert G.advancing(D, unit(104, 3), [])["ready"] is False and G.advancing(D, unit(104, 4), [])["chance"] == 40
     assert G.advancing(D, unit(104, 4), [unit(304)] * 4)["chance"] == 100       # 上限 100
-    s = G.advancing(D, unit(104, 4), [], special=True)                          # 特殊觉醒、形态不变：到最高级，素材 1 个
-    assert (s["id"], s["level"], s["chance"], s["cost"], s["required"]) == (104, 4, 95, 7002, 1)
+    s = G.advancing(D, unit(104, 4), [], special=True)                          # 特殊觉醒、形态不变：到最高级；素材照表里写的
+    assert (s["id"], s["level"], s["chance"], s["cost"]) == (104, 4, 95, 7002)
+    assert (s["required"], s["required_rarity"]) == (3, 6)
     assert G.advancing(D, unit(105, 3), []) is None and G.advancing(D, unit(404, 4), []) is None    # 没有下一形态
     assert G.advancing(D, unit(777), []) is None and G.advancing(D, unit(204, 4), [], special=True) is None
     assert G.advancing(D, unit(104, 4), [unit(604), unit(605)])["chance"] == 40 + 30    # 只认标志位 1
     assert G.advancing(D, unit(504, 4), [])["level"] == 30                      # 新形态等级组的最低级
     assert G.advancing(D, unit(504, 4), [], special=True)["level"] == 30        # 特殊觉醒换了形态：也是最低级
     assert G.advancing(D, unit(804, 4), []) is None                             # 普通觉醒、形态不变：不开放
-    assert [G.required_materials(n) for n in (1, 2, 3, 4, 5, 6, 7)] == [1, 2, 3, 4, 5, 5, 5]
+    assert [G.required_materials({"_rarity": n}) for n in range(9)] == [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (5, 6),
+                                                                       (5, 7), (0, 8)]
