@@ -80,31 +80,31 @@ def test_collect_install_restore_never_touch_saves_or_tracked_files(tmp_path, mo
     for d in (legacy, servers):
         d.mkdir()
     monkeypatch.setattr(build, "LEGACY", str(legacy))
-    (legacy / "save_state.json").write_text("存档")
-    (legacy / "save_state.json.bak").write_text("存档备份")
-    (legacy / "tutorials.json").write_text("手写")
-    (legacy / "role_defs.json").write_text("PC 角色")
-    (legacy / "avg_tails.json").write_text("PC 剧情")                                  # 这次不会重新生成的
+    (legacy / "save_state.json").write_text("存档", encoding="utf-8")
+    (legacy / "save_state.json.bak").write_text("存档备份", encoding="utf-8")
+    (legacy / "tutorials.json").write_text("手写", encoding="utf-8")
+    (legacy / "role_defs.json").write_text("PC 角色", encoding="utf-8")
+    (legacy / "avg_tails.json").write_text("PC 剧情", encoding="utf-8")                                  # 这次不会重新生成的
 
-    (servers / "tutorials.json").write_text("脚本重写的")
-    (servers / "role_defs.json").write_text("手游角色")
-    (servers / "skill_range.json").write_text("手游新增")
-    (servers / "save_state.json").write_text("构建目录里冒出来的存档")
+    (servers / "tutorials.json").write_text("脚本重写的", encoding="utf-8")
+    (servers / "role_defs.json").write_text("手游角色", encoding="utf-8")
+    (servers / "skill_range.json").write_text("手游新增", encoding="utf-8")
+    (servers / "save_state.json").write_text("构建目录里冒出来的存档", encoding="utf-8")
     made, rewritten = build.collect(str(servers), str(out))
     assert made == ["role_defs.json", "skill_range.json"] and rewritten == ["tutorials.json"]
 
     build.install(str(out), str(legacy), str(backup))
-    assert (legacy / "role_defs.json").read_text() == "手游角色" and (legacy / "skill_range.json").exists()
-    assert (legacy / "save_state.json").read_text() == "存档" and (legacy / "tutorials.json").read_text() == "手写"
+    assert (legacy / "role_defs.json").read_text(encoding="utf-8") == "手游角色" and (legacy / "skill_range.json").exists()
+    assert (legacy / "save_state.json").read_text(encoding="utf-8") == "存档" and (legacy / "tutorials.json").read_text(encoding="utf-8") == "手写"
     assert sorted(os.listdir(backup)) == ["avg_tails.json", "installed.json", "role_defs.json"]
-    (out / "role_defs.json").write_text("手游角色 v2")
+    (out / "role_defs.json").write_text("手游角色 v2", encoding="utf-8")
     build.install(str(out), str(legacy), str(backup))                                # 第二次装入：备份还是 PC 的那份
-    assert (backup / "role_defs.json").read_text() == "PC 角色" and (legacy / "role_defs.json").read_text() == "手游角色 v2"
+    assert (backup / "role_defs.json").read_text(encoding="utf-8") == "PC 角色" and (legacy / "role_defs.json").read_text(encoding="utf-8") == "手游角色 v2"
 
     build.restore(str(legacy), str(backup))
-    assert (legacy / "role_defs.json").read_text() == "PC 角色" and not (legacy / "skill_range.json").exists()
-    assert (legacy / "avg_tails.json").read_text() == "PC 剧情" and (legacy / "save_state.json").read_text() == "存档"
-    assert (legacy / "save_state.json.bak").read_text() == "存档备份" and not (legacy / "installed.json").exists()
+    assert (legacy / "role_defs.json").read_text(encoding="utf-8") == "PC 角色" and not (legacy / "skill_range.json").exists()
+    assert (legacy / "avg_tails.json").read_text(encoding="utf-8") == "PC 剧情" and (legacy / "save_state.json").read_text(encoding="utf-8") == "存档"
+    assert (legacy / "save_state.json.bak").read_text(encoding="utf-8") == "存档备份" and not (legacy / "installed.json").exists()
 
 
 def test_run_step_reports_missing_script(tmp_path):
