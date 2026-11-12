@@ -17,10 +17,13 @@ LOGIN_SERVER_ERROR = 5            # LoginErrno 没有"服务器出错"，旧实�
 
 
 class Session:
-    def __init__(self, reader, writer, router, clock, store, design, make_legacy, on_login):
+    def __init__(self, reader, writer, router, clock, store, design, make_legacy, on_login, events=None, on_request=None):
         self._reader, self._writer = reader, writer
         self._router, self._clock, self._store, self._design = router, clock, store, design
         self._on_login = on_login                     # modules.login.enter：读完档以后进游戏的第一件事
+        self._events = events
+        self._on_request = on_request                 # modules.login.tick：每个上行消息之前（跨日检查）
+        self._logged_in = False
         self._loop = asyncio.get_running_loop()
         self._enc = FrameEncoder(KEY_S2C)
         self.addr = writer.get_extra_info("peername")[:2]
@@ -64,7 +67,21 @@ class Session:
                 self._handle(mtype, body)
 
     def _ctx(self):
-        return Ctx(self._clock, self.legacy.state, self._store, self._design, legacy=self.legacy.providers())
+        return Ctx(self._clock, self.legacy.state, self._store, self._design, legacy=self.legacy.providers(),
+                   events=self._events)
+
+    def _run(self, fn):
+        """在一个事务里跑 fn(ctx)，成功就提交并发出它排的消息；出错记日志、什么都不留（和分发层的规矩一样）。
+        返回成没成功。"""
+        ctx = self._ctx()
+        try:
+            fn(ctx)
+        except Exception:
+            log.exception("%s 出错", getattr(fn, "__qualname__", fn))
+            return False
+        ctx.commit()
+        self._send_rpcs(ctx.out)
+        return True
 
     def login(self):
         """离线单存档：不验账号；读档装进会话状态，旧实现的存档自愈，再进游戏（on_login）。
@@ -80,10 +97,11 @@ class Session:
         log.info("%s:%d 登录，已读档", *self.addr)
         self.legacy.after_login()
         self._store.save(self.legacy.state)               # 自愈改的东西先落盘（旧实现也是改了就存）
-        ctx = self._ctx()
-        self._on_login(ctx)
-        ctx.commit()
-        self._send_rpcs(ctx.out)
+        self._logged_in = True
+        if self._on_request:
+            self._run(self._on_request)                   # 跨日检查单独一个事务：订阅者出错不连累进游戏
+        if not self._run(self._on_login):
+            self._writer.close()                          # 进不了游戏就断线，别让客户端一直等"会话建立"
 
     def _send_rpcs(self, out):
         # 每条 RPC 一个帧：客户端 on_message 只执行 msg.rpc_pack[0]，同一帧里后面的 RPC 会被丢掉
@@ -93,6 +111,8 @@ class Session:
         if mtype == MSG_LOGIN:
             self.login()
             return
+        if self._on_request and self._logged_in:
+            self._run(self._on_request)
         rpcs = decode_client(body).rpcs if mtype == MSG_RPC else ()
         if not any(self._router.handles(r) for r in rpcs):
             self.legacy.feed(mtype, body)                     # 排队，以及还没重写的 RPC

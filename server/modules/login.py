@@ -6,16 +6,29 @@
     旧实现一直发 0，每次登录都算"今天第一次"）。登录印章是登录奖励模块管的，和这里无关；
   - NotifySessionEstablished：C_SESSION [1] + 服务器版本字符串，客户端收到才开始各模块同步。
 版本字符串沿用旧实现（PC 版本号，手游上一直这样发，能正常进游戏）。不是 RPC，没有 register；会话层登录时调 enter。
+
+跨日：业务日按 JST 06:00 换日（core/clock.business_day）。登录时和之后每个上行消息之前会话层都调一次 tick，
+存档里记的 business_day 和现在不一样就发 new_day 事件，每日重置的模块订阅它。玩家挂着不动跨了日，下一个请求进来时补上。
 """
+from ..core.clock import business_day
 from ..ids import C_SESSION
 
 SESSION_ESTABLISHED = 1
 SERVER_VERSION = "1.9.6-213839"
-SAVE_KEYS = ("login_times",)
+SAVE_KEYS = ("login_times", "business_day")
 
 
 def stamp(times, now):
     return {"first": times.get("first") or now, "last": times.get("login", 0), "login": now}
+
+
+def tick(ctx):
+    """业务日变了就记下新的并发 new_day（每个业务日只发一次）。"""
+    today = business_day(ctx.clock.now()).isoformat()
+    previous = ctx.state("business_day")
+    if previous != today:
+        ctx.put("business_day", today)
+        ctx.emit("new_day", day=today, previous=previous)
 
 
 def enter(ctx):

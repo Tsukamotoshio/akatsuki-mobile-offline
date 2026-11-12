@@ -1,0 +1,28 @@
+"""事件：模块之间不互相 import，一个模块里发生的事要让别的模块知道，就发事件。
+
+同步、按订阅顺序执行，和发出事件的请求在同一个事务里（订阅者经 ctx.state 改的东西跟着这次请求一起提交或丢弃）。
+订阅者是普通函数 fn(ctx, **数据)。事件名和带的数据在这里登记，订阅没登记过的名字直接报错（防止拼错）。
+
+已登记的事件：
+  new_day(day, previous)      业务日变了（JST 06:00 换日）。day / previous 是 ISO 日期串，previous 可能是 None（第一次登录）。
+                              每日次数、登录奖励、每日成就在这里重置。发出点：modules/login.py 的 tick。
+以后要加的（成就计数用，做到时登记）：战斗胜利、任务完成、抽卡、获得角色、训练、觉醒……
+"""
+
+KNOWN = {"new_day"}
+
+
+class Events:
+    def __init__(self):
+        self._subs = {}
+
+    def on(self, name, fn):
+        if name not in KNOWN:
+            raise ValueError("没有登记过的事件：%s（先在 core/events.py 的 KNOWN 里登记）" % name)
+        self._subs.setdefault(name, []).append(fn)
+
+    def emit(self, name, ctx, **data):
+        if name not in KNOWN:
+            raise ValueError("没有登记过的事件：%s" % name)
+        for fn in self._subs.get(name, ()):
+            fn(ctx, **data)

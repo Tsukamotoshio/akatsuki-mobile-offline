@@ -31,6 +31,10 @@ class Router:
             return fn
         return register
 
+    def routes(self):
+        """已注册的 (模块哈希, 命令号)。"""
+        return list(self._routes)
+
     def handles(self, rpc):
         return (rpc.index, command(rpc)) in self._routes
 

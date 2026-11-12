@@ -12,19 +12,21 @@ import logging
 from . import config, legacy_bridge, modules
 from .core.clock import SystemClock
 from .core.dispatch import Router
+from .core.events import Events
 from .data import Design
 from .net.session import Session
 
 
 async def serve(cfg):
-    router, clock = Router(), SystemClock()
+    router, clock, events = Router(), SystemClock(), Events()
     modules.register_all(router)                      # 重写过的模块；没有路由的请求交给旧实现桥
+    modules.subscribe_all(events)
     design = Design()
     store = legacy_bridge.start(design, skip_tutorials=cfg["skip_tutorials"])
     legacy_bridge.add_save_keys(store, modules.save_keys())
     srv = await asyncio.start_server(
         lambda r, w: Session(r, w, router, clock, store, design, legacy_bridge.LegacyConn,
-                             modules.login.enter).run(), cfg["bind"], cfg["port"])
+                             modules.login.enter, events, modules.login.tick).run(), cfg["bind"], cfg["port"])
     logging.info("监听 %s:%d", cfg["bind"], cfg["port"])
     async with srv:
         await srv.serve_forever()
