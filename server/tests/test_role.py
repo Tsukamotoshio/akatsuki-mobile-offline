@@ -9,6 +9,7 @@ from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_ORBMENT, C_ROLE, S_ROLE                   # noqa: E402
 from server.modules import role as N                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
+from server.tests.test_role_data import design                      # noqa: E402
 
 A = '[["role-local-201","role-local-302",null,null],[null,null,null,null]]'
 B = '[["r2",null,null,null],[null,null,null,null]]'
@@ -35,7 +36,7 @@ class Legacy:
         return raw
 
     def providers(self):
-        return {"roles": lambda: {"201": {"id": 201, "uid": "role-local-201"}}, "craft_data": lambda: {},
+        return {"role_extra": lambda rid, uid, data: None, "craft_data": lambda: {},
                 "capacity": lambda: (-750, 800), "deployment": lambda: [0, 2, 1, 2, 2, 2, 3, 2],
                 "team": lambda: self.team, "save_team": self.save_team,
                 "orbment_resync": lambda: self.orbments}
@@ -51,7 +52,7 @@ class Game:
         N.register(self.router)
 
     def call(self, cmd, ints=(), texts=()):
-        ctx = Ctx(None, self.session, legacy=self.legacy.providers())
+        ctx = Ctx(None, self.session, design=design(), legacy=self.legacy.providers())
         return self.router.dispatch(ctx, Rpc.make(S_ROLE, u32=[[cmd], list(ints)], strs=[list(texts)]))
 
     def sync(self):
@@ -82,12 +83,13 @@ def test_first_sync_builds_five_sets_from_the_legacy_team():
 
 def test_sync_splits_large_payload_and_keeps_teams_on_last_chunk():
     legacy = Legacy()
-    big = {str(i): {"id": i, "uid": "role-local-%d" % i, "pad": "界" * 400} for i in range(100)}     # 多字节字符，超过一片
     prov = legacy.providers()
-    prov["roles"] = lambda: big
-    teams, msgs = N.sync_messages(None, prov)
+    prov["role_extra"] = lambda rid, uid, data: data.update(pad="界" * 400)          # 多字节字符，超过一片
+    state = {"roles_owned": [201], "role_dupes": {"201": ["role-local-201#%d" % i for i in range(150)]}}
+    teams, msgs = N.sync_messages(design(), state, prov)
     assert int(msgs[0][2][0][0]) == len(msgs) - 1 >= 3
-    assert json.loads("".join(m[2][0][0] for m in msgs[1:]))["roles_data"] == big
+    roles = json.loads("".join(m[2][0][0] for m in msgs[1:]))["roles_data"]
+    assert len(roles) == 151 and roles["1000000149"]["uid"] == "role-local-201#149" and roles["201"]["pad"] == "界" * 400
     assert [m[2][0][1] != "" for m in msgs[1:]] == [False] * (len(msgs) - 2) + [True]
 
 
@@ -229,7 +231,7 @@ def test_bridge_push_sends_whole_sync_at_once_and_respects_quiet_mode():
     old_push, old_persist = H.push_role_sync, Q.persist
     try:
         Q.persist = lambda conn: setattr(conn, "saved", conn.saved + 1)
-        B.install_role()
+        B.install_role(design())
         conn = Conn()
         H.push_role_sync(conn)
         assert len(conn.sent) == 1 and len(conn.sent[0]) == 4               # 片数、一片、导力器片数、一片：一次发出

@@ -97,7 +97,7 @@ def start(design, skip_tutorials=False):
     install_identify(design)
     install_proficiency(design)
     install_transmute(design)
-    install_role()
+    install_role(design)
     if skip_tutorials:
         install_tutorial_skip(design)
     GS._backup_save("startup")
@@ -663,7 +663,7 @@ def install_monster_book(design):
     BS.record_payload = lambda conn: N.record(BS.stats(conn))
 
 
-def install_role():
+def install_role(design):
     """角色同步由新模块拼（modules/role.py）。旧代码发角色、觉醒之后会自己重推一遍同步（handlers.push_role_sync，
     二十多处调用）：换成用同一个函数拼、直接发出去，不再经 rewrite 改写。"""
     import handlers as H
@@ -675,7 +675,7 @@ def install_role():
     def push(conn):
         if "push" in vars(conn):                     # 跳过教学时的静默段（finish_quietly 临时换掉了 conn.push）：不推
             return
-        teams, msgs = role.sync_messages(conn.state.get("teams"), conn.providers())
+        teams, msgs = role.sync_messages(design, conn.state, conn.providers())
         if teams != conn.state.get("teams"):
             conn.state["teams"] = teams
             Q.persist(conn)
@@ -707,21 +707,38 @@ class LegacyConn(GS.Conn):
         import player_data as PD
         state = self.state
 
-        def roles():
+        def capacity():
+            # 客户端 MaxNumber = additional_number + max_number，MaxCapacity = additional_number + 200
             H._ensure_role_fit(self)                 # 旧档一次性迁移：栏位垫到装得下现有角色
-            return PD.roles_payload(self)
+            return (H._ROLE_BASE_MAX + int(state.get("role_max_extra") or 0) - H._ROLE_CLIENT_ADDITIONAL,
+                    H._ROLE_CLIENT_ADDITIONAL)
 
         return {
-            "roles": roles,
+            "role_extra": self._role_extra,
             "craft_data": lambda: PD.craft_data(self),
-            # 客户端 MaxNumber = additional_number + max_number，MaxCapacity = additional_number + 200
-            "capacity": lambda: (H._ROLE_BASE_MAX + int(state.get("role_max_extra") or 0) - H._ROLE_CLIENT_ADDITIONAL,
-                                 H._ROLE_CLIENT_ADDITIONAL),
+            "capacity": capacity,
             "deployment": lambda: PD.deploy_slots(self),
             "team": lambda: PD.team_order_json(self),
             "save_team": self._save_team,
             "orbment_resync": self._orbment_resync,
         }
+
+    def _role_extra(self, rid, uid, data):
+        """新模块拼好的 RoleData 上补旧实现管的字段：behavior（飞行船船员 / 编队状态），
+        计算器「发送测试阵容」打开时的覆盖（等级、属性、满级战技；只改这次下发的数据）。"""
+        import airship as AS
+        import player_data as PD
+        try:
+            behavior = AS.behavior_info(self, uid, rid, "#" in uid)
+        except Exception:
+            log.exception("角色状态（behavior）拼不出来：%s", uid)
+            behavior = None
+        if behavior:
+            data["behavior"] = behavior
+        lineup = self.state.get("test_lineup") or {}
+        if lineup.get("active") and str(rid) in (lineup.get("members") or {}):
+            old = PD.role_def(rid, self, uid) or {}
+            data.update({k: old[k] for k in ("level", "resume", "attribute", "crafts") if k in old})
 
     def _orbment_resync(self):
         """角色有增减后要补发的导力器同步；没有就 None。拼不出来只记日志，不连累角色同步（旧处理器也是这样）。"""

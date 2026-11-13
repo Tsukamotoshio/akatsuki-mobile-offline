@@ -7,8 +7,9 @@
   套号从 1 起算；一套的 JSON 是 [[先发 uid × 4], [替补 uid × 4]]，空位是 null。
 select 和 pc 平时相同；选了空套、或旧实现拒绝保存（队员正在遠征）时不同——这时旧实现那套只写回 pc 的位置。
 
-每个角色的 RoleData、战技数据、栏位数、阵形暂时由旧实现提供（ctx.legacy 里的函数，legacy_bridge.LegacyConn.providers），
-随 3a-3 以后逐个换成新实现。这个模块管同步的信封和编成。
+每个角色的 RoleData 由 services/role_data 从手游表和存档拼（behavior 由旧实现补，飞行船模块没迁）；
+战技数据、栏位数、阵形暂时由旧实现提供（ctx.legacy 里的函数，legacy_bridge.LegacyConn.providers），以后逐个换掉。
+这个模块管同步的信封和编成。
 
 上行 PlayerRoleServerCmd(uint cmd, List<uint>, List<string>)；下行 Invoke(uint cmd, List<uint>, List<string>)：
   257 同步 → 513：先一条片数，再每片一条 [这一片, 编成]；编成（5 套拼成的 JSON 数组）只放在最后一片，其余给空串
@@ -20,6 +21,7 @@ import json
 
 from ..core.context import utf8_chunks
 from ..ids import C_ORBMENT, C_ROLE, S_ROLE
+from ..services.role_data import RoleData
 
 SYNC, EDIT_TEAM, SELECT_TEAM = 257, 258, 263
 SYNC_REPLY, EDIT_TEAM_REPLY, SELECT_TEAM_REPLY = 513, 514, 519
@@ -98,11 +100,13 @@ def _segment(index, cmd, payload, tail=None):
         [(index, [[cmd], []], [[c] + extra(i)]) for i, c in enumerate(chunks)]
 
 
-def sync_messages(saved, legacy):
-    """整套角色同步 → (teams, [(模块哈希, u32, strs)])。会话中途重推（发角色、觉醒之后）也用它。"""
-    teams = load_teams(saved, legacy["team"]())
-    max_number, additional = legacy["capacity"]()
-    data = {"roles_data": legacy["roles"](), "craft_data": legacy["craft_data"](),
+def sync_messages(design, state, legacy):
+    """整套角色同步 → (teams, [(模块哈希, u32, strs)])。state 是会话状态（只读）。
+    会话中途重推（发角色、觉醒之后）也用它。"""
+    teams = load_teams(state.get("teams"), legacy["team"]())
+    max_number, additional = legacy["capacity"]()     # 旧实现会在这里做一次性的栏位迁移，所以先调它再读存档
+    roles = RoleData(design).payload(state, legacy["role_extra"])
+    data = {"roles_data": roles, "craft_data": legacy["craft_data"](),
             "max_number": max_number, "additional_number": additional,
             # 阵形（4 个先发各一对格子坐标）每套一份；现在各套共用旧实现的那一份（3b 分开存）
             "deployment": [list(legacy["deployment"]()) for _ in range(TEAM_SETS)],
@@ -121,7 +125,7 @@ def register(router):
 
     @router.route(S_ROLE, SYNC)
     def sync(ctx, rpc):
-        teams, msgs = sync_messages(ctx.state("teams"), ctx.legacy)
+        teams, msgs = sync_messages(ctx.design, ctx.session, ctx.legacy)
         ctx.put("teams", teams)
         for index, u32, strs in msgs:
             ctx.send(index, u32=u32, strs=strs)
