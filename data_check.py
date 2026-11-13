@@ -1,0 +1,122 @@
+"""用真实的手游表把新服务器的规则全表跑一遍，查单元测试（只用假表）覆盖不到的数据问题。
+
+单元测试保证规则写对了；这里保证每个角色、每件装备、每块石英在真实数据上都算得出来、算出来的在合理范围里。
+要读导出的游戏数据（tools/jp_mobile/data/design），所以不进 CI，本机改了相关规则后手动跑一次。
+
+  角色（玩家角色，稀有度 > 0）：RoleData 拼得出来；等级在等级组内；默认装备在 equipment 表；导力器槽等级不超上限；
+    默认石英是存在的物品；能装上的默认石英符合插槽规则。
+  装备物品（武器 / 防具 / 靴 / 饰品）：_param1 在 equipment 表；补出来的回数等于表里的初始回数；
+    列出 (类别, 稀有度, 初始回数) 的分布，和 wiki 对（白 −1、绿 3、蓝紫 2、橙 1、饰品 −1）。
+  导力器：每个槽的开槽、强化费用行在 cost 表；连线引用的槽号在 1 – 6。
+  石英：升级的下一级是存在的石英物品、费用行在 cost 表。
+
+用法：python tools/jp_mobile/data_check.py      有问题时列出（每类给一个例子）并以 1 退出
+"""
+import collections
+import os
+import random
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from server.data import Design                                   # noqa: E402
+from server.services.equipment import Wear                       # noqa: E402
+from server.services.orbment import Orbments                     # noqa: E402
+from server.services.role_data import RoleData                   # noqa: E402
+
+problems, examples = collections.Counter(), {}
+
+
+def problem(kind, example):
+    problems[kind] += 1
+    examples.setdefault(kind, example)
+
+
+def check_roles(d, rng):
+    builder, orbs = RoleData(d), Orbments(d)
+    items, equipment, levels = d.table("item"), d.table("equipment"), d.table("level")
+    players = {rid: row for rid, row in d.table("role").items() if row["_rarity"] > 0}
+    for rid, row in players.items():
+        uid = "role-local-%d" % rid
+        state = {"roles_owned": [rid], "role_lv": {uid: {"lv": rng.randint(0, 200)}},
+                 "orbments": {uid: {"ranks": {str(s): rng.randint(0, 9) for s in range(1, 7)}}}}
+        try:
+            data = builder.build(state, rid, uid)
+        except Exception as e:                       # 拼不出来本身就是要报的问题
+            problem("角色数据拼不出来", (rid, repr(e)))
+            continue
+        group = levels.get(row["_levelGroup"])
+        if not group:
+            problem("玩家角色没有等级组", rid)
+        elif not group["_lvMin"] <= data["level"] <= group["_lvMax"]:
+            problem("等级越界", rid)
+        for e in data["equipment"][:2]:
+            if e and e not in equipment:
+                problem("默认装备不在 equipment 表", (rid, e))
+        orb = orbs.of_role(rid)
+        if not orb:
+            problem("玩家角色没有导力器", rid)
+            continue
+        for s in range(1, 7):
+            if data["orbment"][s] > orbs.max_rank(orb, s):
+                problem("导力器槽等级超上限", (rid, s))
+        ranks = orbs.ranks(orb, {})
+        for s, iid in enumerate(data["quartz"]):
+            if iid and iid not in items:
+                problem("默认石英不是物品", (rid, iid))
+            elif iid and s and ranks[s] > 0 and not orbs.can_insert(orb, ranks, {}, s, orbs.quartz(iid)):
+                problem("默认石英不符合插槽规则", (rid, s, iid))
+    return len(players)
+
+
+def check_equipment(d):
+    wear, equipment = Wear(d), d.table("equipment")
+    spread = collections.Counter()
+    gear = [(iid, it) for iid, it in d.table("item").items() if it["_class"] in Wear.TYPE_CLASS.values()]
+    for iid, it in gear:
+        if it["_param1"] not in equipment:
+            problem("装备物品的 _param1 不在 equipment 表", iid)
+        if wear.attrs(iid, {})["enhancement"]["equipped_times"] != wear.initial_times(iid):
+            problem("补出来的装備回数不对", iid)
+        spread[(it["_class"], it["_rarity"], wear.initial_times(iid))] += 1
+    return len(gear), spread
+
+
+def check_orbments(d):
+    cost, orbs = d.table("cost"), Orbments(d)
+    for oid, orb in d.table("orbment").items():
+        for s in range(1, 7):
+            if orb["_slotCostsOnUnlock"][s - 1] and orb["_slotCostsOnUnlock"][s - 1] not in cost:
+                problem("开槽费用行不在 cost 表", (oid, s))
+            for c in str(orb["_slotCostsOnUpgrade"][s - 1]).split(","):
+                if c.strip() and int(c) not in cost:
+                    problem("强化槽费用行不在 cost 表", (oid, s, c))
+        for line in orb["_links"]:
+            if line and not all(0 <= int(x) <= 6 for x in line.split(",")):
+                problem("连线里的槽号越界", (oid, line))
+    quartz_items = [iid for iid, it in d.table("item").items() if it["_class"] in (6, 7)]
+    for iid in quartz_items:
+        q = orbs.quartz(iid)
+        if not q:
+            problem("石英物品没有石英行", iid)
+        elif q["_rankOnUpgrade"] and (not orbs.quartz(q["_rankOnUpgrade"]) or q["_costOnUpgrade"] not in cost):
+            problem("石英升级的下一级或费用不对", iid)
+    return len(d.table("orbment")), len(quartz_items)
+
+
+def main():
+    d = Design()
+    roles = check_roles(d, random.Random(1))
+    gear, spread = check_equipment(d)
+    orbs, quartz = check_orbments(d)
+    print("玩家角色 %d、装备物品 %d、导力器 %d、石英 %d" % (roles, gear, orbs, quartz))
+    print("装備回数分布（物品类别, 稀有度, 初始回数）：")
+    for key, n in sorted(spread.items()):
+        print("  %s × %d" % (key, n))
+    for kind, n in problems.most_common():
+        print("问题：%s × %d，例：%s" % (kind, n, examples[kind]))
+    print("没有问题" if not problems else "共 %d 类问题" % len(problems))
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -66,6 +66,12 @@ def _upgrade_steps(column):
     return len([x for x in str(column).split(",") if x.strip()])
 
 
+def slot_max_rank(orb, slot):
+    """导力器槽的最高等级：升级费用（_slotCostsOnUpgrade，逗号分隔一级一项）和每级 EP 两列里较短那列的项数 + 1。"""
+    costs, eps = orb["_slotCostsOnUpgrade"][slot - 1], orb["_slotEpsOnUpgrade"][slot - 1]
+    return min(_upgrade_steps(costs), _upgrade_steps(eps)) + 1
+
+
 class RoleData:
     def __init__(self, design):
         self._role, self._level, self._orb = (design.table(n) for n in ("role", "level", "orbment"))
@@ -85,16 +91,12 @@ class RoleData:
         group = self._level.get(row["_levelGroup"])
         return min(max(lv, group["_lvMin"]), group["_lvMax"]) if group else lv
 
-    def max_rank(self, orb, slot):
-        costs, eps = orb["_slotCostsOnUpgrade"][slot - 1], orb["_slotEpsOnUpgrade"][slot - 1]
-        return min(_upgrade_steps(costs), _upgrade_steps(eps)) + 1
-
     def orbment(self, row, mine):
         orb = self._orb.get(row["_orbment"])
         if not orb:
             return [0] * (SLOTS + 1), [0] * (SLOTS + 1)
         saved = {int(k): int(v) for k, v in (mine.get("ranks") or {}).items()}
-        ranks = [0] + [min(saved.get(s, orb["_slotDefaultRanks"][s - 1]), self.max_rank(orb, s))
+        ranks = [0] + [min(saved.get(s, orb["_slotDefaultRanks"][s - 1]), slot_max_rank(orb, s))
                        for s in range(1, SLOTS + 1)]
         quartz = [orb["_defaultMasterQuartz"]] + list(orb["_slotDefaultQuartzs"][:SLOTS])
         if "master_iid" in mine:

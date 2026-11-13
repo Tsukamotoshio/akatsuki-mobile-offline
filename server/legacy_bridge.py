@@ -98,6 +98,7 @@ def start(design, skip_tutorials=False):
     install_proficiency(design)
     install_transmute(design)
     install_role(design)
+    install_orbment(design)
     if skip_tutorials:
         install_tutorial_skip(design)
     GS._backup_save("startup")
@@ -669,6 +670,13 @@ def install_monster_book(design):
     BS.record_payload = lambda conn: N.record(BS.stats(conn))
 
 
+def install_orbment(design):
+    """导力器由新模块管（modules/orbment.py）。旧代码里拼导力器同步的函数（角色有增减后补发用）换成新的拼法。"""
+    import handlers as H
+    from .services.orbment import Orbments
+    H._orbment_payload = lambda conn: Orbments(design).payload(conn.state)[0]
+
+
 def install_role(design):
     """角色由新模块管（modules/role.py）：
     - 同步：旧代码发角色、觉醒之后会自己重推一遍（handlers.push_role_sync，二十多处调用），换成用同一个函数拼、直接发出去；
@@ -783,7 +791,28 @@ class LegacyConn(GS.Conn):
             "save_deployment": self._save_deployment,
             "off_ship": self._off_ship,
             "orbment_resync": self._orbment_resync,
+            "after_sync": self._push_star_plates,
+            "quartz_upgraded": lambda: self._achv(("bump", "cum_quartz"), ("on_daily", "d_quartz")),
+            "slot_unlocked": lambda: self._achv(("bump", "cum_slot_open"),),
         }
+
+    def _push_star_plates(self):
+        """星盘（メディカルクォーツ）没有自己的同步请求，旧实现在导力器同步之后推。"""
+        import starplate as SP
+        try:
+            SP.push_all(self)
+        except Exception:
+            log.exception("星盘推送失败")
+
+    def _achv(self, *calls):
+        """成就 / 新人訓練的计数（还在旧实现）：9504 等「クオーツ強化」= cum_quartz，日間 9115 = d_quartz，
+        9513「スロット解放」= cum_slot_open。"""
+        import achv
+        for fn, key in calls:
+            try:
+                getattr(achv, fn)(self, key, 1) if fn == "bump" else getattr(achv, fn)(self, key)
+            except Exception:
+                log.exception("成就计数失败：%s", key)
 
     def _role_extra(self, rid, uid, data):
         """新模块拼好的 RoleData 上补旧实现管的字段：behavior（飞行船船员 / 编队状态），
