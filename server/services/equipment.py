@@ -191,3 +191,89 @@ class Recreate:
         if not got or got[0] != ITEM:
             return FAIL, {}, {}, 0
         return OK, curr, items, got[1]
+
+
+class Wear:
+    """穿脱装备（S_BACKPACK 33 → 34）和装備回数。规则照客户端 UIEquipment（PC 源码同名函数，手游反汇编核对过价格）：
+      - 上行 u32 [装备类型, 页签, 背包槽, 物品 id] + strs [角色 uid]；脱下 = 槽和物品都是 0。
+        装备类型 EquipmentItemType：1 武器、2 防具、3 靴、4 饰品，对应物品 _class 12 / 13 / 14 / 4。
+      - 专用装备（equipment._master = 角色组，物品 _param1 是 equipment 行）只有那个角色组能穿（客户端 IsMasterOf）。
+      - 装備回数在物品 attr.enhancement.equipped_times：−1 不限；穿上（含换下别的）减 1，脱下不减；
+        是 0 时要付费才能穿：有装備使用券（物品 100）扣 1 张，没有扣 50 BC（手游 ConfirmCostBcToWearEq 比的是 50，
+        PC 版是 250），付了也不加回数（还是 0）。文本 2000901 – 2000904。
+      - 初始回数 = 物品强化行（item._enhancedItem → enhanced_item）的 _equippedTimes：白 −1、绿 3、蓝紫 2、橙 1，饰品 −1。
+        attr 里没有 enhancement 块时客户端拿物品 id 去查强化行（饰品的物品 id 和强化行 id 不同，会查成 0 次），
+        所以发给客户端的装备一律补上这个块。
+      - 穿着的装备錬成后还穿在身上，回数 = 产出的初始回数 − 1（客户端 GetEquippedTimesAfterRecreate 的预览就是这个数）。
+    """
+    TYPE_CLASS = {1: 12, 2: 13, 3: 14, 4: 4}
+    TICKET, TICKET_BC = 100, 50
+
+    def __init__(self, design):
+        self._item, self._eq, self._ei = (design.table(n) for n in ("item", "equipment", "enhanced_item"))
+
+    def _ei_row(self, iid):
+        eid = self._item.get(iid, {}).get("_enhancedItem")
+        return self._ei.get(eid) if eid else None
+
+    def initial_times(self, iid):
+        row = self._ei_row(iid)
+        return row.get("_equippedTimes", -1) if row else -1
+
+    def attrs(self, iid, attr, times=None):
+        """装备物品的 attr 补齐 enhancement 块（回数、等级组）。已有的回数不动，times 给了就用它。不改传进来的。"""
+        a = dict(attr or {})
+        e = dict(a["enhancement"]) if isinstance(a.get("enhancement"), dict) else {}
+        initial = self.initial_times(iid)
+        if times is not None:
+            e["equipped_times"] = times
+        elif not isinstance(e.get("equipped_times"), int):
+            e["equipped_times"] = initial
+        if not isinstance(e.get("max_equipped_times"), int):
+            e["max_equipped_times"] = initial
+        lv = dict(e["level"]) if isinstance(e.get("level"), dict) else {}
+        row = self._ei_row(iid)
+        if row and row.get("_levelGroup"):
+            lv["id"] = row["_levelGroup"]
+        lv["lv"], lv["xp"] = int(lv.get("lv") or 0), int(lv.get("xp") or 0)
+        e["level"], a["enhancement"] = lv, e
+        return a
+
+    @staticmethod
+    def times(attr):
+        return attr["enhancement"]["equipped_times"]
+
+    def fits(self, iid, eq_type, role_group):
+        """物品能不能穿在这个装备栏、这个角色身上。"""
+        item = self._item.get(iid)
+        if not item or self.TYPE_CLASS.get(eq_type) != item.get("_class"):
+            return False
+        master = self._eq.get(item.get("_param1"), {}).get("_master", 0)
+        return not master or master == role_group
+
+    @staticmethod
+    def after_wear(times):
+        return times - 1 if times > 0 else times
+
+    def after_recreate(self, iid):
+        return self.after_wear(self.initial_times(iid))
+
+    def reset(self, items, worn):
+        """一次性：旧实现给所有装备写了 −1（不限次数），按表重置。倉庫里的给初始回数；身上穿着的算已经穿过一次。
+        items 是背包 {键: 记录}，worn 是 equip_items {角色 uid: {装备类型: 记录}}，原地改。返回改了几件。"""
+        n = 0
+        for key, rec in items.items():
+            n += self._reset_one(rec, int(str(key).split("@")[0]), False)     # 背包的键：物品 id，同 id 第二件起 "<id>@<槽>"
+        for slots in worn.values():
+            for rec in (slots or {}).values():
+                if isinstance(rec, dict):
+                    n += self._reset_one(rec, int(rec.get("iid") or 0), True)
+        return n
+
+    def _reset_one(self, rec, iid, worn):
+        if not iid or self._item.get(iid, {}).get("_class") not in self.TYPE_CLASS.values():
+            return 0
+        initial = self.initial_times(iid)
+        rec["attr"] = self.attrs(iid, rec.get("attr"), self.after_wear(initial) if worn else initial)
+        rec["attr"]["enhancement"]["max_equipped_times"] = initial
+        return 1

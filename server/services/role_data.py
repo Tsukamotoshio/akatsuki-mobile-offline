@@ -15,8 +15,8 @@ RoleData 的字段（客户端 RoleData；缺的字段客户端用默认值）�
   level：role_lv，钳到 level 表这个角色 _levelGroup 的 [lvMin, lvMax]（没记录就是 lvMin）。
   equipment：[武器, 防具, 0]，role 表 _weapon / _armor，升过阶的按 equip_ovr（不在升阶链上的当脏数据）；equipment_lv 同理。
   equipment_item：身上穿的物品（客户端「脱下」按钮靠它），每件 {iid, uid "item-<槽>", quantity 1, capacity 1, attrs}；
-    attrs 补 enhancement 块：equipped_times / max_equipped_times 给 −1（不限次数，装備回数 3e 再做），level 带等级组 id
-    （缺了客户端按满级处理）。旧实现在这里注入随机词条的套装效果，那是原作者的自创体系，不再带。
+    attrs 补 enhancement 块（装備回数、等级组，见 services/equipment.Wear.attrs；缺了客户端会把饰品当成 0 次、
+    把等级当成满级）。旧实现在这里注入随机词条的套装效果，那是原作者的自创体系，不再带。
   orbment：[0, 槽 1 … 6 的等级]，orbment 表 _slotDefaultRanks，开过 / 强化过的按存档，钳到槽的最高等级
     （= 升级费用和 EP 两列里较短那列的项数 + 1；越界客户端算 EP 时会越界崩）。
   quartz：[主石英, 槽 1 … 6]，默认 _defaultMasterQuartz + _slotDefaultQuartzs，装过的按存档（0 = 拔掉了，不回默认）。
@@ -25,10 +25,15 @@ RoleData 的字段（客户端 RoleData；缺的字段客户端用默认值）�
   attr_bonus（潜在力）、locked：按实例 uid。faction 恒 0。
 behavior（飞行船船员 / 编队状态）不在这里，由调用方补。
 """
-from .equipment import ARMOR, WEAPON, Enhance, Proficiency
+import json
+
+from ..ids import C_ROLE
+from .equipment import ARMOR, WEAPON, Proficiency, Wear
 
 STARTER_ROLES = (201,)
 DUPE_PID_BASE = 1_000_000_000
+SYNC_ROLE = 561
+NORMAL, GIFT_BOX, ITEM_DROP = 1, 2, 3                  # RoleCreateType
 SLOTS = 6
 
 
@@ -64,7 +69,7 @@ def _upgrade_steps(column):
 class RoleData:
     def __init__(self, design):
         self._role, self._level, self._orb = (design.table(n) for n in ("role", "level", "orbment"))
-        self._prof, self._enh = Proficiency(design), Enhance(design)
+        self._prof, self._wear = Proficiency(design), Wear(design)
         self._avatar_group = {}
         for rid in sorted(self._role):
             row = self._role[rid]
@@ -99,25 +104,13 @@ class RoleData:
                 quartz[int(k)] = int(v or 0)
         return ranks, quartz
 
-    def item_attrs(self, iid, attr):
-        a = dict(attr or {})
-        e = dict(a["enhancement"]) if isinstance(a.get("enhancement"), dict) else {}
-        e["equipped_times"] = e["max_equipped_times"] = -1
-        lv = dict(e["level"]) if isinstance(e.get("level"), dict) else {}
-        ei = self._enh.row(iid)
-        if ei and ei.get("_levelGroup"):
-            lv["id"] = ei["_levelGroup"]
-        lv["lv"], lv["xp"] = int(lv.get("lv") or 0), int(lv.get("xp") or 0)
-        e["level"], a["enhancement"] = lv, e
-        return a
-
     def equipment_items(self, worn):
         out = {}
         for kind, rec in (worn or {}).items():
             if isinstance(rec, dict) and int(rec.get("iid") or 0):
                 iid = int(rec["iid"])
                 out[str(kind)] = {"iid": iid, "uid": "item-%d" % int(rec.get("slot") or 0), "quantity": 1, "capacity": 1,
-                                  "attrs": self.item_attrs(iid, rec.get("attr"))}
+                                  "attrs": self._wear.attrs(iid, rec.get("attr"))}
         return out
 
     def avatars(self, state, row):
@@ -163,3 +156,20 @@ class RoleData:
                     extra(rid, uid, data)
                 out[str(pid)] = data
         return out
+
+
+def sync_role_message(design, state, uids, source=NORMAL, extra=None):
+    """561 SyncRole：只带 uids 这些实例（键和 513 一样：本体 = 角色 id、複製体 = 1e9 + 序号）。都不在了给 None。
+    u32 [561, 来源]（RoleCreateType：不是 1 的客户端会弹「获得角色」），strs [RoleSyncData JSON]；
+    客户端合并进角色表并刷新面板（513 只发「同步完成」事件，面板不刷新）。返回 (模块哈希, u32, strs)。"""
+    want, builder, roles = set(uids), RoleData(design), {}
+    for pid, uid, rid in instances(state):
+        if uid in want:
+            data = builder.build(state, rid, uid)
+            if data:
+                if extra:
+                    extra(rid, uid, data)
+                roles[str(pid)] = data
+    if not roles:
+        return None
+    return C_ROLE, [[SYNC_ROLE], [source]], [[json.dumps({"roles_data": roles}, ensure_ascii=False, separators=(",", ":"))]]

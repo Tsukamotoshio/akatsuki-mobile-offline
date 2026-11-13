@@ -45,14 +45,14 @@ import json
 
 from ..core.context import utf8_chunks
 from ..ids import C_GENERAL, C_ORBMENT, C_ROLE, S_ROLE
-from ..services.role_data import STARTER_ROLES, RoleData, base_uid, instances, owned_roles
+from ..services.role_data import (GIFT_BOX, ITEM_DROP, NORMAL, STARTER_ROLES, SYNC_ROLE, RoleData, base_uid, instances,
+                                  owned_roles, sync_role_message)
 
 SYNC, EDIT_TEAM, SELECT_TEAM = 257, 258, 263
 SYNC_REPLY, EDIT_TEAM_REPLY, SELECT_TEAM_REPLY = 513, 514, 519
 ORBMENT_SYNC = 512
 TEAM_SETS = 5
-SYNC_ROLE, SHOW_MSG, ROLE_FULL_TEXT = 561, 530, 83
-NORMAL, GIFT_BOX, ITEM_DROP = 1, 2, 3                  # RoleCreateType
+SHOW_MSG, ROLE_FULL_TEXT = 530, 83
 BASE_MAX, EXTRA_MAX = 50, 950
 TEAM_SIZE = 4
 NEW, OWNED, FULL = "new", "owned", "full"
@@ -341,18 +341,8 @@ def consume(s, rid, uid):
 
 
 def update_message(design, s, uids, source=NORMAL, extra=None):
-    """561：只带 uids 这些实例（键和 513 一样：本体 = 角色 id、複製体 = 1e9 + 序号）。都不在了给 None。"""
-    want, builder, roles = set(uids), RoleData(design), {}
-    for pid, uid, rid in instances(s):
-        if uid in want:
-            data = builder.build(s, rid, uid)
-            if data:
-                if extra:
-                    extra(rid, uid, data)
-                roles[str(pid)] = data
-    if not roles:
-        return None
-    return C_ROLE, [[SYNC_ROLE], [source]], [[json.dumps({"roles_data": roles}, ensure_ascii=False, separators=(",", ":"))]]
+    """561（拼法在 services/role_data.sync_role_message，背包模块穿脱装备也用）。"""
+    return sync_role_message(design, s, uids, source, extra)
 
 
 def full_message():

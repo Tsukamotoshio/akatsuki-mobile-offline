@@ -27,8 +27,13 @@ import json
 from ..core.context import utf8_chunks
 from ..ids import C_BACKPACK, S_BACKPACK
 from ..services import currency as CUR
+from ..services.equipment import Wear
+from ..services.role_data import instances, sync_role_message
 
 SYNC, SYNC_REPLY, CHANGE, EXTENDED = 81, 82, 145, 146
+WEAR, WEAR_REPLY = 33, 34
+UNKNOWN, UNKNOW_ITEM = 1, 12
+SAVE_KEYS = ("equip_times_v1",)
 SELL, SELL_REPLY, DROP, DROP_REPLY, EXCHANGE, EXCHANGE_REPLY, BUY_CAPACITY, BUY_CAPACITY_REPLY = 3, 4, 23, 24, 25, 26, 29, 30
 # BackpackRpcErrno（手游 dump）；应答 u32 参数 [0, 错误码]（客户端读第二个）
 OK, UNKNOW_BP, EMPTY_SLOT, NO_MORE_EXTEND, INVALID_CARRY, NO_ENOUGH_ITEM, ADD_ITEM_FAIL = 0, 10, 13, 19, 21, 23, 34
@@ -329,6 +334,44 @@ def change_rpcs(s, changes, equipped=()):
     return [[CHANGE], [0, 1]], [[0]], [[change_json(changes), info_json(s, equipped=equipped)]]
 
 
+def wear(s, worn, currencies, rules, wear_rules, role_group, uid, eq_type, slot, iid, equipped=()):
+    """穿 / 脱一件装备（规则见 services/equipment.Wear）。s 是背包，worn 是 equip_items，currencies 是货币，都原地改；
+    先全部校验、算好费用，够了才动。返回 (错误码, [背包变化], [货币变化])。
+    存法沿用旧实现：穿上的从背包拿掉、记在 equip_items[角色 uid][装备类型] = {iid, slot 原背包槽, attr}；
+    脱下（或被换下）的按原 attr 放回倉庫（新的一格）。客户端身上那件的 uid 是 item-<原背包槽>。"""
+    if eq_type not in Wear.TYPE_CLASS:
+        return UNKNOWN, [], []
+    mine = worn.get(uid) or {}
+    if not slot and not iid:                                       # 脱下
+        old = mine.pop(str(eq_type), None)
+        changes = grant(s, rules, old["iid"], 1, False, old.get("attr") or {}, equipped) if old and old.get("iid") else []
+        return OK, changes, []
+    key, rec = find(s, slot)
+    if not rec or slot in equipped:
+        return EMPTY_SLOT, [], []
+    if key_iid(key) != iid:
+        return UNKNOW_ITEM, [], []
+    if not wear_rules.fits(iid, eq_type, role_group):
+        return UNKNOWN, [], []
+    attr = wear_rules.attrs(iid, rec.get("attr"))
+    times, updates, changes = Wear.times(attr), [], []
+    if times == 0:                                                 # 回数用完：装備使用券 1 张，没有就 50 BC
+        if count(s, Wear.TICKET, equipped) >= 1:
+            changes += take(s, Wear.TICKET, 1, equipped)[1]
+        else:
+            paid, updates = CUR.spend(currencies, [(BC_TYPE, Wear.TICKET_BC)])
+            if not paid:
+                return NO_ENOUGH_CURR, [], []
+    attr = wear_rules.attrs(iid, attr, Wear.after_wear(times))
+    changes += take_slot(s, slot, 1, equipped)[1]
+    old = mine.get(str(eq_type))
+    if old and old.get("iid"):                                     # 换下来的回倉庫（脱下不减回数）
+        changes += grant(s, rules, old["iid"], 1, False, old.get("attr") or {}, equipped)
+    mine[str(eq_type)] = {"iid": iid, "slot": slot, "attr": attr}
+    worn[uid] = mine
+    return OK, changes, updates
+
+
 def register(router):
     def rid(rpc):
         return rpc.u64[0][0] if rpc.u64 and rpc.u64[0] else 0
@@ -364,6 +407,29 @@ def register(router):
 
     def args(rpc):
         return list(rpc.u32[1]) if len(rpc.u32) > 1 else []
+
+    @router.route(S_BACKPACK, WEAR)
+    def wear_req(ctx, rpc):
+        a = args(rpc) + [0, 0, 0, 0]
+        uid = rpc.strs[0][0] if rpc.strs and rpc.strs[0] else ""
+        role = next((r for _, u, r in instances(ctx.session) if u == uid), None) if uid else None
+        group = (ctx.design.row("role", role) or {}).get("_roleGroup") if role else None
+        s, worn, currencies = state(ctx), ctx.state("equip_items", {}), {"currencies": ctx.state("currencies", {})}
+        if group is None:
+            err, changes, updates = UNKNOWN, [], []
+        else:
+            err, changes, updates = wear(s, worn, currencies, Rules(ctx.design), Wear(ctx.design), group, uid, a[0], a[2], a[3],
+                                         equipped_slots(ctx.state("orbments")))
+        if err == OK:
+            commit(ctx, s, changes)
+            ctx.put("equip_items", worn)
+            pay_out(ctx, currencies, updates)
+        ctx.send(C_BACKPACK, u32=[[WEAR_REPLY], [err]], u64=[[rid(rpc)]], strs=[[]])   # 客户端读第一个数当错误码
+        if err == OK:                                              # 角色面板「身上那件」靠 561 刷新
+            state_after = dict(ctx.session, items=s["items"], equip_items=worn)
+            msg = sync_role_message(ctx.design, state_after, [uid], extra=ctx.legacy.get("role_extra"))
+            if msg:
+                ctx.send(msg[0], u32=msg[1], strs=msg[2])
 
     @router.route(S_BACKPACK, EXCHANGE)
     def exchange_req(ctx, rpc):
@@ -419,3 +485,18 @@ def register(router):
         pay_out(ctx, currencies, updates)
         reply(ctx, rpc, BUY_CAPACITY_REPLY, OK)
         ctx.send(C_BACKPACK, u32=[[EXTENDED], [0, 1]], u64=[[0]], strs=[[info_json(s, equipped=equipped_slots(ctx.state("orbments")))]])
+
+
+def subscribe(events):
+    events.on("login", reset_equip_times)
+
+
+def reset_equip_times(ctx):
+    """旧实现给所有装备写了 −1（不限回数）。每个存档登录时按表重置一次（Wear.reset）。"""
+    if ctx.state("equip_times_v1"):
+        return
+    items, worn = ctx.state("items", {}), ctx.state("equip_items", {})
+    Wear(ctx.design).reset(items, worn)
+    ctx.put("items", items)
+    ctx.put("equip_items", worn)
+    ctx.put("equip_times_v1", 1)

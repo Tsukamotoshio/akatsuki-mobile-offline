@@ -68,6 +68,7 @@ ENH_TABLES = {
                    10003: {"_xpCap": 300, "_lvAutoUpdate": True}, 10004: {"_xpCap": 999999, "_lvAutoUpdate": True}},
     "item_exp": {1: {"_group": 0, "_lv": 0, "_exp": 150}, 2: {"_group": 0, "_lv": 1, "_exp": 3},
                  3: {"_group": 0, "_lv": 2, "_exp": 100000}, 4: {"_group": 0, "_lv": 3, "_exp": 100}},
+    "equipment": {},
     "cost": {200011: {"_currType": [16], "_currAmount": [1000], "_itemId": [75201], "_itemAmount": [3]},
              200012: {"_currType": [16], "_currAmount": [2000], "_itemId": [], "_itemAmount": []},
              200013: {"_currType": [16], "_currAmount": [3000], "_itemId": [], "_itemAmount": []},

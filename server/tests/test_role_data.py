@@ -35,7 +35,7 @@ def design():
         equipment={500001: {"_nextEquipId": 500002}, 500002: {"_nextEquipId": 500003}, 500003: {"_nextEquipId": 0},
                    400001: {"_nextEquipId": 0}},
         item={410000: {"_enhancedItem": 410000}, 65162: {"_enhancedItem": 65002}, 7: {"_enhancedItem": 0}},
-        enhanced_item={410000: {"_levelGroup": 2001}, 65002: {"_levelGroup": 2002}},
+        enhanced_item={410000: {"_levelGroup": 2001, "_equippedTimes": 3}, 65002: {"_levelGroup": 2002, "_equippedTimes": -1}},
     )
 
 
@@ -79,15 +79,17 @@ def test_equipment_follows_upgrade_chain_and_ignores_dirty_overrides():
     assert out["302"]["equipment"] == [500001, 400001, 0]                    # 410000 是物品 id，不在链上
 
 
-def test_worn_items_get_an_enhancement_block_and_no_set_bonus():
+def test_worn_items_keep_their_equip_count_and_get_no_set_bonus():
     worn = {"1": {"iid": 410000, "slot": 12, "attr": {"enhancement": {"level": {"lv": 3, "xp": 40}, "equipped_times": 2}}},
             "3": {"iid": 65162, "slot": 15}, "4": {"iid": 0, "slot": 16}, "2": "junk"}
     out = payload({"roles_owned": [201, 302], "equip_items": {"role-local-201": worn}})
     items = out["201"]["equipment_item"]
     assert set(items) == {"1", "3"} and "equipment_item" not in out["302"]
     assert items["1"] == {"iid": 410000, "uid": "item-12", "quantity": 1, "capacity": 1, "attrs": {"enhancement": {
-        "level": {"id": 2001, "lv": 3, "xp": 40}, "equipped_times": -1, "max_equipped_times": -1}}}
-    assert items["3"]["attrs"]["enhancement"]["level"] == {"id": 2002, "lv": 0, "xp": 0}      # 饰品：按物品的强化行找等级组
+        "level": {"id": 2001, "lv": 3, "xp": 40}, "equipped_times": 2, "max_equipped_times": 3}}}
+    # 饰品：没有 enhancement 块，按物品的强化行补（物品 id 和强化行 id 不同，客户端自己查会查成 0 次）
+    assert items["3"]["attrs"]["enhancement"] == {"level": {"id": 2002, "lv": 0, "xp": 0}, "equipped_times": -1,
+                                                  "max_equipped_times": -1}
     assert worn["1"]["attr"]["enhancement"]["equipped_times"] == 2                             # 不改存档
 
 

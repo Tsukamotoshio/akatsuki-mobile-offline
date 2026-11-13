@@ -9,7 +9,7 @@
 以后要加的（成就计数用，做到时登记）：战斗胜利、任务完成、抽卡、获得角色、训练、觉醒……
 """
 
-KNOWN = {"new_day"}
+KNOWN = {"new_day", "login"}
 
 
 class Events:

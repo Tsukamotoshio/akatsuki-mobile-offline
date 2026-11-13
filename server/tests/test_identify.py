@@ -16,7 +16,7 @@ class Design:
             "giftbox": {},
             "itemdrop": {50: {"_type": [2], "_item": [800], "_amount": [2]},
                          51: {"_type": [3], "_item": [9999], "_amount": [1]}},
-        }[name]
+        }.get(name, {})
 
 
 class Conn:

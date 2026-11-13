@@ -16,6 +16,11 @@ log = logging.getLogger(__name__)
 LOGIN_SERVER_ERROR = 5            # LoginErrno 没有"服务器出错"，旧实现服务器侧失败也回 5（LoginLimitReached）
 
 
+def login_event(ctx):
+    """发 login 事件（core/events.py）：订阅者做登录时的一次性整理。"""
+    ctx.emit("login")
+
+
 class Session:
     def __init__(self, reader, writer, router, clock, store, design, make_legacy, on_login, events=None, on_request=None):
         self._reader, self._writer = reader, writer
@@ -100,6 +105,7 @@ class Session:
         self._logged_in = True
         if self._on_request:
             self._run(self._on_request)                   # 跨日检查单独一个事务：订阅者出错不连累进游戏
+        self._run(login_event)                            # 登录时的一次性整理（存档自愈），同样单独一个事务，在各模块同步之前
         if not self._run(self._on_login):
             self._writer.close()                          # 进不了游戏就断线，别让客户端一直等"会话建立"
 

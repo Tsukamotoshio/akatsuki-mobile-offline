@@ -29,7 +29,7 @@ class Design:
             "cost": {77: {"_currType": [0], "_currAmount": [0], "_itemId": [BLUEPRINT], "_itemAmount": [2]}},
             "item_setting": {22: {"_backpack_group": 4}, 14: {"_backpack_group": 2}, 17: {"_backpack_group": 1}, 24: {"_backpack_group": 0},
                              28: {"_backpack_group": 0}},
-        }[name]
+        }.get(name, {})                                                  # 用不到的表（装备、强化行……）给空的
 
 
 R = N.Rules(Design())

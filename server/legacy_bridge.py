@@ -286,7 +286,7 @@ def install_transmute(design):
     特殊词条 eq_traits、补套装 eq_set_id，自创机制不迁移，有意丢弃；
     穿着的装备錬成后产出还穿在原角色身上（客户端提示"残り装備回数 −1"，原版不脱下；旧实现脱下放进背包）；
     原作者自创的「改造」（keepAttr ≥ 20 重滚单条词条 / 套装）不迁移，回失败。
-    装備回数（enhanced_item._equippedTimes，原版有）随穿脱在第 3 组做，现在仍是旧实现的 −1（无限）。"""
+    装備回数按原版（services/equipment.Wear）：产出给初始回数，穿着的錬成后 = 初始回数 − 1。"""
     import copy
 
     import equip as EQ
@@ -296,7 +296,7 @@ def install_transmute(design):
     from .services import currency as CN
     from .services import equipment as E
     from .services.rewards import Rewards
-    rules = E.Enhance(design)
+    rules, wear = E.Enhance(design), E.Wear(design)
     remake = E.Recreate(design, Rewards(design.table("giftbox"), design.table("itemdrop")))
     bag_rules = N.Rules(design)
     max_mats = 5                                    # 客户端素材格 5 个
@@ -409,7 +409,9 @@ def install_transmute(design):
         if err == E.OK:
             changes, updates = charged
             extra = (trec.get("attr") or {}).get("eq_extra_attr")
-            attr = EQ._normalize_eq_attrs({"eq_extra_attr": copy.deepcopy(extra)} if keep and extra else {}, result)
+            # 穿着的錬成后还穿在身上，装備回数 = 产出的初始回数 − 1（客户端 GetEquippedTimesAfterRecreate）
+            attr = wear.attrs(result, {"eq_extra_attr": copy.deepcopy(extra)} if keep and extra else {},
+                              wear.after_recreate(result) if mode == "worn" else None)
             if mode == "bag":
                 changes += N.grant(conn.state, bag_rules, result, 1, bool(conn.state.get("dungeon_instance")),
                                    attr, equipped(conn))
@@ -479,14 +481,18 @@ def install_backpack(design):
     """旧实现到处调 legacy/items.py 的 grant / take / count / remove / take_slot：换成新实现（modules/backpack.py）。
     items.py 里没换的函数（卖却、移动、拆叠层、石英强化等）也按模块名调这些，所以一起走新规则。
     还留在旧代码里的：星石（每颗独立实例 + 星盘推送，第 3 组）照旧走旧 grant；装备的强化块（attr.enhancement，
-    客户端显示装备回数 / 强化等级要用）由旧 equip 补，2e 迁走。离开探索地自动搬回倉庫是原作者加的，关掉。"""
+    客户端显示装备回数 / 强化等级要用）按原版补（services/equipment.Wear.attrs：已有的回数不动，没有的给表里的初始回数）；
+    旧代码别处（登录时整理背包、拼角色数据）也调 equip._normalize_eq_attrs 补这个块，原来一律写 −1（不限回数），一起换掉。
+    离开探索地自动搬回倉庫是原作者加的，关掉。穿脱装备（33）在新模块。"""
     import equip as EQ
     import handlers as H
     import items as IT
     import quests as Q
     from .ids import C_BACKPACK
     from .modules import backpack as N
-    rules, legacy_grant = N.Rules(design), IT.grant
+    from .services.equipment import Wear
+    rules, legacy_grant, wear = N.Rules(design), IT.grant, Wear(design)
+    EQ._normalize_eq_attrs = lambda attr, tiid=0: wear.attrs(int(tiid or 0), attr)
 
     def eq(conn):
         return N.equipped_slots(conn.state.get("orbments"))
@@ -503,7 +509,7 @@ def install_backpack(design):
         if rules.row(iid).get("_class") == N.STAR:
             return legacy_grant(conn, iid, amount, push, bp, attr)
         if rules.row(iid).get("_class") in N.EQUIP_CLASSES:
-            attr = EQ._normalize_eq_attrs(attr or {}, iid)
+            attr = wear.attrs(iid, attr)
         changes = N.grant(conn.state, rules, iid, amount, bool(conn.state.get("dungeon_instance")), attr, eq(conn))
         IT._acc_loot(conn, "item", iid, amount)          # 副本战利品记账（通关报告用），落盘前记上
         Q.persist(conn)
