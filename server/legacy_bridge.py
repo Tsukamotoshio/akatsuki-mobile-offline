@@ -774,6 +774,8 @@ class LegacyConn(GS.Conn):
             "deployment": lambda: PD.deploy_slots(self),
             "team": lambda: PD.team_order_json(self),
             "save_team": self._save_team,
+            "save_deployment": self._save_deployment,
+            "off_ship": self._off_ship,
             "orbment_resync": self._orbment_resync,
         }
 
@@ -793,6 +795,31 @@ class LegacyConn(GS.Conn):
         if lineup.get("active") and str(rid) in (lineup.get("members") or {}):
             old = PD.role_def(rid, self, uid) or {}
             data.update({k: old[k] for k in ("level", "resume", "attribute", "crafts") if k in old})
+
+    def _save_deployment(self, slots):
+        """旧实现那一份阵形（战斗按它站位）。新人訓練「3人でチームを組む」在旧 266 处理器里保存阵形后判定，照旧。"""
+        import achv
+        import player_data as PD
+        import quests as Q
+        if PD.save_deployment(self, slots):
+            Q.persist(self)
+            try:
+                achv.sync_tutorial(self)
+            except Exception:
+                log.exception("新人訓練判定失败")
+
+    def _off_ship(self, uids):
+        """飞行船船员下船（编成时把船员拖进队伍）。遠征中的不撤。"""
+        import airship as AS
+        import quests as Q
+        busy = [u for u in uids if AS.is_expedition_member(self, u)]
+        if busy:
+            log.warning("遠征中的角色不能下船：%s", ", ".join(busy))
+        drop = [u for u in uids if u not in busy]
+        if drop:
+            AS.drop_crew(self, drop)
+            Q.persist(self)
+            log.info("船员下船：%s", ", ".join(drop))
 
     def _orbment_resync(self):
         """角色有增减后要补发的导力器同步；没有就 None。拼不出来只记日志，不连累角色同步（旧处理器也是这样）。"""
