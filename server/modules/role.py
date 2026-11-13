@@ -16,17 +16,36 @@ select 和 pc 平时相同；选了空套、或旧实现拒绝保存（队员正
   258 保存当前套 [单套 JSON] → 514 [套号] + [存下的那套]（没存成就回原来那套，客户端按它显示）
   263 选套 [套号] → 519 [套号]
 RoleSyncData 的 team_select 从 1 起算（客户端 TeamSelect = team_select - 1，给 0 会越界）。
+
+角色实例的增减（发角色、加複製体、消耗一只）在这里，只改传进来的存档字典 s（键见 services/role_data），
+推送和旧实现的连带动作（成就、等级同步、默认石英）由调用方做。原版规则：
+  - 角色栏：本体和複製体每只占一格，上限 = 50 + 已扩充数（role_max_extra）。满了不发，提示文本 83
+    （General 530 ShowMsg：u32 [530, 文本 id]，客户端 ShowConfirmMsg；PC 版没有这条，旧实现用的触发器 59990 是 PC 补丁，手游没有）。
+    剧情固定加入的角色（story）不查栏位，免得卡主线（2026-11-01 用户定）。
+  - 新获得的本体从干净状态开始：清掉同 uid 残留的等级、潜在力、导力器、穿着的装备、锁定，和按角色记的装备强化。
+    战技的换装按角色组共享（客户端 GetCraft(CraftGroup)），不清。
+  - 已有的角色再获得 → 加複製体（uid role-local-<id>#<序号>，序号 role_dupe_serial 单调递增、不重用）。
+  - 消耗只删指定的那只；本体没了但複製体还在 → 记 role_base_gone，不把複製体升成本体；最后一只没了 → 角色整个移除。
+  - 实例有增减就记 _orbment_dirty：下一次 513 后补发导力器同步（新实例没有导力器条目时客户端面板不切换）。
+推送 561 SyncRole：u32 [561, 来源]（RoleCreateType：1 普通、2 礼物盒、3 掉落——不是 1 的客户端会弹「获得角色」），
+  strs [RoleSyncData JSON，只带变化的实例]，客户端合并进角色表并刷新面板（513 只发「同步完成」事件，面板不刷新）。
+562 RemoveRole、563 LvChange、565 SyncCraft 旧实现从来不发（删角色后整表重发 513），用到时再查格式。
 """
 import json
 
 from ..core.context import utf8_chunks
-from ..ids import C_ORBMENT, C_ROLE, S_ROLE
-from ..services.role_data import RoleData
+from ..ids import C_GENERAL, C_ORBMENT, C_ROLE, S_ROLE
+from ..services.role_data import STARTER_ROLES, RoleData, base_uid, instances, owned_roles
 
 SYNC, EDIT_TEAM, SELECT_TEAM = 257, 258, 263
 SYNC_REPLY, EDIT_TEAM_REPLY, SELECT_TEAM_REPLY = 513, 514, 519
 ORBMENT_SYNC = 512
 TEAM_SETS = 5
+SYNC_ROLE, SHOW_MSG, ROLE_FULL_TEXT = 561, 530, 83
+NORMAL, GIFT_BOX, ITEM_DROP = 1, 2, 3                  # RoleCreateType
+BASE_MAX, EXTRA_MAX = 50, 950
+TEAM_SIZE = 4
+NEW, OWNED, FULL = "new", "owned", "full"
 EMPTY_TEAM = "[[null,null,null,null],[null,null,null,null]]"
 SAVE_KEYS = ("teams",)
 
@@ -117,6 +136,140 @@ def sync_messages(design, state, legacy):
     if orbments is not None:
         msgs += _segment(C_ORBMENT, ORBMENT_SYNC, orbments)
     return teams, msgs
+
+
+def capacity(s):
+    return BASE_MAX + int(s.get("role_max_extra") or 0)
+
+
+def slots_left(s):
+    return max(0, capacity(s) - len(instances(s)))
+
+
+def _dirty(s):
+    s["_orbment_dirty"] = True
+
+
+def _drop(s, keys, *ids):
+    for key in keys:
+        d = s.get(key)
+        if isinstance(d, dict):
+            for i in ids:
+                d.pop(i, None)
+
+
+def _remove_all(lst, value):
+    while isinstance(lst, list) and value in lst:
+        lst.remove(value)
+
+
+def grant(s, rid, story=False):
+    """发一个新角色的本体。已经有了给 OWNED（调用方改加複製体），栏位满给 FULL（什么都不改）。
+    story：剧情固定加入，不查栏位，并编进出战队伍（还有空位的话）。"""
+    owned = s.setdefault("roles_owned", list(STARTER_ROLES))
+    if rid in owned:
+        return OWNED
+    if not story and slots_left(s) <= 0:
+        return FULL
+    mine, overrides = "role-local-%d" % rid, s.setdefault("role_uid_override", {})
+    previous = base_uid(s, rid)
+    for other in [k for k, v in overrides.items() if v == mine]:
+        overrides.pop(other)                             # 觉醒后的旧形态还占着这个 uid：还给它自己的默认 uid
+    overrides.pop(str(rid), None)
+    _drop(s, ("role_lv", "role_attr_bonus", "orbments", "equip_items"), mine, previous)
+    _drop(s, ("equip_lv", "equip_ovr", "role_dupes"), str(rid))
+    _remove_all(s.get("role_base_gone"), str(rid))
+    _remove_all(s.get("role_locked"), mine)
+    for key in ("deploy", "team_sub"):                   # 旧队伍里残留的这个角色先拿掉
+        _remove_all(s.get(key), rid)
+    owned.append(rid)
+    if story:
+        team = s.get("deploy")
+        if team is None:
+            team = s["deploy"] = [r for r in STARTER_ROLES if r in owned]
+        if len(team) < TEAM_SIZE and rid not in team:
+            team.append(rid)
+    _dirty(s)
+    return NEW
+
+
+def add_dupes(s, rid, count=1, uid=None):
+    """给已有的角色加 count 个複製体，栏位不够的部分不加。返回新 uid。
+    uid 给了就都用它（觉醒时旧形态并进已有的新形态，沿用旧形态的 uid）。"""
+    count = min(max(0, int(count)), slots_left(s))
+    added = []
+    for _ in range(count):
+        if uid:
+            new = str(uid)
+        else:
+            s["role_dupe_serial"] = int(s.get("role_dupe_serial") or 0) + 1
+            new = "role-local-%d#%d" % (rid, s["role_dupe_serial"])
+        s.setdefault("role_dupes", {}).setdefault(str(rid), []).append(new)
+        added.append(new)
+    if added:
+        _dirty(s)
+    return added
+
+
+def _forget_instance(s, uid):
+    """实例没了：等级、潜在力、锁定、编成里的 uid。导力器记录留给调用方（解雇要先把石英还回背包）。"""
+    _drop(s, ("role_lv", "role_attr_bonus"), uid)
+    for key in ("role_locked", "deploy_uids", "team_sub_uids"):
+        _remove_all(s.get(key), uid)
+
+
+def _remove_role(s, rid):
+    gone = {base_uid(s, rid)} | set((s.get("role_dupes") or {}).get(str(rid)) or [])
+    for key in ("roles_owned", "deploy", "team_sub"):
+        _remove_all(s.get(key), rid)
+    for key in ("deploy_uids", "team_sub_uids"):
+        if isinstance(s.get(key), list):
+            s[key] = [u for u in s[key] if u not in gone]
+    _drop(s, ("role_dupes", "role_uid_override"), str(rid))
+    _remove_all(s.get("role_base_gone"), str(rid))
+
+
+def consume(s, rid, uid):
+    """消耗一只（训练 / 觉醒素材、解雇），只删 uid 那只。成功给 True。"""
+    dupes = (s.get("role_dupes") or {}).get(str(rid)) or []
+    gone = str(rid) in [str(x) for x in s.get("role_base_gone") or []]
+    if uid and uid in dupes:
+        dupes.remove(uid)
+        _forget_instance(s, uid)
+        if not dupes and gone:
+            _remove_role(s, rid)
+        _dirty(s)
+        return True
+    if not uid or uid != base_uid(s, rid) or gone or rid not in {int(x) for x in owned_roles(s)}:
+        return False
+    _forget_instance(s, uid)
+    if dupes:
+        s.setdefault("role_base_gone", []).append(str(rid))
+    else:
+        s.setdefault("roles_owned", list(STARTER_ROLES))
+        _remove_role(s, rid)
+    _dirty(s)
+    return True
+
+
+def update_message(design, s, uids, source=NORMAL, extra=None):
+    """561：只带 uids 这些实例（键和 513 一样：本体 = 角色 id、複製体 = 1e9 + 序号）。都不在了给 None。"""
+    want, builder, roles = set(uids), RoleData(design), {}
+    for pid, uid, rid in instances(s):
+        if uid in want:
+            data = builder.build(s, rid, uid)
+            if data:
+                if extra:
+                    extra(rid, uid, data)
+                roles[str(pid)] = data
+    if not roles:
+        return None
+    return C_ROLE, [[SYNC_ROLE], [source]], [[json.dumps({"roles_data": roles}, ensure_ascii=False, separators=(",", ":"))]]
+
+
+def full_message():
+    """角色栏满的提示（文本 83「キャラクターの所持数が上限に達しています」）。"""
+    return C_GENERAL, [[SHOW_MSG], [ROLE_FULL_TEXT]], [[]]
 
 
 def register(router):

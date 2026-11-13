@@ -664,24 +664,78 @@ def install_monster_book(design):
 
 
 def install_role(design):
-    """角色同步由新模块拼（modules/role.py）。旧代码发角色、觉醒之后会自己重推一遍同步（handlers.push_role_sync，
-    二十多处调用）：换成用同一个函数拼、直接发出去，不再经 rewrite 改写。"""
+    """角色由新模块管（modules/role.py）：
+    - 同步：旧代码发角色、觉醒之后会自己重推一遍（handlers.push_role_sync，二十多处调用），换成用同一个函数拼、直接发出去；
+    - 单个角色的刷新 561（push_role_update / push_role_update_uid / push_role_got）也由新模块拼；
+    - 角色实例的增减（player_data 的 grant_role / add_role_dupe / consume_role_instance）和栏位满的提示换成新实现。
+      发新角色时旧实现管的连带动作（男女主默认石英、等级同步、成就）还在这里调旧代码。
+    旧代码按模块名调这些函数，换掉模块属性就全换了。GM 工具的批量发角色（grant_roles_bulk）不动。"""
+    import achv
     import handlers as H
+    import player_data as PD
     import quests as Q
     from .modules import role
     from .net.frame import MSG_RPC
     from .net.rpc import Rpc, encode_rpcs
 
+    def quiet(conn):
+        return "push" in vars(conn)                  # 跳过教学时的静默段（finish_quietly 临时换掉了 conn.push）：不推
+
+    def send(conn, msgs):
+        conn.out([(MSG_RPC, encode_rpcs([Rpc.make(index, u32=u32, strs=strs)])) for index, u32, strs in msgs])
+
     def push(conn):
-        if "push" in vars(conn):                     # 跳过教学时的静默段（finish_quietly 临时换掉了 conn.push）：不推
+        if quiet(conn):
             return
         teams, msgs = role.sync_messages(design, conn.state, conn.providers())
         if teams != conn.state.get("teams"):
             conn.state["teams"] = teams
             Q.persist(conn)
-        conn.out([(MSG_RPC, encode_rpcs([Rpc.make(index, u32=u32, strs=strs)])) for index, u32, strs in msgs])
+        send(conn, msgs)
+
+    def push_update(conn, uids, source=role.NORMAL):
+        msg = role.update_message(design, conn.state, uids, source, getattr(conn, "_role_extra", None))
+        if msg and not quiet(conn):
+            send(conn, [msg])
+        return msg is not None
+
+    def notify_full(conn):
+        if not quiet(conn):
+            send(conn, [role.full_message()])
+
+    def grant_role(conn, role_id, join_team=False, push_level=True):
+        rid = int(role_id)
+        result = role.grant(conn.state, rid, story=join_team)
+        if result == role.FULL:
+            log.warning("角色栏已满（%d），不发角色 %d", role.capacity(conn.state), rid)
+            PD.notify_role_full(conn)
+        if result != role.NEW:
+            return False
+        if rid in PD.DEFAULT_SLOT_QUARTZ:            # 男女主设计自带的槽 1 石英补成真实物品
+            try:
+                PD.ensure_default_quartz(conn, [rid])
+            except Exception:
+                log.exception("默认石英补发失败：%d", rid)
+        if push_level:                               # 新角色要有等级实体，否则点训练面板客户端抛 LevelException
+            try:
+                H.push_level_sync(conn)
+            except Exception:
+                log.exception("发角色后推等级同步失败")
+        for hook in (lambda: achv.on_daily(conn, "d_role_get"), lambda: achv.on_role_get(conn, rid)):
+            try:
+                hook()
+            except Exception:
+                log.exception("发角色的成就计数失败")
+        return True
 
     H.push_role_sync = push
+    H.push_role_update = lambda conn, rids: push_update(conn, [PD.base_uid_of(conn, int(r)) for r in rids])
+    H.push_role_update_uid = lambda conn, uid: push_update(conn, [str(uid)])
+    H.push_role_got = lambda conn, rids: push_update(conn, [PD.base_uid_of(conn, int(r)) for r in rids], role.ITEM_DROP)
+    PD.grant_role = grant_role
+    PD.add_role_dupe = lambda conn, rid, count=1, uid=None: role.add_dupes(conn.state, int(rid), count, uid)
+    PD.consume_role_instance = lambda conn, rid, uid: role.consume(conn.state, int(rid), str(uid or ""))
+    PD.notify_role_full = notify_full
 
 
 def add_save_keys(store, keys):

@@ -32,6 +32,12 @@ DUPE_PID_BASE = 1_000_000_000
 SLOTS = 6
 
 
+def owned_roles(state):
+    """拥有的角色 id。没有这个键（新存档）= 只有初始角色；键在但是空列表就是一个都没有。"""
+    owned = state.get("roles_owned")
+    return STARTER_ROLES if owned is None else owned
+
+
 def base_uid(state, rid):
     return (state.get("role_uid_override") or {}).get(str(rid)) or "role-local-%d" % rid
 
@@ -41,7 +47,7 @@ def instances(state):
     gone = {str(r) for r in state.get("role_base_gone") or []}
     dupes = state.get("role_dupes") or {}
     out, n = [], 0
-    for rid in state.get("roles_owned") or STARTER_ROLES:
+    for rid in owned_roles(state):
         rid = int(rid)
         if str(rid) not in gone:
             out.append((rid, base_uid(state, rid), rid))
@@ -119,7 +125,7 @@ class RoleData:
         for a in state.get("avatar_unlock") or []:
             if str(a).lstrip("-").isdigit() and self._avatar_group.get(int(a)) == group:
                 owned.add(int(a))
-        for rid in state.get("roles_owned") or STARTER_ROLES:
+        for rid in owned_roles(state):
             other = self._role.get(int(rid))
             if other and other["_roleGroup"] == group and other["_avatarId"]:
                 owned.add(other["_avatarId"])
