@@ -16,11 +16,17 @@ select 和 pc 平时相同；选了空套、或旧实现拒绝保存（队员正
 这个模块管同步的信封和编成。
 
 上行 PlayerRoleServerCmd(uint cmd, List<uint>, List<string>)；下行 Invoke(uint cmd, List<uint>, List<string>)：
+  （客户端把 List<string> 用逗号拼成一个字符串发上来，uid 列表都要按逗号拆）
   261 训练 strs ["目标 uid,素材 uid,…"]（逗号拼成一个字符串，素材 1 – 5 个）→ 517 [1 成功 / 0 失败]。成功的话，背包变化（素材身上的装备 / 石英放回倉庫）、货币、
       517 之后是整套角色同步（素材没了，客户端按 513 重建角色表）和等级同步（每个角色实例有一条 Level 实体，训练面板按它读等级）。
       规则见 services/role_training、role_growth、craft；同成同败：校验全过才改存档
   262 觉醒 u32 [是否用成功率道具, 1 普通 / 0 究極覺醒] + strs ["目标 uid,素材 uid,…"] → 518 [1 成功 / 0 失败]。校验没过回 0 什么都不动；
       掷骰失败也回 0，但素材和费用已经没了，所以同样补发背包变化、货币、整套角色同步和等级同步。规则见 services/role_advancing
+  264 扩充 [次数] → 520 [新的 max_number]（客户端 MaxNumber = additional + max_number）；失败（BC 不够、到上限）回现在的值。527 AdditionalNumber 不发
+  265 解雇 "uid,uid,…" / 272 全部解雇 "uid,uid,…" → 521 [人数, 退的米拉]；失败回 [0, 0]（不回客户端的解雇界面会一直转圈）。先 513 再 521：
+      客户端收到 521 就按当前角色表重画列表，被解雇的还在表里的话图标会留着、再点它客户端什么都不发
+  270 换装 [装扮 id] + ["uid"] → 528 ["uid"]（先整套角色同步和等级同步，528 一到面板就按 uid 查角色）；没成功也回 528
+  271 图鉴 → 529 ["[角色组, …]"]。规则见 services/role_manage
   257 同步 → 513：先一条片数，再每片一条 [这一片, 编成]；编成（5 套拼成的 JSON 数组）只放在最后一片，其余给空串
   258 保存当前套 [单套 JSON] → 514 [套号] + [存下的那套]（没存成就回原来那套，客户端按它显示）
   263 选套 [套号] → 519 [套号]
@@ -48,6 +54,7 @@ from ..services import bag as B
 from ..services import currency as CUR
 from ..services.role_data import GIFT_BOX, ITEM_DROP, NORMAL, SYNC_ROLE, RoleData, instances, sync_role_message
 from ..services.role_advancing import advance
+from ..services.role_manage import DISBAND_MAX, book, change_avatar, disband, expand
 from ..services.role_training import Failed, train
 from ..services.role_instances import (BASE_MAX, EXTRA_MAX, FULL, NEW, OWNED, TEAM_SIZE, add_dupes, capacity, consume,  # noqa: F401
                                        grant, slots_left)
@@ -64,13 +71,18 @@ COLUMNS, ROWS = 7, 6
 DEFAULT_DEPLOY = [0, 2, 1, 2, 2, 2, 3, 2]             # 先发第 i 个站中间一行第 i 格（旧实现的默认）
 TRAIN, TRAIN_REPLY = 261, 517
 ADVANCE, ADVANCE_REPLY = 262, 518
-SAVE_KEYS = ("teams", "role_luck", "craft_extra")
+EXPAND, EXPAND_REPLY = 264, 520
+DISBAND, DISBAND_REPLY, ALL_DISBAND = 265, 521, 272
+AVATAR, AVATAR_REPLY = 270, 528
+RECORDS, RECORDS_REPLY = 271, 529
+SAVE_KEYS = ("teams", "role_luck", "craft_extra", "role_book")
 # 训练动到的存档键（见 services/role_training）；没有这个键的存档不凭空建。编成的键（deploy 等）旧实现在管：素材不能在编成里，所以不碰
 TRAIN_KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus",
               "role_luck", "role_locked", "orbments", "equip_items", "items",
-              "item_slot_next", "currencies", "craft_swap", "craft_extra")
+              "item_slot_next", "currencies", "craft_swap", "craft_extra", "role_book")
 # 觉醒还动：装备熟练度、装扮收藏、出战 / 替补名单里的角色 id（旧实现也读写这两个键，改的只是旧 id → 新 id）
 ADVANCE_KEYS = ("equip_lv", "equip_ovr", "avatar_unlock", "deploy", "team_sub")
+EXPAND_KEYS = ("currencies", "role_max_extra")
 TRAIN_READ_ONLY = ("deploy_uids", "team_sub_uids")      # 只读来判断素材在不在编成里，不写回
 log = logging.getLogger(__name__)
 
@@ -341,6 +353,88 @@ def register(router):
         ctx.defer(lambda: sync_messages(ctx.design, ctx.session, ctx.legacy, teams)[1])
         ctx.defer(ctx.legacy["level_messages"])
         ctx.defer(lambda: ctx.legacy["advanced"](result) or [])
+
+    @router.route(S_ROLE, EXPAND)
+    def expand_req(ctx, rpc):
+        times = rpc.u32[1][0] if len(rpc.u32) > 1 and rpc.u32[1] else 1
+        max_number, _ = ctx.legacy["capacity"]()
+        work = _work_copy(ctx, EXPAND_KEYS)
+        try:
+            result = expand(work, times)
+        except Failed as e:
+            log.info("扩充角色栏失败：%s", e)
+            return ctx.send(C_ROLE, u32=[[EXPAND_REPLY], [max_number]], strs=[[""]])
+        except Exception:
+            log.exception("扩充角色栏出错")
+            return ctx.send(C_ROLE, u32=[[EXPAND_REPLY], [max_number]], strs=[[""]])
+        for key in EXPAND_KEYS:
+            if key in work:
+                ctx.put(key, work[key])
+        for update in result["updates"]:
+            index, u32, s32, strs = CUR.update_rpc(update)
+            ctx.send(index, u32=u32, s32=s32, strs=strs)
+        ctx.send(C_ROLE, u32=[[EXPAND_REPLY], [max_number + result["capacity"] - capacity(ctx.session)]], strs=[[""]])
+
+    def disband_req(ctx, rpc, limit):
+        uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]
+        work = _work_copy(ctx, TRAIN_READ_ONLY + TRAIN_KEYS)
+        try:
+            result = disband(ctx.design, work, uids, ctx.legacy["behavior"], limit)
+        except Failed as e:
+            log.info("解雇失败：%s（请求 %r）", e, rpc.strs)
+            return ctx.send(C_ROLE, u32=[[DISBAND_REPLY], [0, 0]], strs=[[""]])
+        except Exception:
+            log.exception("解雇出错（请求 %r）", rpc.strs)
+            return ctx.send(C_ROLE, u32=[[DISBAND_REPLY], [0, 0]], strs=[[""]])
+        for key in TRAIN_KEYS:
+            if key in work:
+                ctx.put(key, work[key])
+        ctx.put("_orbment_dirty", True)
+        teams = teams_of(ctx)
+        ctx.put("teams", teams)
+        if result["changes"]:
+            u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
+            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
+        for update in result["updates"]:
+            index, u32, s32, strs = CUR.update_rpc(update)
+            ctx.send(index, u32=u32, s32=s32, strs=strs)
+        ctx.defer(lambda: sync_messages(ctx.design, ctx.session, ctx.legacy, teams)[1])
+        ctx.send(C_ROLE, u32=[[DISBAND_REPLY], [result["count"], result["mira"]]], strs=[[""]])
+        ctx.defer(ctx.legacy["level_messages"])
+        ctx.defer(lambda: ctx.legacy["disbanded"](result) or [])
+
+    router.route(S_ROLE, DISBAND)(lambda ctx, rpc: disband_req(ctx, rpc, DISBAND_MAX))
+    router.route(S_ROLE, ALL_DISBAND)(lambda ctx, rpc: disband_req(ctx, rpc, None))
+
+    @router.route(S_ROLE, AVATAR)
+    def avatar_req(ctx, rpc):
+        avatar = rpc.u32[1][0] if len(rpc.u32) > 1 and rpc.u32[1] else 0
+        uid = rpc.strs[0][0].split(",")[0] if rpc.strs and rpc.strs[0] else ""
+        work = _work_copy(ctx, TRAIN_READ_ONLY + TRAIN_KEYS + ADVANCE_KEYS)
+        try:
+            change_avatar(ctx.design, work, uid, avatar)
+        except Failed as e:
+            log.info("换装失败：%s（请求 %r %r）", e, rpc.u32, rpc.strs)
+            return ctx.send(C_ROLE, u32=[[AVATAR_REPLY], []], strs=[[uid]])
+        except Exception:
+            log.exception("换装出错")
+            return ctx.send(C_ROLE, u32=[[AVATAR_REPLY], []], strs=[[uid]])
+        for key in TRAIN_KEYS + ADVANCE_KEYS:
+            if key in work:
+                ctx.put(key, work[key])
+        ctx.put("_orbment_dirty", True)
+        teams = teams_of(ctx)
+        ctx.put("teams", teams)
+        ctx.defer(lambda: sync_messages(ctx.design, ctx.session, ctx.legacy, teams)[1])
+        ctx.defer(ctx.legacy["level_messages"])
+        ctx.send(C_ROLE, u32=[[AVATAR_REPLY], []], strs=[[uid]])
+
+    @router.route(S_ROLE, RECORDS)
+    def records_req(ctx, rpc):
+        view = dict(ctx.session)
+        groups = book(ctx.design, view)
+        ctx.put("role_book", view["role_book"])
+        ctx.send(C_ROLE, u32=[[RECORDS_REPLY], []], strs=[[json.dumps(groups, separators=(",", ":"))]])
 
     @router.route(S_ROLE, DEPLOY)
     def deploy_req(ctx, rpc):

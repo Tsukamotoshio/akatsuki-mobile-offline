@@ -796,6 +796,7 @@ class LegacyConn(GS.Conn):
             "level_messages": self._level_messages,
             "trained": self._trained,
             "advanced": self._advanced,
+            "disbanded": self._disbanded,
             "after_sync": self._push_star_plates,
             "quartz_upgraded": lambda: self._achv(("bump", "cum_quartz"), ("on_daily", "d_quartz")),
             "slot_unlocked": lambda: self._achv(("bump", "cum_slot_open"),),
@@ -845,6 +846,16 @@ class LegacyConn(GS.Conn):
             A.sync_progress(self)
         except Exception:
             log.exception("觉醒的成就计数失败")
+        Q.persist(self)
+
+    def _disbanded(self, result):
+        """解雇做完后旧实现管的连带：成就进度和存档。"""
+        import achv as A
+        import quests as Q
+        try:
+            A.sync_progress(self)
+        except Exception:
+            log.exception("解雇的成就计数失败")
         Q.persist(self)
 
     def _push_star_plates(self):

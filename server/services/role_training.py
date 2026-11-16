@@ -17,7 +17,7 @@ from . import role_growth as G
 from .bag import Rules
 from .craft import Crafts
 from .role_data import RoleData, base_uid, instances
-from .role_instances import consume
+from .role_instances import consume, remember_groups
 
 BEHAVIOR_EXPEDITION = 15                         # RoleBehavior.Expedition
 
@@ -90,6 +90,7 @@ def train(design, s, target_uid, material_uids, behavior, crafts, rng):
     done = Crafts(design).train(s, group, server, row["_rarity"], row["_avatarId"], G.craft_effects(design, target, materials), rng) \
         if group and server else []
     _, updates = CUR.spend(s, cost) if cost else (True, [])
+    remember_groups(design, s, [by_uid[u] for u in material_uids])
     changes = []
     for uid in material_uids:
         changes += release_gear(design, s, uid)

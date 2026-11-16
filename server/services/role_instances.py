@@ -179,3 +179,36 @@ def transform(s, uid, old_rid, new_rid):
         else:
             overrides[new_key] = uid
     _dirty(s)
+
+
+def carry_over(design, s, old_rid, new_rid):
+    """形态换了（觉醒、着替）之后跟着角色走的按角色 id 记的东西：装备熟练度（equip_lv / equip_ovr）并到新形态、同槽取大
+    （旧形态还有别的实例就留着旧的一份）；走掉的和新来的装扮 id 记进 avatar_unlock（换装按钮靠它，RoleData.avatars）。"""
+    if old_rid == new_rid:
+        return
+    still = any(rid == old_rid for _, _, rid in instances(s))
+    for key in ("equip_lv", "equip_ovr"):
+        table = s.get(key)
+        if not isinstance(table, dict):
+            continue
+        old = table.get(str(old_rid)) if still else table.pop(str(old_rid), None)
+        if not old:
+            continue
+        cur = table.get(str(new_rid)) or []
+        n = max(len(cur), len(old))
+        table[str(new_rid)] = [max(int(cur[i] or 0) if i < len(cur) else 0, int(old[i] or 0) if i < len(old) else 0) for i in range(n)]
+    unlocked = s.setdefault("avatar_unlock", [])
+    for rid in (old_rid, new_rid):
+        avatar = (design.row("role", rid) or {}).get("_avatarId")
+        if avatar and avatar not in [int(x) for x in unlocked]:
+            unlocked.append(avatar)
+
+
+def remember_groups(design, s, rids):
+    """图鉴（role_book）：这些角色的角色组记下来（敌方阵营不算）。角色要离开（被吃掉、被解雇）之前调，这样没开过图鉴也不丢。"""
+    book = {int(g) for g in s.get("role_book") or []}
+    for rid in rids:
+        row = design.row("role", rid)
+        if row and row["_faction"] == 0:
+            book.add(int(row["_roleGroup"]))
+    s["role_book"] = sorted(book)

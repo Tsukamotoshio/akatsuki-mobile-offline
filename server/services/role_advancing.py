@@ -26,7 +26,7 @@ from . import role_growth as G
 from .craft import Crafts
 from .orbment import cost_parts
 from .role_data import RoleData, instances
-from .role_instances import consume, transform
+from .role_instances import carry_over, consume, remember_groups, transform
 from .role_training import BEHAVIOR_EXPEDITION, Failed, release_gear, unit
 
 COND_LEVEL = 1
@@ -37,21 +37,6 @@ def _special_material(design, target_row, row):
         return True
     mine, theirs = target_row["_specialUpgradeMaterialRank"], row["_specialUpgradeMaterialRank"]
     return target_row["_roleGroup"] == row["_roleGroup"] and mine != 0 and theirs != 0 and mine >= theirs
-
-
-def _merge_proficiency(s, old_rid, new_rid):
-    """装备熟练度按角色 id 记：并到新形态，同槽取大。旧形态还有别的实例的话留着旧的一份。"""
-    still = any(rid == old_rid for _, _, rid in instances(s))
-    for key in ("equip_lv", "equip_ovr"):
-        table = s.get(key)
-        if not isinstance(table, dict):
-            continue
-        old = table.get(str(old_rid)) if still else table.pop(str(old_rid), None)
-        if not old:
-            continue
-        cur = table.get(str(new_rid)) or []
-        n = max(len(cur), len(old))
-        table[str(new_rid)] = [max(int(cur[i] or 0) if i < len(cur) else 0, int(old[i] or 0) if i < len(old) else 0) for i in range(n)]
 
 
 def advance(design, s, target_uid, material_uids, special, behavior, crafts, rng=_random, roll=None):
@@ -116,6 +101,7 @@ def advance(design, s, target_uid, material_uids, special, behavior, crafts, rng
         if not taken:
             raise RuntimeError("物品 %d 校验过了却扣不掉" % i)
         changes += more
+    remember_groups(design, s, [m["id"] for m in materials])
     for m in materials:
         changes += release_gear(design, s, m["uid"])
         if not consume(s, m["id"], m["uid"]):
@@ -127,12 +113,7 @@ def advance(design, s, target_uid, material_uids, special, behavior, crafts, rng
             done = Crafts(design).train(s, group, server, new_row["_rarity"], new_row["_avatarId"], same, rng)
         transform(s, target_uid, old_rid, plan["id"])
         if plan["id"] != old_rid:
-            _merge_proficiency(s, old_rid, plan["id"])
-            unlocked = s.setdefault("avatar_unlock", [])
-            for rid in (old_rid, plan["id"]):
-                avatar = design.row("role", rid)["_avatarId"]
-                if avatar and avatar not in [int(x) for x in unlocked]:
-                    unlocked.append(avatar)
+            carry_over(design, s, old_rid, plan["id"])
         s.setdefault("role_lv", {})[target_uid] = {"lv": plan["level"], "xp": 0}
         if plan["luck"]:
             s.setdefault("role_luck", {})[target_uid] = plan["luck"]
