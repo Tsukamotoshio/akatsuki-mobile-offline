@@ -21,8 +21,18 @@ CalcSpecialAdvancingResult / CalcAdvancingExtraChance，Level.CalcNewLv），点
 ★8 不能普通觉醒：301 个 ★8 角色的 _next 是自己，而客户端对 ★8 的素材个数给 0 并记一条警告，说明没有这个入口；
   advancing 对「普通觉醒、形态不变」返回 None。★8 的特殊觉醒是有的。
 upgrade 行的条件（_condition1 / _param1）不在这里，由调用方检查。
+
+训练里素材的其余效果（客户端预览只算上面的经验、钱、运气，这些客户端点确认之前只弹确认框，结果在服务器；规则出处见文本 4048 / 2000845 / 2000846，
+客户端 TrainingRule 的筛选和 RoleUtil.AttrBonusUpgradeSimulation）：
+  - 素材自带的潜在力（attr_bonus）全部转给目标；素材的 _catalyst 带标志 8 的，再按它的 _attrBonusGroup 掷骰：role_attribute_bonus 那一行
+    _diceCount 次，每次在行里的属性随机挑一项（已到上限的跳过，不占次数），加 _point；最后每项钳到 role_attribute_bonus_rule 的 _maxPoint（超出的丢掉）。
+  - 战技：和目标同角色组、或标志 2 的素材 → 随机一个战技 +1；标志 4 的素材 → 开启指挥技能，没有可开的 30% 战技 +1（services/craft）。
+  - 角色能不能当训练素材：role._consumeContext → role_consume_context._flags 的第 CONSUME_TRAIN 位（没有这一行 = 都不行）。
 """
 LUCK_MAX, CHANCE_MAX, CATALYST_ANY = 100, 100, 1
+CATALYST_CRAFT, CATALYST_AURA, CATALYST_ATTR = 2, 4, 8                 # role._catalyst 的标志位：1 觉醒万能素材（上面）
+CONSUME_DISBAND, CONSUME_ADVANCE, CONSUME_TRAIN, CONSUME_INSTRUCT = 0, 1, 2, 3   # role_consume_context._flags 的位
+TRAINING_MATERIALS_MAX = 5
 NORMAL_MATERIALS = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 5, 7: 5}
 _training_index = {}
 
@@ -122,3 +132,49 @@ def advancing(design, target, materials, special=False):
             "cost": upgrade["_cost"],
             "ready": target["level"] == design.row("level", row["_levelGroup"])["_lvMax"],
             "required": count, "required_rarity": rarity}
+
+
+def consumable(design, row, kind):
+    """role 行能不能当这类素材（CONSUME_DISBAND / ADVANCE / TRAIN / INSTRUCT）。"""
+    ctx = design.row("role_consume_context", row["_consumeContext"])
+    flags = ctx["_flags"] if ctx else ()
+    return kind < len(flags) and bool(flags[kind])
+
+
+def craft_effects(design, target, materials):
+    """训练的战技效果，每个素材按顺序一项：[ "upgrade" / "aura" ]（services/craft.Crafts.train 的参数）。"""
+    group, out = _role(design, target)["_roleGroup"], []
+    for m in materials:
+        row = _role(design, m)
+        if not row:
+            continue
+        if row["_catalyst"] & CATALYST_AURA:
+            out.append("aura")
+        if row["_roleGroup"] == group or row["_catalyst"] & CATALYST_CRAFT:
+            out.append("upgrade")
+    return out
+
+
+def _bonus_limits(design):
+    return {r["_attrID"]: r["_maxPoint"] for r in design.table("role_attribute_bonus_rule").values()}
+
+
+def bonus_after(design, bonus, materials, rng):
+    """潜在力：{属性 id: 点数}。bonus 是目标现有的，materials 每项 {"id", "bonus"}。返回新字典（不改传入的）。"""
+    limits, total = _bonus_limits(design), {int(a): int(p) for a, p in (bonus or {}).items()}
+    for m in materials:
+        for attr, points in (m.get("bonus") or {}).items():
+            total[int(attr)] = total.get(int(attr), 0) + int(points)
+    for m in materials:
+        row = _role(design, m)
+        group = design.row("role_attribute_bonus", row["_attrBonusGroup"]) if row and row["_catalyst"] & CATALYST_ATTR else None
+        if not group:
+            continue
+        table = {group["_attrID_%d" % i]: group["_point_%d" % i] for i in range(1, 11) if group["_attrID_%d" % i]}
+        attrs, dice = list(table), group["_diceCount"]
+        while dice > 0 and attrs:
+            attr = attrs.pop(rng.randrange(len(attrs)))
+            if total.get(attr, 0) < limits.get(attr, 1 << 30):
+                total[attr] = total.get(attr, 0) + table[attr]
+                dice -= 1
+    return {a: min(p, limits.get(a, 1 << 30)) for a, p in total.items() if p > 0}

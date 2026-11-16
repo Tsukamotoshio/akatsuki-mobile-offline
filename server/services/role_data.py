@@ -4,7 +4,7 @@
   roles_owned [角色 id]（没有这个键 = 只有初始角色 201）
   role_dupes {角色: [複製体 uid]}、role_base_gone [本体已解雇、只剩複製体的角色]、role_uid_override {角色: 本体 uid}
   role_lv {实例 uid: {"lv", "xp"}}（很老的存档按角色 id 记，只对本体回退读）
-  role_locked [实例 uid]、role_attr_bonus {实例 uid: {属性: 点数}}
+  role_locked [实例 uid]、role_attr_bonus {实例 uid: {属性: 点数}}、role_luck {实例 uid: 运气}
   equip_lv / equip_ovr {角色: [武器, 防具]}（按角色 id，不按实例）、equip_items {实例 uid: {装备类型: 物品}}
   orbments {实例 uid: {"ranks": {槽: 等级}, "master_iid", "iids": {槽: 石英}}}
   avatar_lv {换装 id: 衣装等级}、avatar_unlock [换装 id]
@@ -22,7 +22,7 @@ RoleData 的字段（客户端 RoleData；缺的字段客户端用默认值）�
   quartz：[主石英, 槽 1 … 6]，默认 _defaultMasterQuartz + _slotDefaultQuartzs，装过的按存档（0 = 拔掉了，不回默认）。
     [0] 不是 0 客户端就当成装了核心回路。
   avatar：角色有换装（_avatarId）时，同一角色组可用的换装 {换装 id: 衣装等级} = 拥有的角色的换装 ∪ avatar_unlock。
-  attr_bonus（潜在力）、locked：按实例 uid。faction 恒 0。
+  attr_bonus（潜在力）、luck（运气，训练加）、locked：按实例 uid。faction 恒 0。
 behavior（飞行船船员 / 编队状态）不在这里，由调用方补。
 """
 import json
@@ -143,6 +143,9 @@ class RoleData:
             out["equipment_item"] = worn
         if row["_avatarId"]:
             out["avatar"] = self.avatars(state, row)
+        luck = int((state.get("role_luck") or {}).get(uid) or 0)
+        if luck:
+            out["luck"] = luck
         bonus = (state.get("role_attr_bonus") or {}).get(uid)
         if bonus:
             out["attr_bonus"] = {str(k): int(v) for k, v in bonus.items()}

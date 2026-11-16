@@ -1,4 +1,5 @@
 """角色养成的计算（services/role_growth.py）：升级、训练的经验和费用、运气、觉醒成功率和结果。手写的小表。"""
+import copy
 import os
 import sys
 
@@ -7,11 +8,12 @@ from server.services import role_growth as G                       # noqa: E402
 
 
 def role(rid, group, level_group, rarity=4, nxt=0, request=0, special=0, special_request=0, training=1, bonus=10,
-         catalyst=0, special_num=1, special_rank=6):
+         catalyst=0, special_num=1, special_rank=6, consume=1, bonus_group=0):
     return {"_id": rid, "_roleGroup": group, "_levelGroup": level_group, "_rarity": rarity, "_next": nxt,
             "_upgradeRequest": request, "_specialNext": special, "_specialUpgradeRequest": special_request,
             "_trainingGroup": training, "_upgradeBonusChance": bonus, "_catalyst": catalyst,
-            "_specialCatalystNum": special_num, "_specialCatalystRank": special_rank}
+            "_specialCatalystNum": special_num, "_specialCatalystRank": special_rank,
+            "_consumeContext": consume, "_attrBonusGroup": bonus_group}
 
 
 class Design:
@@ -38,7 +40,20 @@ class Design:
             role(605, 600, 1, bonus=30, catalyst=17),
             role(804, 800, 1, rarity=8, nxt=804, request=9001),    # 下一形态是自己
             role(900, 0, 0, rarity=0),                             # 占位行：没有等级组
+            role(21, 21, 1, catalyst=8, bonus_group=2, consume=7),     # 紫咪西：潜在力 1 点；不能训练的素材（consume 7 = 解雇 + 训练... 见下）
+            role(91, 91, 1, catalyst=2),                           # 火焰咪西：战技
+            role(41, 41, 1, catalyst=4),                           # 水蓝咪西：指挥技能
+            role(1, 1, 1, consume=0),                              # 什么都不能当素材
         )},
+        "role_consume_context": {0: {"_flags": [False] * 4}, 1: {"_flags": [True] * 4}, 2: {"_flags": [True, False, False, False]},
+                                 6: {"_flags": [True, True, False, False]}, 7: {"_flags": [True, False, True, False]}},
+        "role_attribute_bonus": {2: {"_diceCount": 1, "_attrID_1": 2, "_point_1": 1, "_attrID_2": 6, "_point_2": 1, "_attrID_3": 7,
+                                     "_point_3": 1, **{"_attrID_%d" % i: 0 for i in range(4, 11)},
+                                     **{"_point_%d" % i: 0 for i in range(4, 11)}},
+                                 5: {"_diceCount": 5, "_attrID_1": 2, "_point_1": 10, "_attrID_2": 4, "_point_2": 10,
+                                     **{"_attrID_%d" % i: 0 for i in range(3, 11)}, **{"_point_%d" % i: 0 for i in range(3, 11)}}},
+        "role_attribute_bonus_rule": {1: {"_attrID": 2, "_maxPoint": 99}, 2: {"_attrID": 4, "_maxPoint": 15}, 3: {"_attrID": 6, "_maxPoint": 99},
+                                      4: {"_attrID": 7, "_maxPoint": 99}},
         "role_training": {1: {"_group": 1, "_lv": 1, "_xp": 150, "_currency_type": 16, "_currency_amount": 40},
                           2: {"_group": 1, "_lv": 2, "_xp": 400, "_currency_type": 16, "_currency_amount": 90},
                           3: {"_group": 2, "_lv": 1, "_xp": 30, "_currency_type": 36, "_currency_amount": 5}},
@@ -99,3 +114,37 @@ def test_advancing_chance_result_and_requirements():
     assert G.advancing(D, unit(804, 4), []) is None                             # 普通觉醒、形态不变：不开放
     assert [G.required_materials({"_rarity": n}) for n in range(9)] == [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (5, 6),
                                                                        (5, 7), (0, 8)]
+
+
+class Seq:
+    """randrange 按给的顺序返回下标（超出就取第一个）。"""
+    def __init__(self, *picks):
+        self.picks = list(picks)
+
+    def randrange(self, n):
+        return self.picks.pop(0) if self.picks else 0
+
+
+def test_consumable_reads_the_consume_context_flags():
+    assert G.consumable(D, D.row("role", 104), G.CONSUME_TRAIN)                     # 上下文 1：全能
+    assert not G.consumable(D, D.row("role", 1), G.CONSUME_TRAIN)                    # 上下文 0：什么都不行
+    assert G.consumable(D, D.row("role", 21), G.CONSUME_TRAIN) and not G.consumable(D, D.row("role", 21), G.CONSUME_ADVANCE)
+    assert not G.consumable(D, {"_consumeContext": 99}, G.CONSUME_DISBAND)           # 没有这一行：不行
+
+
+def test_craft_effects_follow_the_same_group_and_the_catalyst_flags():
+    base = unit(104)
+    assert G.craft_effects(D, base, [unit(104), unit(105), unit(204)]) == ["upgrade", "upgrade"]     # 同角色组（觉醒后的形态也算）
+    assert G.craft_effects(D, base, [unit(91), unit(41), unit(21)]) == ["upgrade", "aura"]            # 火焰：战技；水蓝：指挥；紫：都不是
+    assert G.craft_effects(D, unit(41), [unit(41)]) == ["aura", "upgrade"]                            # 水蓝训练水蓝：两样都有
+
+
+def test_bonus_transfers_from_materials_and_rolls_dice_for_the_catalyst_group():
+    mine, mats = {2: 10}, [dict(unit(204), bonus={2: 5, 4: 3}), dict(unit(21), bonus={2: 1})]
+    before = copy.deepcopy((mine, mats))
+    assert G.bonus_after(D, mine, mats, Seq(1)) == {2: 16, 4: 3, 6: 1}
+    assert (mine, mats) == before                                                        # 传进来的不被改                # 10 + 5 + 1，再掷骰（第 2 项 = 属性 6）+1
+    assert G.bonus_after(D, {}, [unit(204)], Seq()) == {}                                # 什么都没有
+    assert G.bonus_after(D, {4: 14}, [dict(unit(204), bonus={4: 9})], Seq()) == {4: 15}  # 超出上限（属性 4 上限 15）的丢掉
+    # 骰子不落在已到上限的属性上、也不占次数：属性 2 到顶了，唯一能加的是 6
+    assert G.bonus_after(D, {2: 99}, [unit(21)], Seq(0, 0)) == {2: 99, 6: 1}

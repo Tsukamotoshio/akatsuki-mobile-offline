@@ -20,6 +20,12 @@ def utf8_chunks(text):
     return chunks or [""]
 
 
+class _Later:
+    """提交之后才拼的消息（见 Ctx.defer）。"""
+    def __init__(self, fn):
+        self.fn = fn
+
+
 @dataclass
 class Ctx:
     """一次请求能用的东西。
@@ -40,6 +46,12 @@ class Ctx:
 
     def send(self, index, u32=(), u64=(), s32=(), strs=()):
         self.out.append(Rpc.make(index, u32, u64, s32, strs))
+
+    def defer(self, fn):
+        """排一段要等提交之后才拼的消息：fn() 返回 [(模块哈希, u32, strs)]（可以空）。旧实现的函数读的是会话状态，
+        在这里拼就能看到这次请求提交后的样子；顺序和别的 send 一样（排在哪就发在哪）。出错只记日志，别的消息照发。
+        fn 也可以拿来做提交后的善后（返回空列表）。"""
+        self.out.append(_Later(fn))
 
     def emit(self, name, **data):
         """发事件（见 core/events.py）。订阅者在同一个事务里执行。"""
@@ -65,11 +77,22 @@ class Ctx:
     def commit(self):
         """只写回内容真的变了的键；没变就不落盘。落盘出错只记日志（应答照发，下一次落盘会补上）。"""
         changed = {k: v for k, v in self._work.items() if self.session.get(k) != v}
-        if not changed:
-            return
-        self.session.update(changed)
-        if self.store:
-            try:
-                self.store.save(self.session)
-            except Exception:
-                log.exception("存档失败")
+        if changed:
+            self.session.update(changed)
+            if self.store:
+                try:
+                    self.store.save(self.session)
+                except Exception:
+                    log.exception("存档失败")
+        if any(isinstance(o, _Later) for o in self.out):
+            self.out = [m for o in self.out for m in self._resolve(o)]
+
+    @staticmethod
+    def _resolve(item):
+        if not isinstance(item, _Later):
+            return [item]
+        try:
+            return [Rpc.make(index, u32=u32, strs=strs) for index, u32, strs in item.fn()]
+        except Exception:
+            log.exception("提交后的消息拼不出来")
+            return []

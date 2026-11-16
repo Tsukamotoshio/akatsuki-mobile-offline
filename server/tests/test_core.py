@@ -60,3 +60,20 @@ def test_business_day_turns_at_jst_six():
     assert str(business_day(datetime(2026, 11, 3, 5, 59, tzinfo=JST))) == "2026-11-02"
     assert str(business_day(datetime(2026, 11, 3, 6, 0, tzinfo=JST))) == "2026-11-03"
     assert str(business_day(datetime(2026, 11, 2, 21, 0, tzinfo=timezone.utc))) == "2026-11-03"   # = JST 06:00
+
+
+def test_deferred_messages_are_built_after_the_commit_in_order(caplog):
+    r, session = Router(), {"n": 1}
+
+    @r.route(MOD, 5)
+    def handler(c, q):
+        c.send(REPLY, u32=[[1], []])
+        c.put("n", 2)
+        c.defer(lambda: [(REPLY, [[2], [c.session["n"]]], [])])         # 提交之后才拼：看到的是新状态
+        c.defer(lambda: 1 / 0)                                          # 拼不出来：只丢它自己
+        c.defer(lambda: [])
+        c.send(REPLY, u32=[[3], []])
+
+    out = r.dispatch(Ctx(FixedClock(datetime(2026, 11, 3, tzinfo=timezone.utc)), session), Rpc.make(MOD, u32=[[5], []]))
+    assert [m.u32[0][0] for m in out] == [1, 2, 3] and out[1].u32[1] == (2,) and session["n"] == 2
+    assert "拼不出来" in caplog.text

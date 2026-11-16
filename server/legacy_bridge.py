@@ -19,6 +19,7 @@ from .save import Store
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "legacy"))
 import game_server as GS                                              # noqa: E402
 from . import rewrite as RW                                           # noqa: E402
+from .services.craft import apply_extra                               # noqa: E402
 
 log = logging.getLogger(__name__)
 # 会话状态锁（离线只有一个玩家，一把就够）：请求处理（会话层）、旧代码的定时器回调、GM 命令排队执行，
@@ -783,7 +784,7 @@ class LegacyConn(GS.Conn):
 
         return {
             "role_extra": self._role_extra,
-            "craft_data": lambda: PD.craft_data(self),
+            "craft_data": lambda: apply_extra(PD.craft_data(self), state),
             "capacity": capacity,
             "deployment": lambda: PD.deploy_slots(self),
             "team": lambda: PD.team_order_json(self),
@@ -791,10 +792,47 @@ class LegacyConn(GS.Conn):
             "save_deployment": self._save_deployment,
             "off_ship": self._off_ship,
             "orbment_resync": self._orbment_resync,
+            "behavior": self._behavior,
+            "level_messages": self._level_messages,
+            "trained": self._trained,
             "after_sync": self._push_star_plates,
             "quartz_upgraded": lambda: self._achv(("bump", "cum_quartz"), ("on_daily", "d_quartz")),
             "slot_unlocked": lambda: self._achv(("bump", "cum_slot_open"),),
         }
+
+    def _behavior(self, uid, rid):
+        """角色实例现在的 RoleBehavior id（0 = 空闲；编成 2 / 3、舱室 11、生产 12、遠征 15）。"""
+        import airship as AS
+        import player_data as PD
+        is_dupe = PD.uid_index(self).get(uid, (rid, "#" in uid))[1]          # 按「是不是本体那一行」，uid 里有 # 的可能是抽卡首只
+        info = AS.behavior_info(self, uid, rid, is_dupe)
+        return int(info["id"]) if info else 0
+
+    def _level_messages(self):
+        """等级同步 512（玩家、游击士、每个角色实例一条 Level 实体，旧处理器拼）：让它推进一个临时的收集器，原样取回。"""
+        import handlers as H
+        got = []
+        self.push = lambda index, uint32=None, uint64=None, sint32=None, strings=None: got.append((index, uint32 or [], strings or []))
+        try:
+            H.h_level(self, [[256]], [], [], [])
+        finally:
+            del self.push                            # 回到类上的 push
+        return got
+
+    def _trained(self, result):
+        """训练做完后旧实现管的连带：成就计数（训练次数、用咪西训练、角色升级）和存档。"""
+        import achv as A
+        import quests as Q
+        try:
+            A.on_train(self)
+            if any(rid in A._mishi_roles() for _, rid in result["consumed"]):
+                A.on_train_use_mishi(self)
+            if result["level"] > result["old_level"]:
+                A.on_role_levelup(self, result["id"], result["level"] - result["old_level"], result["level"])
+            A.sync_progress(self)
+        except Exception:
+            log.exception("训练的成就计数失败")
+        Q.persist(self)
 
     def _push_star_plates(self):
         """星盘（メディカルクォーツ）没有自己的同步请求，旧实现在导力器同步之后推。"""
