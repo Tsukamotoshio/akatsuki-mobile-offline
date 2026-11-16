@@ -795,6 +795,7 @@ class LegacyConn(GS.Conn):
             "behavior": self._behavior,
             "level_messages": self._level_messages,
             "trained": self._trained,
+            "advanced": self._advanced,
             "after_sync": self._push_star_plates,
             "quartz_upgraded": lambda: self._achv(("bump", "cum_quartz"), ("on_daily", "d_quartz")),
             "slot_unlocked": lambda: self._achv(("bump", "cum_slot_open"),),
@@ -832,6 +833,18 @@ class LegacyConn(GS.Conn):
             A.sync_progress(self)
         except Exception:
             log.exception("训练的成就计数失败")
+        Q.persist(self)
+
+    def _advanced(self, result):
+        """觉醒做完后旧实现管的连带：新人訓練 48「キャラクター覚醒をする」要累计觉醒次数（成功才算），成就进度，存档。"""
+        import achv as A
+        import quests as Q
+        try:
+            if result["ok"]:
+                A.bump(self, "cum_awaken", 1)
+            A.sync_progress(self)
+        except Exception:
+            log.exception("觉醒的成就计数失败")
         Q.persist(self)
 
     def _push_star_plates(self):

@@ -33,7 +33,7 @@ def test_new_role_starts_clean():
     s = {"roles_owned": [201], "role_lv": {old: {"lv": 30}, "role-local-302#5": {"lv": 9}}, "role_attr_bonus": {old: {"21": 8}},
          "orbments": {old: {"master_iid": 1}}, "equip_items": {old: {"1": {"iid": 2}}}, "equip_lv": {"302": [3, 3]},
          "equip_ovr": {"302": [1, 2]}, "role_dupes": {"302": ["stale"]}, "role_base_gone": ["302"],
-         "role_locked": [old], "role_uid_override": {"302": "role-local-302#5", "301": old}, "deploy": [201, 302]}
+         "role_locked": [old], "role_uid_override": {"302": "role-local-302#5"}, "deploy": [201, 302]}
     assert N.grant(s, 302) == N.NEW
     assert s["role_lv"] == {} and s["role_attr_bonus"] == s["orbments"] == s["equip_items"] == {}
     assert s["equip_lv"] == s["equip_ovr"] == s["role_dupes"] == {} and s["role_base_gone"] == [] and s["role_locked"] == []

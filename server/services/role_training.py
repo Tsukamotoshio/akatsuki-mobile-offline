@@ -39,7 +39,7 @@ def release_gear(design, s, uid):
     return changes
 
 
-def _unit(design, builder, s, uid, rid):
+def unit(design, builder, s, uid, rid):
     """一个角色实例的现状。等级钳到等级组的范围（和同步给客户端的一样）。"""
     table = s.get("role_lv") or {}
     rec = table.get(uid)
@@ -75,8 +75,8 @@ def train(design, s, target_uid, material_uids, behavior, crafts, rng):
         if not G.consumable(design, row, G.CONSUME_TRAIN):
             raise Failed("素材 %s 不能用来训练" % uid)
     builder = RoleData(design)
-    target = _unit(design, builder, s, target_uid, by_uid[target_uid])
-    materials = [_unit(design, builder, s, uid, by_uid[uid]) for uid in material_uids]
+    target = unit(design, builder, s, target_uid, by_uid[target_uid])
+    materials = [unit(design, builder, s, uid, by_uid[uid]) for uid in material_uids]
     result = G.training(design, target, materials)
     if result is None:
         raise Failed("目标角色不能训练")

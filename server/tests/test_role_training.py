@@ -23,7 +23,8 @@ def role(rid, group, training=1, catalyst=0, consume=1, bonus_group=0, craft_gro
     return {"_id": rid, "_roleGroup": group, "_levelGroup": 1, "_rarity": 4, "_trainingGroup": training, "_catalyst": catalyst,
             "_consumeContext": consume, "_attrBonusGroup": bonus_group, "_craftGroup": craft_group, "_avatarId": 0, "_orbment": 0,
             "_weapon": 0, "_armor": 0, "_next": 0, "_upgradeRequest": 0, "_specialNext": 0, "_specialUpgradeRequest": 0,
-            "_upgradeBonusChance": 0, "_specialCatalystNum": 0, "_specialCatalystRank": 0}
+            "_upgradeBonusChance": 0, "_specialCatalystNum": 0, "_specialCatalystRank": 0, "_specialUpgradeRoles": "",
+            "_specialUpgradeMaterialRank": 0}
 
 
 TABLES = {

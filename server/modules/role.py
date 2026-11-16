@@ -19,6 +19,8 @@ select 和 pc 平时相同；选了空套、或旧实现拒绝保存（队员正
   261 训练 strs ["目标 uid,素材 uid,…"]（逗号拼成一个字符串，素材 1 – 5 个）→ 517 [1 成功 / 0 失败]。成功的话，背包变化（素材身上的装备 / 石英放回倉庫）、货币、
       517 之后是整套角色同步（素材没了，客户端按 513 重建角色表）和等级同步（每个角色实例有一条 Level 实体，训练面板按它读等级）。
       规则见 services/role_training、role_growth、craft；同成同败：校验全过才改存档
+  262 觉醒 u32 [是否用成功率道具, 1 普通 / 0 究極覺醒] + strs ["目标 uid,素材 uid,…"] → 518 [1 成功 / 0 失败]。校验没过回 0 什么都不动；
+      掷骰失败也回 0，但素材和费用已经没了，所以同样补发背包变化、货币、整套角色同步和等级同步。规则见 services/role_advancing
   257 同步 → 513：先一条片数，再每片一条 [这一片, 编成]；编成（5 套拼成的 JSON 数组）只放在最后一片，其余给空串
   258 保存当前套 [单套 JSON] → 514 [套号] + [存下的那套]（没存成就回原来那套，客户端按它显示）
   263 选套 [套号] → 519 [套号]
@@ -45,6 +47,7 @@ from ..ids import C_BACKPACK, C_GENERAL, C_ORBMENT, C_ROLE, S_ROLE
 from ..services import bag as B
 from ..services import currency as CUR
 from ..services.role_data import GIFT_BOX, ITEM_DROP, NORMAL, SYNC_ROLE, RoleData, instances, sync_role_message
+from ..services.role_advancing import advance
 from ..services.role_training import Failed, train
 from ..services.role_instances import (BASE_MAX, EXTRA_MAX, FULL, NEW, OWNED, TEAM_SIZE, add_dupes, capacity, consume,  # noqa: F401
                                        grant, slots_left)
@@ -60,11 +63,14 @@ ON_OFF_SHIP_REPLY, SET_LOCKED_REPLY, DEPLOY_REPLY = 515, 516, 522
 COLUMNS, ROWS = 7, 6
 DEFAULT_DEPLOY = [0, 2, 1, 2, 2, 2, 3, 2]             # 先发第 i 个站中间一行第 i 格（旧实现的默认）
 TRAIN, TRAIN_REPLY = 261, 517
+ADVANCE, ADVANCE_REPLY = 262, 518
 SAVE_KEYS = ("teams", "role_luck", "craft_extra")
 # 训练动到的存档键（见 services/role_training）；没有这个键的存档不凭空建。编成的键（deploy 等）旧实现在管：素材不能在编成里，所以不碰
 TRAIN_KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus",
               "role_luck", "role_locked", "orbments", "equip_items", "items",
               "item_slot_next", "currencies", "craft_swap", "craft_extra")
+# 觉醒还动：装备熟练度、装扮收藏、出战 / 替补名单里的角色 id（旧实现也读写这两个键，改的只是旧 id → 新 id）
+ADVANCE_KEYS = ("equip_lv", "equip_ovr", "avatar_unlock", "deploy", "team_sub")
 TRAIN_READ_ONLY = ("deploy_uids", "team_sub_uids")      # 只读来判断素材在不在编成里，不写回
 log = logging.getLogger(__name__)
 
@@ -241,6 +247,11 @@ def full_message():
     return C_GENERAL, [[SHOW_MSG], [ROLE_FULL_TEXT]], [[]]
 
 
+def _work_copy(ctx, keys):
+    """这次请求要改的存档键的副本（会话里有的才拷）。不走 ctx.state：它的工作副本出错时也会被提交，这里要成功了才 ctx.put。"""
+    return {k: copy.deepcopy(ctx.session[k]) for k in keys if k in ctx.session}
+
+
 def register(router):
     def teams_of(ctx):
         return load_teams(ctx.state("teams"), ctx.legacy["team"](), ctx.legacy["deployment"]())
@@ -272,8 +283,7 @@ def register(router):
     @router.route(S_ROLE, TRAIN)
     def train_req(ctx, rpc):
         uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]   # 客户端把 uid 列表用逗号拼成一个字符串
-        work = {k: copy.deepcopy(ctx.session[k]) for k in TRAIN_READ_ONLY if k in ctx.session}
-        work.update({k: ctx.state(k) for k in TRAIN_KEYS if k in ctx.session})
+        work = _work_copy(ctx, TRAIN_READ_ONLY + TRAIN_KEYS)
         try:
             result = train(ctx.design, work, uids[0] if uids else "", uids[1:], ctx.legacy["behavior"], ctx.legacy["craft_data"](), random)
         except Failed as e:
@@ -298,6 +308,39 @@ def register(router):
         ctx.defer(lambda: sync_messages(ctx.design, ctx.session, ctx.legacy, teams)[1])
         ctx.defer(ctx.legacy["level_messages"])
         ctx.defer(lambda: ctx.legacy["trained"](result) or [])
+
+    @router.route(S_ROLE, ADVANCE)
+    def advance_req(ctx, rpc):
+        flags = list(rpc.u32[1]) if len(rpc.u32) > 1 else []
+        if len(flags) < 2:                                  # 参数不全：不猜是普通还是特殊
+            log.info("觉醒失败：参数不全 %r", rpc.u32)
+            return ctx.send(C_ROLE, u32=[[ADVANCE_REPLY], [0]], strs=[[""]])
+        uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]
+        work = _work_copy(ctx, TRAIN_READ_ONLY + TRAIN_KEYS + ADVANCE_KEYS)
+        try:
+            result = advance(ctx.design, work, uids[0] if uids else "", uids[1:], not flags[1], ctx.legacy["behavior"], ctx.legacy["craft_data"]())
+        except Failed as e:
+            log.info("觉醒失败：%s（请求 %r）", e, rpc.strs)
+            return ctx.send(C_ROLE, u32=[[ADVANCE_REPLY], [0]], strs=[[""]])
+        except Exception:
+            log.exception("觉醒出错（请求 %r）", rpc.strs)
+            return ctx.send(C_ROLE, u32=[[ADVANCE_REPLY], [0]], strs=[[""]])
+        for key in TRAIN_KEYS + ADVANCE_KEYS:
+            if key in work:
+                ctx.put(key, work[key])
+        ctx.put("_orbment_dirty", True)
+        teams = teams_of(ctx)
+        ctx.put("teams", teams)
+        if result["changes"]:
+            u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
+            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
+        for update in result["updates"]:
+            index, u32, s32, strs = CUR.update_rpc(update)
+            ctx.send(index, u32=u32, s32=s32, strs=strs)
+        ctx.send(C_ROLE, u32=[[ADVANCE_REPLY], [1 if result["ok"] else 0]], strs=[[""]])
+        ctx.defer(lambda: sync_messages(ctx.design, ctx.session, ctx.legacy, teams)[1])
+        ctx.defer(ctx.legacy["level_messages"])
+        ctx.defer(lambda: ctx.legacy["advanced"](result) or [])
 
     @router.route(S_ROLE, DEPLOY)
     def deploy_req(ctx, rpc):

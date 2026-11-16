@@ -52,11 +52,12 @@ def grant(s, rid, story=False):
     if not story and slots_left(s) <= 0:
         return FULL
     mine, overrides = "role-local-%d" % rid, s.setdefault("role_uid_override", {})
-    previous = base_uid(s, rid)
-    for other in [k for k, v in overrides.items() if v == mine]:
-        overrides.pop(other)                             # 觉醒后的旧形态还占着这个 uid：还给它自己的默认 uid
-    overrides.pop(str(rid), None)
-    _drop(s, ("role_lv", "role_attr_bonus", "role_luck", "orbments", "equip_items"), mine, previous)
+    stale = overrides.pop(str(rid), None)                # 这个角色以前留下的本体 uid 记录（人已经不在了）
+    taken = {str(v) for v in overrides.values()} | {str(u) for d in (s.get("role_dupes") or {}).values() for u in d}
+    if mine in taken:                                    # 默认 uid 被觉醒过来的别的实例占着：新本体换一个，不碰那只的数据
+        s["role_dupe_serial"] = int(s.get("role_dupe_serial") or 0) + 1
+        mine = overrides[str(rid)] = "role-local-%d#%d" % (rid, s["role_dupe_serial"])
+    _drop(s, ("role_lv", "role_attr_bonus", "role_luck", "orbments", "equip_items"), mine, *([stale] if stale and stale not in taken else []))
     _drop(s, ("equip_lv", "equip_ovr", "role_dupes"), str(rid))
     _remove_all(s.get("role_base_gone"), str(rid))
     _remove_all(s.get("role_locked"), mine)
@@ -130,3 +131,51 @@ def consume(s, rid, uid):
         _remove_role(s, rid)
     _dirty(s)
     return True
+
+
+def transform(s, uid, old_rid, new_rid):
+    """这一只换成另一个形态（觉醒）：uid 不变（客户端成功后按旧 uid 回查新形态；身份是 uid，id 是形态），角色 id 换了。
+    本体觉醒 → 新形态的本体（新形态已经有了就作为它的複製体并进去）；複製体觉醒同理。旧形态一只都不剩就整个移除，
+    还剩别的实例，本体走了记 role_base_gone。出战 / 替补名单（deploy / team_sub 是角色 id，和 deploy_uids / team_sub_uids 按位置对应）里这只站的那一格换成新 id。
+    形态不变（再誕生）什么都不改。等级、装备熟练度等由调用方处理。"""
+    if old_rid == new_rid:
+        return
+    old_key, new_key = str(old_rid), str(new_rid)
+    owned = s.setdefault("roles_owned", list(STARTER_ROLES))
+    dupes, gone, overrides = s.setdefault("role_dupes", {}), s.setdefault("role_base_gone", []), s.setdefault("role_uid_override", {})
+    mine = dupes.setdefault(old_key, [])
+    was_base = uid not in mine
+    if not was_base:
+        mine.remove(uid)
+    base_stays = not was_base and old_key not in [str(x) for x in gone]
+    if base_stays or mine:
+        if was_base and old_key not in [str(x) for x in gone]:
+            gone.append(old_key)
+        if not mine:
+            dupes.pop(old_key, None)
+    else:                                                    # 旧形态一只都不剩（编成名单、uid 记录都跟着这只走，不动）
+        _remove_all(owned, old_rid)
+        dupes.pop(old_key, None)
+        _remove_all(gone, old_key)
+    if was_base:
+        overrides.pop(old_key, None)
+    for ids_key, uids_key in (("deploy", "deploy_uids"), ("team_sub", "team_sub_uids")):
+        ids, uids = s.get(ids_key), s.get(uids_key)
+        if not isinstance(ids, list):
+            continue
+        if isinstance(uids, list) and len(uids) == len(ids):          # 名单按位置对应：这个 uid 站的那一格换成新 id
+            for i, u in enumerate(uids):
+                if u == uid and ids[i] == old_rid:
+                    ids[i] = new_rid
+        elif was_base:                                                # 老存档没有 uid 名单：只能按角色 id 换
+            s[ids_key] = [new_rid if r == old_rid else r for r in ids]
+    if new_rid in {int(r) for r in owned}:
+        dupes.setdefault(new_key, []).append(uid)
+    else:
+        owned.append(new_rid)
+        _remove_all(gone, new_key)
+        if uid == "role-local-%d" % new_rid:
+            overrides.pop(new_key, None)
+        else:
+            overrides[new_key] = uid
+    _dirty(s)
