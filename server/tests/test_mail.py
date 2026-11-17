@@ -112,8 +112,9 @@ def test_routes_echo_the_request_id_and_reply_in_the_client_shapes():
     assert out[-1].u32 == ((8,), (0,)) and json.loads(out[-1].strs[0][0]) == ["b"]
     out = call(s, N.DELETE, ["a"])
     assert out[0].u32 == ((10,), (0,)) and [m["uid"] for m in s["mails"]] == ["b"]
-    out = call(s, N.DELETE_ALL)
-    assert out[0].u32 == ((12,), (0,)) and json.loads(out[0].strs[0][0]) == ["b"] and s["mails"] == []
+    s["mails"].append(mail("c"))
+    out = call(s, N.DELETE_ALL)                                                           # 只删已读的：b 已经领过，c 没读
+    assert out[0].u32 == ((12,), (0,)) and json.loads(out[0].strs[0][0]) == ["b"] and [m["uid"] for m in s["mails"]] == ["c"]
 
 
 def test_a_full_roster_replies_with_the_error_and_keeps_the_mail():
