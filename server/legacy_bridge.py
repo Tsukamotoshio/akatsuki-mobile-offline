@@ -95,6 +95,7 @@ def start(design, skip_tutorials=False):
     install_achievement(design)
     install_monster_book(design)
     install_leveling(design)
+    install_gacha(design)
     install_backpack(design)
     install_rewards()
     install_identify(design)
@@ -554,6 +555,33 @@ def install_backpack(design):
     IT.sync_json = lambda conn: N.sync_json(conn.state, eq(conn))
     IT.move_rucksack_to_storage = lambda conn, push=True: 0
     H.backpack_info_json = lambda conn: N.info_json(conn.state, equipped=eq(conn))
+
+
+def install_gacha(design):
+    """旧的抽卡（cmd 1，4e-2 接管前）、成就和任务完成还在用旧的卡池清单（PC 版的池号）：换成新规则（services/gacha_pools，手游 gacha_box 表），
+    抽卡后重发的有效池清单、线上规则的开放校验才和新模块的 5 一致；任务完成时的解锁推送也改成按手游表推 11（行）和 14（池）。
+    注意：手游新增的池（30xxx）旧抽卡抽不出东西，要等 4e-2。"""
+    import handlers as H
+    from datetime import datetime
+    from .core.clock import JST, business_day
+    from .ids import C_GACHA
+    from .services import gacha_pools as GP
+
+    def valid_ids(conn):
+        at = datetime.now(JST)
+        return GP.valid_ids(design, conn.state, at.strftime("%Y%m%d%H%M"), business_day(at))
+
+    def push_unlocks(conn, qid=None):
+        rows, boxes = GP.unlocked_rows(design, conn.state), GP.unlocked_boxes(design, conn.state)
+        if conn.state.get("gacha_unlock_sig") == [rows, boxes]:
+            return 0
+        conn.state["gacha_unlock_sig"] = [rows, boxes]
+        for index, ids in ((11, rows), (14, boxes)):
+            for i in ids:
+                conn.push(C_GACHA, uint32=[[index], [0, int(i)]], strings=[[]])
+        return len(rows) + len(boxes)
+
+    H._valid_gacha_box_ids, H.push_gacha_unlocks = valid_ids, push_unlocks
 
 
 def install_leveling(design):
