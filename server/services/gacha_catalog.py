@@ -1,0 +1,167 @@
+"""卡池目录：把 gacha 表里的活动组（历史卡池）整理成可筛选、可核对的清单，给「选哪些池开放」用（以后管理界面的下拉菜单从这里取）。纯函数，只读设计表。
+
+每个条目（组）：
+  id / group  卡池号（= 组号）；up / up_names  UP 角色（最高稀有度里权重最大的，整池等权重的算没有 UP）及名字；
+  element / klass  第一个 UP 角色的属性（ElementType 1 地 2 水 3 火 4 风 5 时 6 空 7 幻）和职业（ClassType 1 – 6）；
+  kind  single_up 单 UP / multi_up 多 UP / no_up 整池等权重（属性别、BOX 之类）/ six 带 ★6；
+  status  对照 wiki「期間限定ガチャ一覧」的核对结果（见 verify）；date / column  对上的那一期的日期和栏目（对不上是空）；
+  merged  按 UP 组合合并掉的其他卡池号（合并规则：UP 组合相同的只留组号最大的，没有 UP 的按最高稀有度角色名单合并）。
+核对（verify）：wiki 总表每周一行、每个栏目（购入コイン / イベント支援 / 月末支援 / 特設 / FES / 90BOX …）列着当期的 UP 角色名，
+  角色名和游戏里的名字写法不完全一样（wiki 写「フィー」，游戏里是「フィー・クラウゼル」；带《》称号的写法不同；复刻标记 (再)），按下面的规则对（same_name）：
+  去掉（再），称号留着或去掉两种写法，写法相同或一个是另一个加「・」的前缀。不按子串对：wiki 的「アリサ」不是「まじかる・アリサ」。
+  full 全部 UP 角色名都在同一期里；partial 一半以上；weak 只有一部分；none 整个总表里没有这些角色当过 UP（这类最可能是没上线过的）；
+  UP 名字 ≥ 5 个的（FES 之类整池里一大批角色同权重）wiki 不会逐个列，核对没有意义，一律 wide（不下结论）；
+  unverifiable 整池等权重：wiki 只列 UP（BOX 栏只列头奖），查不到整池的内容，池越大越容易恰好对上某一期，不下结论。
+  event 对上的期只有 wiki 的「イベント」栏（活动奖励角色，不是常规卡池 UP；お祭り・ギルバート这类），是活动配的池，算有记录但不是卡池期。
+  同一个 UP 组合有几个组、wiki 里有几期：组按组号、期按日期依次对应（给 date / column）；组多于期的，多出来的标 extra。
+局限：wiki 总表是游戏更新的逐周记录，不是卡池的设计数据；总表里有 2023-06 之后（我们的设计数据截止后）的期，我们没有组；
+  近期上线的几个角色（如 Xmas・トワ）连 role 表里都没有，对应的池无从恢复。
+"""
+import re
+from collections import defaultdict
+
+FIRST_GROUP = 30000
+STATUS_ORDER = ("full", "partial", "weak", "event", "none", "wide", "unverifiable")
+WIDE = 5
+EVENT_COLUMN = "イベント"
+
+
+def role_name(design, rid):
+    row = design.row("role", rid)
+    info = design.row("role_model_info", row["_modelInfo"]) if row else None
+    text = design.row("text", info["_name"]) if info else None
+    return text["_text"] if text else None
+
+
+def _keys(name):
+    """名字的两种写法：称号留着（《緋》のローゼリア → 緋ローゼリア）和称号去掉（→ ローゼリア）。称号整个是名字的（《銀》）只有前一种。"""
+    base = re.sub(r"[（(]LE[）)]", "", name).replace(" ", "").replace("　", "").replace("緋の", "緋")
+    kept = re.sub(r"《([^》]*)》の?", lambda m: m.group(1), base)
+    dropped = re.sub(r"《[^》]*》の?", "", base)
+    return {k for k in (kept, dropped) if k}
+
+
+def same_name(game, wiki):
+    """游戏里的角色名和 wiki 的写法是不是同一个角色：写法相同，或一个是另一个加「・」的前缀（wiki 写「フィー」指本体「フィー・クラウゼル」）。
+    不能按子串对：wiki 的「アリサ」指本体，不是「まじかる・アリサ」「晴着・アリサ」这些衣装变体（子串规则让一期对上十来个衣装，审查实测抓到）。"""
+    for a in _keys(game):
+        for b in _keys(re.sub(r"[（(]再[）)]", "", wiki)):
+            if a == b or a.startswith(b + "・") or b.startswith(a + "・"):
+                return True
+    return False
+
+
+def top_weights(rows):
+    """最高稀有度里 {角色: 权重}（同一个角色在几格里取最大）。"""
+    top = max((r["_gachaRarity"] for r in rows), default=0)
+    out = {}
+    for r in rows:
+        if r["_gachaRarity"] == top:
+            for rid, w in zip(r["_role"], r["_roleRatio"]):
+                if rid and w > 0:
+                    out[rid] = max(out.get(rid, 0), w)
+    return out
+
+
+def ups_of(rows):
+    """UP 角色：权重最大的几个；整池等权重（或只有一个角色）没有 UP。"""
+    weights = top_weights(rows)
+    if not weights or len(set(weights.values())) == 1:
+        return []
+    best = max(weights.values())
+    return sorted(rid for rid, w in weights.items() if w == best)
+
+
+def _overlap(names, entry):
+    return sum(1 for n in names if any(same_name(n, w) for w in entry["names"]))
+
+
+def verify(names, uniform, entries):
+    """→ (status, 对上的期的下标列表)。entries 是 wiki 的期：{"date", "column", "names": [...]}。"""
+    if uniform:                                       # 整池等权重：wiki 只列 UP 或 BOX 头奖，池越大越容易「恰好」对上某一期，没有区分度，不下结论
+        return "unverifiable", []
+    if not names:
+        return "none", []
+    if len(names) >= WIDE:
+        return "wide", []
+    scored = [(_overlap(names, e) / len(names), j) for j, e in enumerate(entries)]
+    best = max((s for s, _ in scored), default=0)
+    status = "full" if best >= 1 else "partial" if best >= 0.5 else "weak" if best > 0 else "none"
+    hits = [j for s, j in scored if s >= best and best > 0]
+    if hits and all(entries[j]["column"] == EVENT_COLUMN for j in hits):       # 只在「イベント」栏出现过：活动奖励角色（这个活动配的支援池），不是常规的卡池 UP
+        status = "event"
+    return status, hits
+
+
+def build(design, wiki_rows=()):
+    """全部历史组的条目（还没合并）。wiki_rows 是 design/gacha_wiki.py 的输出。"""
+    entries = sorted(({"date": r["date"], "column": c, "names": [re.sub(r"[（(]再[）)]", "", n).strip() for n in names]}
+                      for r in wiki_rows for c, names in r["pools"].items() if names), key=lambda e: (e["date"], e["column"]))
+    groups = defaultdict(list)
+    for row in design.table("gacha").values():
+        if row["_gachaGroupId"] >= FIRST_GROUP:
+            groups[row["_gachaGroupId"]].append(row)
+    out = []
+    for group in sorted(groups):
+        rows = groups[group]
+        if not any(rid for r in rows for rid in r["_role"]):
+            continue
+        weights, ups = top_weights(rows), ups_of(rows)
+        names = [n for n in (role_name(design, r) for r in ups) if n]
+        pool_names = [n for n in (role_name(design, r) for r in weights) if n]
+        first = design.row("role", ups[0]) if ups else None
+        status, hits = verify(names, not ups, entries) if entries else ("unverifiable", [])
+        out.append({"id": group, "group": group, "up": ups, "up_names": names, "pool_names": pool_names, "element": first["_element"] if first else 0,
+                    "klass": first["_class"] if first else 0, "size": len({rid for r in rows for rid in r["_role"] if rid}),
+                    "kind": "six" if any(r["_gachaRarity"] == 6 for r in rows) else "no_up" if not ups else "single_up" if len(ups) == 1 else "multi_up",
+                    "status": status, "hits": hits, "date": None, "column": None, "extra": False, "merged": []})
+    _assign_dates(out, entries)
+    return out
+
+
+def _assign_dates(items, entries):
+    """同一个 UP 组合的几个组按组号、对上的期按日期依次对应；组多于期的，多出来的标 extra。"""
+    by_up = defaultdict(list)
+    for it in items:
+        if it["hits"] and it["up"] and it["status"] in ("full", "partial"):
+            by_up[tuple(it["up"])].append(it)
+    for members in by_up.values():
+        dates = sorted({j for it in members for j in it["hits"]})
+        for it, j in zip(sorted(members, key=lambda x: x["id"]), dates):
+            it["date"], it["column"] = entries[j]["date"], entries[j]["column"]
+        for it in sorted(members, key=lambda x: x["id"])[len(dates):]:
+            it["extra"] = True
+    for it in items:
+        if it["hits"] and it["status"] in ("full", "partial", "event") and not it["date"] and not it["extra"]:
+            e = entries[it["hits"][0]]
+            it["date"], it["column"] = e["date"], e["column"]
+
+
+def dedupe(items):
+    """UP 组合相同的合并，留组号最大的；没有 UP 的按最高稀有度角色名单合并。返回新列表（条目是拷贝，merged 记被合并掉的）。"""
+    groups = defaultdict(list)
+    for it in items:
+        groups[("up", tuple(it["up"])) if it["up"] else ("pool", tuple(sorted(it["pool_names"])))].append(it)
+    out = []
+    for members in groups.values():
+        members = sorted(members, key=lambda x: x["id"])
+        keep = dict(members[-1])
+        keep["merged"] = [m["id"] for m in members[:-1]]
+        out.append(keep)
+    return sorted(out, key=lambda x: -x["id"])
+
+
+def filter_items(items, name=None, element=None, klass=None, kind=None, id_min=None, id_max=None, status=None, hide_extra=False):
+    """筛选：name 是 UP 角色名里的子串（也查整池名单里没有 UP 的池）；其余是相等；status 可以给多个（逗号分隔或列表）。"""
+    wanted = set(status.split(",") if isinstance(status, str) else status or ())
+    out = []
+    for it in items:
+        if name and not any(name in n for n in (it["up_names"] or it["pool_names"])):
+            continue
+        if element and it["element"] != element or klass and it["klass"] != klass or kind and it["kind"] != kind:
+            continue
+        if id_min and it["id"] < id_min or id_max and it["id"] > id_max or wanted and it["status"] not in wanted or hide_extra and it["extra"]:
+            continue
+        out.append(it)
+    return out
+

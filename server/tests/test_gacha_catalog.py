@@ -1,0 +1,86 @@
+"""历史卡池目录（services/gacha_catalog）：名字对法、核对状态、日期对应、合并和筛选。不依赖游戏数据，表是假的。"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from server.services import gacha_catalog as C                    # noqa: E402
+
+NAMES = {1: "フィー・クラウゼル", 2: "《神速》のデュバリィ", 3: "バレンタイン・アネラス", 4: "《緋》のローゼリア", 5: "ミリアム・オライオン", 6: "トワ・ハーシェル",
+         7: "リィン・シュバルツァー", 8: "ユウナ・クロフォード", 9: "アリサ・ラインフォルト", 10: "エマ・ミルスティン", 11: "水着・クレア", 12: "未実装・ロナード"}
+ROLES = {rid: {"_modelInfo": rid, "_element": 1 + rid % 7, "_class": 1 + rid % 6} for rid in NAMES}
+
+
+class Design:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def table(self, name):
+        return {i: r for i, r in enumerate(self.rows)} if name == "gacha" else {}
+
+    def row(self, name, rid):
+        if name == "role":
+            return ROLES.get(rid)
+        if name == "role_model_info":
+            return {"_name": rid}
+        if name == "text":
+            return {"_text": NAMES[rid]} if rid in NAMES else None
+
+
+def row(group, rarity, roles, ratios=None):
+    return {"_gachaGroupId": group, "_gachaRarity": rarity, "_role": roles, "_roleRatio": ratios or [1] * len(roles)}
+
+
+ROWS = [row(30100, 5, [3, 1], [5, 1]), row(30101, 5, [3, 1], [5, 1]), row(30102, 5, [3, 1], [5, 1]),             # 同一个 UP（アネラス）三个组
+        row(30110, 5, [2, 4, 6], [3, 3, 1]),                                                                          # 两个 UP：デュバリィ + ローゼリア
+        row(30120, 5, [12, 1], [4, 1]),                                                                         # 没有人当过 UP 的角色
+        row(30130, 5, [5, 6, 7], [1, 1, 1]),                                                                    # 整池等权重
+        row(30140, 5, list(range(1, 12)), [4] * 6 + [1] * 5),                                                  # 6 个同权重的 UP：宽池
+        row(29999, 5, [1]), row(30150, 5, [0, 0])]                                                              # 编号太小、没有角色
+WIKI = [{"date": "2019-02-06", "pools": {"特設ガチャ": ["バレンタイン・アネラス"], "イベント支援ガチャ": ["フィー"]}},
+        {"date": "2020-02-12", "pools": {"特設ガチャ": ["バレンタイン・アネラス", "デュバリィ"]}},
+        {"date": "2021-02-10", "pools": {"購入コインガチャ": ["バレンタイン・アネラス"], "FES記念ガチャ": ["緋のローゼリア", "デュバリィ"]}}]
+
+
+def test_same_name_handles_prefixes_titles_and_rerun_marks():
+    assert C.same_name("フィー・クラウゼル", "フィー") and C.same_name("《神速》のデュバリィ", "デュバリィ") and C.same_name("《緋》のローゼリア", "緋のローゼリア（再）")
+    assert C.same_name("バレンタイン・アネラス", "バレンタイン・アネラス(再)") and not C.same_name("バレンタイン・アネラス", "アリサ") and not C.same_name("リィン・シュバルツァー", "リィ")
+    assert C.same_name("ヴィクター・S・アルゼイド(LE)", "ヴィクター・S・アルゼイド") and C.same_name("《銀》", "《銀》")
+    assert not C.same_name("水着・クレア", "クレア") and not C.same_name("まじかる・アリサ", "アリサ") and not C.same_name("晴着・アリサ", "アリサ・ラインフォルト")      # 裸名指本体，不是衣装变体
+
+
+def test_build_classifies_groups_and_gives_dates_in_order():
+    items = {i["id"]: i for i in C.build(Design(ROWS), WIKI)}
+    assert sorted(items) == [30100, 30101, 30102, 30110, 30120, 30130, 30140]                   # 太小的和没角色的被跳过
+    assert items[30100]["kind"] == "single_up" and items[30100]["up_names"] == ["バレンタイン・アネラス"] and items[30100]["status"] == "full"
+    assert [items[i]["date"] for i in (30100, 30101, 30102)] == ["2019-02-06", "2020-02-12", "2021-02-10"] and not items[30102]["extra"]
+    assert items[30110]["kind"] == "multi_up" and items[30110]["status"] == "full" and items[30110]["date"] == "2021-02-10"       # 两个 UP 同一期
+    assert items[30120]["status"] == "none" and items[30120]["date"] is None                      # 总表里没有人当过这个 UP
+    assert items[30130]["kind"] == "no_up" and items[30130]["status"] == "unverifiable" and items[30140]["status"] == "wide"
+
+
+def test_groups_outnumbering_the_wiki_weeks_are_marked_extra():
+    more = ROWS + [row(30103, 5, [3, 1], [5, 1])]
+    items = {i["id"]: i for i in C.build(Design(more), WIKI)}
+    assert [items[i]["extra"] for i in (30100, 30101, 30102, 30103)] == [False, False, False, True] and items[30103]["date"] is None
+
+
+def test_dedupe_keeps_the_newest_group_and_filter_combines_conditions():
+    items = C.build(Design(ROWS), WIKI)
+    merged = {i["id"]: i for i in C.dedupe(items)}
+    assert sorted(merged) == [30102, 30110, 30120, 30130, 30140] and merged[30102]["merged"] == [30100, 30101]
+    assert [i["id"] for i in C.filter_items(items, name="アネラス")] == [30100, 30101, 30102, 30140]                 # 宽池的 UP 里也有
+    assert [i["id"] for i in C.filter_items(items, name="アネラス", id_min=30101, id_max=30102)] == [30101, 30102]
+    assert [i["id"] for i in C.filter_items(items, status="none,wide")] == [30120, 30140]
+    assert [i["id"] for i in C.filter_items(items, kind="multi_up")] == [30110, 30140]
+    assert [i["id"] for i in C.filter_items(items, element=ROLES[3]["_element"], klass=ROLES[3]["_class"], hide_extra=True)] == [30100, 30101, 30102]
+
+
+def test_event_column_matches_are_marked_event_and_uniform_pools_are_never_verified():
+    wiki = [{"date": "2019-08-28", "pools": {"イベント": ["バレンタイン・アネラス"]}}, {"date": "2019-09-04", "pools": {"特設ガチャ": ["ミリアム", "トワ", "リィン"]}}]
+    items = {i["id"]: i for i in C.build(Design(ROWS), wiki)}
+    assert items[30100]["status"] == "event" and items[30100]["date"] == "2019-08-28"
+    assert items[30130]["status"] == "unverifiable" and items[30130]["date"] is None             # 三个名字都在池里，但整池等权重不下结论
+
+
+def test_without_wiki_rows_nothing_can_be_verified():
+    assert {i["status"] for i in C.build(Design(ROWS))} == {"unverifiable"}
