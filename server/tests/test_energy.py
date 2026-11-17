@@ -9,6 +9,7 @@ from server.core.clock import FixedClock                           # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_ENERGY, S_ENERGY                          # noqa: E402
+from server.services import energy as EN                           # noqa: E402
 from server.modules import energy as N                             # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 
@@ -36,7 +37,7 @@ def test_spend_from_full_starts_cycle_and_regen():
     assert v == 30 and s["energy_cycle"]["1"] == T0
     assert json.loads(upd[0]) == {"type": 1, "energy": 30, "energy_cap": 40, "refresh_time_bias": 0}
     assert N.get(s, R, 1, T0 + 360 * 3 + 100) == 33                 # 3 个周期，余 100 秒
-    assert json.loads(N._json(s, R, 1, T0 + 360 * 3 + 100))["refresh_time_bias"] == 100
+    assert json.loads(EN._json(s, R, 1, T0 + 360 * 3 + 100))["refresh_time_bias"] == 100
     assert N.get(s, R, 1, T0 + 360 * 100) == 40 and "1" not in s["energy_cycle"]        # 到上限停表
 
 

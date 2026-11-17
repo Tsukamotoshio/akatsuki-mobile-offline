@@ -560,7 +560,7 @@ def install_leveling(design):
     """GM 直接设等级（legacy/leveling.set_level）：AP 上限随等级变，推一条 AP 更新让 HUD 刷新（不回满）。"""
     import leveling as L
     from .ids import C_ENERGY
-    from .modules import energy as N
+    from .services import energy as N
     rules, set_level = N.Rules(design), L.set_level
 
     def wrapped(conn, lv, xp=0):
@@ -819,6 +819,7 @@ class LegacyConn(GS.Conn):
             "role_named": self._role_named,
             "achv_progress": self._achv_progress,
             "shop_bought": self._shop_bought,
+            "ap_bought": self._ap_bought,
             "achv_manual": self._achv_manual,
             "achv_claimed": self._achv_claimed,
             "roles_got": self._roles_got,
@@ -884,6 +885,16 @@ class LegacyConn(GS.Conn):
                 A.bump(self, "cum_shop_quartz", quartz)
         except Exception:
             log.exception("商店的成就计数失败")
+        Q.persist(self)
+
+    def _ap_bought(self):
+        """BC 买 AP 之后旧实现管的成就计数：日常「APチャージ 1 回」（登录同步的 264 查询不算）。"""
+        import achv as A
+        import quests as Q
+        try:
+            A.on_daily(self, "d_ap")
+        except Exception:
+            log.exception("买 AP 的成就计数失败")
         Q.persist(self)
 
     def _achv_progress(self):
