@@ -35,3 +35,8 @@ def test_requests():
                                                        {"type": 3, "id": 5203002, "value": T}])
     assert run(s, 3, [5203001]) == (18, [{"type": 2, "id": 5203001, "value": 0}])
     assert s["notifications"] == {"5203002": {"read": 1, "time": T}}
+
+
+def test_read_skips_ids_that_are_not_plain_numbers():
+    s = {"notifications": {"5203001": {"read": 0, "time": 100}}}
+    assert run(s, 4, text="x, ², [], 5203001") == (18, [{"type": 3, "id": 5203001, "value": T}])     # 修之前：int("x") 抛异常，不回包

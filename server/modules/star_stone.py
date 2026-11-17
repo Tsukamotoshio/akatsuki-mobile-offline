@@ -5,7 +5,6 @@
 客户端不等专用应答：改完推星石 1 更新 / 2 移除，再推星盘 1 全量。失败（找不到、孔元素不对、同组星石、费用不够）也推一次现状，
 客户端的面板按它回到原样。强化改背包（吃掉的星石、费用物品），所以先推 145、货币更新。
 """
-import copy
 import logging
 
 from ..ids import C_BACKPACK, S_STAR_STONE
@@ -17,14 +16,14 @@ from ..services.role_training import Failed
 log = logging.getLogger(__name__)
 INSERT, TAKE_OUT, STRENGTHEN = 1, 2, 3
 SAVE_KEYS = ("star_plates",)
-KEYS = ("items", "item_slot_next", "star_plates", "currencies", "orbments", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override")
+KEYS = ("items", "item_slot_next", "backpack_buys", "star_plates", "currencies", "orbments", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override")
 
 
 def register(router):
     def run(ctx, rpc, op):
         uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]
         args = list(rpc.u32[1]) if len(rpc.u32) > 1 else []
-        work = {k: copy.deepcopy(ctx.session[k]) for k in KEYS if k in ctx.session}
+        work = ctx.work(KEYS)
         stones = Stones(ctx.design)
         try:
             result = op(stones, work, args, uids)

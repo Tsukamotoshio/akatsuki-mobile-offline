@@ -1,4 +1,5 @@
 """背包：叠加按表、探索中进リュック、扣除、石英镜像、全量同步分片。"""
+import copy
 import json
 import os
 import sys
@@ -213,3 +214,11 @@ def test_own_bags_never_go_to_rucksack():
     s = {}
     N.grant(s, R, CUBE, 1, in_dungeon=True)
     assert [r["bp"] for r in s["items"].values()] == [6]
+
+
+def test_sell_with_a_body_that_is_not_a_slot_map_still_replies_and_keeps_the_save():
+    for text in ("[]", "1,2", "999999", '{"1": 1e999}'):          # 修之前：json 解析 / 取 items 抛异常，不回包
+        s = {"items": {str(POTION): {"a": 3, "slot": 1, "bp": 3}}, "item_slot_next": 2, "currencies": {"16": [0, 0]}}
+        before = copy.deepcopy(s)
+        out = run_rpc(s, 3, [3], text)
+        assert replies(out, 4) and {k: v for k, v in s.items() if v} == before, text          # 空的 backpack_buys 是读的时候补的

@@ -77,3 +77,20 @@ def test_deferred_messages_are_built_after_the_commit_in_order(caplog):
     out = r.dispatch(Ctx(FixedClock(datetime(2026, 11, 3, tzinfo=timezone.utc)), session), Rpc.make(MOD, u32=[[5], []]))
     assert [m.u32[0][0] for m in out] == [1, 2, 3] and out[1].u32[1] == (2,) and session["n"] == 2
     assert "拼不出来" in caplog.text
+
+
+def test_work_copy_refuses_undeclared_keys_and_writes_back_only_declared_ones():
+    from server.core.context import UndeclaredKey
+    session = {"items": {"1": 2}, "quests": {"9": 1}, "other": 5}
+    ctx = Ctx(None, session)
+    work = ctx.work(("items", "role_lv"), read=("quests",))
+    work["items"]["1"] = 3
+    work.setdefault("role_lv", {})["u"] = 1
+    assert work.get("quests") == {"9": 1} and session["items"] == {"1": 2}                # 深拷贝：会话没被动到
+    for bad in (lambda: work.get("other"), lambda: work["other"], lambda: work.setdefault("new", 1), lambda: "other" in work,
+                lambda: work.__setitem__("other", 1), lambda: work.pop("other", None)):
+        with pytest.raises(UndeclaredKey):
+            bad()
+    ctx.put_work(work)
+    ctx.commit()
+    assert session == {"items": {"1": 3}, "role_lv": {"u": 1}, "quests": {"9": 1}, "other": 5}

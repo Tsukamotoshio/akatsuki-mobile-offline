@@ -8,7 +8,6 @@
 计数（达成）还在旧实现：各模块里的 achv.bump / grant / sync_progress 直接改会话状态，这个模块读它们改的结果。
 迁到事件（core/events.py）要等各玩法模块迁完（战斗收口时一起做）；那之前这里只管存储、同步、领奖。
 """
-import copy
 import json
 import logging
 
@@ -25,7 +24,7 @@ INIT_ERROR, POLL_ERROR = 1, 2
 SAVE_KEYS = ()
 KEYS = ("achievements", "achv_rewarded", "items", "item_slot_next", "currencies", "backpack_buys", "orbments",
         "roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus", "role_luck",
-        "role_locked", "equip_items", "role_max_extra", "role_book", "equip_lv", "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub")
+        "role_locked", "equip_items", "role_max_extra", "role_book", "equip_lv", "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub", "_orbment_dirty")
 
 
 def register(router):
@@ -57,7 +56,7 @@ def register(router):
         reply(ctx, rid_of(rpc), 34 if payload else 35, 0, payload or "")
 
     def work_copy(ctx):
-        return {k: copy.deepcopy(ctx.session[k]) for k in KEYS if k in ctx.session}
+        return ctx.work(KEYS)
 
     def finish(ctx, work, results):
         for key in KEYS:

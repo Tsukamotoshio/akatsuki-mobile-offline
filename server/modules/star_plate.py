@@ -4,7 +4,6 @@
 客户端不等专用应答：改完重推星盘 1（全量 JSON）；开放失败（费用不够）也重推，客户端回到未开放。
 登录时给每个角色推一次星盘（面板空引用）还在旧实现（导力器同步之后，桥提供者 after_sync），那里还会一次性补发 LINE 開放設計図，等第 5 组再收。
 """
-import copy
 import logging
 
 from ..ids import C_BACKPACK, S_STAR_PLATE
@@ -16,14 +15,14 @@ from ..services.role_training import Failed
 log = logging.getLogger(__name__)
 CHOOSE, OPEN = 1, 2
 SAVE_KEYS = ("star_plates",)
-KEYS = ("items", "item_slot_next", "star_plates", "currencies", "orbments", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override")
+KEYS = ("items", "item_slot_next", "backpack_buys", "star_plates", "currencies", "orbments", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override")
 
 
 def register(router):
     def run(ctx, rpc, cmd):
         uid = rpc.strs[0][0].split(",")[0] if rpc.strs and rpc.strs[0] else ""
         line = rpc.u32[1][0] if len(rpc.u32) > 1 and rpc.u32[1] else 0
-        work = {k: copy.deepcopy(ctx.session[k]) for k in KEYS if k in ctx.session}
+        work = ctx.work(KEYS)
         stones, result = Stones(ctx.design), {"plates": [uid]}
         group = stones.role_group_of(work, uid)
         try:
@@ -35,7 +34,7 @@ def register(router):
                 result.update(stones.open_line(work, uid, line))
         except Failed as e:
             log.info("星盘操作失败：%s", e)
-            work, result = {k: copy.deepcopy(ctx.session[k]) for k in KEYS if k in ctx.session}, {"plates": [uid] if group is not None else []}
+            work, result = ctx.work(KEYS), {"plates": [uid] if group is not None else []}
         except Exception:
             log.exception("星盘操作出错")
             return

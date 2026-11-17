@@ -12,7 +12,6 @@
   - 限时的行（表里没有时间列，CondQuestID 是任务条件，客户端自己判断）按「限时内容默认全开」处理：有效 id = 表里全部的行。
   - 成就计数（新人訓練「指名召集」累计、みっしぃ计数）还在旧实现（桥提供者 role_named）。
 """
-import copy
 import json
 import logging
 
@@ -28,7 +27,7 @@ ERR_FAILED = 1
 SAVE_KEYS = ()
 KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus",
         "role_luck", "role_locked", "orbments", "equip_items", "items", "item_slot_next", "role_max_extra", "role_book", "equip_lv", "equip_ovr",
-        "star_plates", "kizuna",
+        "star_plates", "kizuna", "backpack_buys", "_orbment_dirty",
         "deploy", "team_sub")
 FLAG_COMMON, FLAG_PRO_COMMON = 4, 8
 COUPON_COMMON_ROW, COUPON_PRO_ROW = 16, 15
@@ -86,7 +85,7 @@ def register(router):
     def exchange_req(ctx, rpc):
         a = (list(rpc.u32[1]) if len(rpc.u32) > 1 else []) + [0, 0, 1]
         role_id, times = a[0], max(a[2], 1)
-        work = {k: copy.deepcopy(ctx.session[k]) for k in KEYS if k in ctx.session}
+        work = ctx.work(KEYS)
         try:
             result = exchange(ctx.design, work, role_id, times)
         except Failed as e:

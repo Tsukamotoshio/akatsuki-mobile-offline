@@ -11,7 +11,6 @@
   258 卖物品、260 合成石英：客户端没有发这两条的代码（PlayerShop 里只有处理函数），不做
 买之后：145 背包变化、货币更新、有新角色的整套角色同步（先于 513）；角色栏满弹文本 83。成就计数（日常「特販ショップで買い物」、新人訓練「工房でクオーツ 2 個を購入」）还在旧实现（桥 shop_bought）。
 """
-import copy
 import json
 import logging
 
@@ -34,7 +33,7 @@ ERROR, BUY_ERROR, OPEN_ERROR, SELL_SEPITH_ERROR, QUICK_BUY_ERROR, AP_ERROR = 655
 SAVE_KEYS = ("shop_sold", *AP.KEYS)
 KEYS = (*SAVE_KEYS, *EN.KEYS, "player_lv", "items", "item_slot_next", "currencies", "backpack_buys", "orbments", "roles_owned", "role_dupes", "role_base_gone",
         "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus", "role_luck", "role_locked", "equip_items", "role_max_extra", "role_book",
-        "equip_lv", "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub")
+        "equip_lv", "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub", "_orbment_dirty")
 
 
 def register(router):
@@ -50,7 +49,7 @@ def register(router):
         return rows, amounts
 
     def work_copy(ctx):
-        return {k: copy.deepcopy(ctx.session[k]) for k in KEYS if k in ctx.session}
+        return ctx.work(KEYS)
 
     @router.route(S_SHOP, OPEN)
     def open_shop(ctx, rpc):
@@ -136,7 +135,7 @@ def register(router):
         ctx.send(C_SHOP, u32=[[515], [0]], strs=[[]])
 
     def ap_state(ctx):
-        return {k: copy.deepcopy(ctx.session[k]) for k in KEYS if k in ctx.session}
+        return ctx.work(KEYS)
 
     def today(ctx):
         return AP.day_number(business_day(ctx.clock.now()))

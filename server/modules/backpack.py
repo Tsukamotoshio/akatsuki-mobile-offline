@@ -152,10 +152,12 @@ def register(router):
         """手游上行：u32 [背包类型] + strs [JSON {背包槽: 数量}]（UIStorage 可以一次选多格卖；PC 版是一次一格）。"""
         a = args(rpc)
         text = rpc.strs[0][0] if rpc.strs and rpc.strs[0] else "{}"
+        try:
+            amounts = {int(k): int(v) for k, v in json.loads(text).items()}
+        except (ValueError, AttributeError, TypeError, OverflowError):            # 不是 {槽: 数量}：当成什么都没选，下面按失败回
+            amounts = {}
         s, rules, currencies = state(ctx), Rules(ctx.design), {"currencies": ctx.state("currencies", {})}
-        err, changes, cur, got = sell(s, rules, ctx.design.table("cost"), a[0] if a else 0,
-                                      {int(k): int(v) for k, v in json.loads(text).items()},
-                                      equipped_slots(ctx.state("orbments")))
+        err, changes, cur, got = sell(s, rules, ctx.design.table("cost"), a[0] if a else 0, amounts, equipped_slots(ctx.state("orbments")))
         if err == OK:
             for iid, n in got:                         # 卖石英得粉末之类：进倉庫
                 changes += grant(s, rules, iid, n, False)

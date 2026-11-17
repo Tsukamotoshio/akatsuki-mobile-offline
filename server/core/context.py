@@ -20,6 +20,66 @@ def utf8_chunks(text):
     return chunks or [""]
 
 
+class UndeclaredKey(KeyError):
+    """服务读写了工作副本没声明的存档键。"""
+
+
+class WorkCopy(dict):
+    """工作副本：只装声明过的存档键（深拷贝）。服务读写没声明的键直接抛 UndeclaredKey——不然读到的是默认值、写的东西提交时丢掉，
+    结果悄悄算错（审查反复抓到过：抽卡读不到 quests、返还漏 role_max_extra……）。read 是只读借来的键，不写回。"""
+
+    def __init__(self, session, keys, read=()):
+        super().__init__((k, copy.deepcopy(session[k])) for k in keys if k in session)
+        for k in read:
+            if k in session:
+                super().__setitem__(k, copy.deepcopy(session[k]))   # 借来的也拷：服务原地改了也碰不到会话
+        self.keys_ = tuple(keys)
+        self.read_only = frozenset(read) - frozenset(keys)
+        self.allowed = frozenset(keys) | frozenset(read)
+
+    def _check(self, key):
+        if key not in self.allowed:
+            raise UndeclaredKey("工作副本没有声明存档键 %r（在模块的 KEYS 里加上）" % (key,))
+
+    def __getitem__(self, key):
+        self._check(key)
+        return super().__getitem__(key)
+
+    def __setitem__(self, key, value):
+        self._check(key)
+        if key in self.read_only:
+            raise UndeclaredKey("存档键 %r 是只读借来的，不能改（要改就声明成可写键）" % (key,))
+        super().__setitem__(key, value)
+
+    def update(self, *a, **k):
+        for key, value in dict(*a, **k).items():
+            self[key] = value
+
+    def __delitem__(self, key):
+        self._check(key)
+        super().__delitem__(key)
+
+    def __contains__(self, key):
+        self._check(key)
+        return super().__contains__(key)
+
+    def get(self, key, default=None):
+        self._check(key)
+        return super().get(key, default)
+
+    def setdefault(self, key, default=None):
+        self._check(key)
+        return super().setdefault(key, default)
+
+    def pop(self, key, *default):
+        self._check(key)
+        return super().pop(key, *default)
+
+    def writable(self):
+        """要写回会话的 (键, 值)：声明的可写键里副本中有的。"""
+        return [(k, super(WorkCopy, self).__getitem__(k)) for k in self.keys_ if super(WorkCopy, self).__contains__(k)]
+
+
 class _Later:
     """提交之后才拼的消息（见 Ctx.defer）。"""
     def __init__(self, fn):
@@ -73,6 +133,14 @@ class Ctx:
 
     def put(self, key, value):
         self._work[key] = value
+
+    def work(self, keys, read=()):
+        """取一份工作副本（WorkCopy）：服务在上面算，成功了 put_work 写回，失败丢掉。"""
+        return WorkCopy(self.session, keys, read)
+
+    def put_work(self, work):
+        for key, value in work.writable():
+            self.put(key, value)
 
     def commit(self):
         """只写回内容真的变了的键；没变就不落盘。落盘出错只记日志（应答照发，下一次落盘会补上）。"""

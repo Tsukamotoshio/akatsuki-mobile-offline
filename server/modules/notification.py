@@ -86,7 +86,7 @@ def register(router):
     @router.route(S_NOTIFICATION, READ)
     def read_req(ctx, rpc):
         text = rpc.strs[0][0] if rpc.strs and rpc.strs[0] else ""          # 客户端拼成 "id1, id2"，不带 u32 参数
-        nids = [int(x) for x in text.replace(" ", "").split(",") if x]
+        nids = [int(x) for x in text.replace(" ", "").split(",") if x.isdecimal() and x.isascii()]
         st = ctx.state("notifications", {})
         changes = read(st, nids, int(ctx.clock.now().timestamp()))
         ctx.put("notifications", st)

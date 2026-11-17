@@ -205,3 +205,19 @@ def test_route_refuses_a_duplicate_that_holds_a_team_slot():
     before = copy.deepcopy(session)
     out = call(session, Legacy(), [BASE + "," + dupe])
     assert out[0].u32[1] == (0,) and session == before
+
+
+def test_training_away_a_material_clears_its_star_plate_and_kizuna_links_in_the_save():
+    stone = {"a": 1, "slot": 9, "bp": 3, "attr": {"star_stone": {"insert_plate_role_uid": MAT}}}
+    session = state(role_lv={BASE: {"lv": 1, "xp": 0}}, star_plates={MAT: {"_v": 2}}, items={"900": stone}, item_slot_next=10)
+    out = call(session, Legacy(), [FIRE + "," + MAT])               # 修之前：星盘、星石的解除写进了副本却没写回
+    reply = out[cmds(out).index((C_ROLE, 517))]
+    assert reply.u32[1] == (1,)
+    assert MAT not in session["star_plates"] and session["items"]["900"]["attr"]["star_stone"]["insert_plate_role_uid"] == ""
+
+
+def test_a_material_tied_by_kizuna_is_refused():
+    session = state(kizuna={BASE: {"members": [MAT], "scores": [1]}})
+    before = copy.deepcopy(session)
+    out = call(session, Legacy(), [FIRE + "," + MAT])               # 修之前：工作副本里没有 kizuna，读成空的，素材照吃
+    assert out[0].u32[1] == (0,) and session == before

@@ -11,7 +11,6 @@
     先同步角色表（新角色和複製体）再回 2：结算界面对每个 uid 取角色，表里没有会空引用。
 命令号和错误码：proto.MODULES["gacha"]（从客户端枚举生成）。
 """
-import copy
 import json
 import logging
 import random
@@ -42,8 +41,7 @@ def register(router):
         a = [int(x) for x in (rpc.u32[1] if len(rpc.u32) > 1 else [])] + [0] * 6
         box_id, kind, number, sp_ticket, _auto_buy, retry = a[:6]
         at = ctx.clock.now()
-        work = {k: copy.deepcopy(ctx.session[k]) for k in KEYS if k in ctx.session}
-        work["quests"] = ctx.session.get("quests")                # 卡池和行的解锁条件要读；只读，不在 KEYS 里，不会写回
+        work = ctx.work(KEYS, read=("quests",))                   # 卡池和行的解锁条件要读 quests：只读借来，不写回
         try:
             if sp_ticket or retry:                       # 保底券和引き直し：4e-3
                 raise GD.GachaError(GD.WRONG_METHOD, "保底券 / 引き直し还没做")

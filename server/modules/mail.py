@@ -8,7 +8,6 @@
 领取之后：背包变化 145、货币更新，有新角色的先推整套角色同步再回应答（客户端弹提示前角色表里要有这个角色）；成就计数还在旧实现（桥）。
 系统邮件（开服礼包、GM 发的、活动邀请）由旧实现往 mails 里加，这里只管读和领。
 """
-import copy
 import json
 import logging
 
@@ -26,7 +25,7 @@ LIST, UNREAD, RECEIVE, RECEIVE_ALL, DELETE, DELETE_ALL = 1, 3, 5, 7, 9, 11
 SAVE_KEYS = ()
 KEYS = ("mails", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus",
         "role_luck", "role_locked", "orbments", "equip_items", "items", "item_slot_next", "role_max_extra", "role_book", "equip_lv",
-        "equip_ovr", "star_plates", "kizuna", "currencies", "backpack_buys", "deploy", "team_sub")
+        "equip_ovr", "star_plates", "kizuna", "currencies", "backpack_buys", "deploy", "team_sub", "_orbment_dirty")
 
 
 def register(router):
@@ -68,7 +67,7 @@ def register(router):
                 ctx.defer(lambda: ctx.legacy["roles_got"](result["roles"]) or [])
 
     def work_copy(ctx):
-        return {k: copy.deepcopy(ctx.session[k]) for k in KEYS if k in ctx.session}
+        return ctx.work(KEYS)
 
     def rewards(ctx):
         return Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop"))

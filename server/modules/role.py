@@ -48,7 +48,6 @@ RoleSyncData 的 team_select 从 1 起算（客户端 TeamSelect = team_select -
   strs [RoleSyncData JSON，只带变化的实例]，客户端合并进角色表并刷新面板（513 只发「同步完成」事件，面板不刷新）。
 562 RemoveRole、563 LvChange、565 SyncCraft 旧实现从来不发（删角色后整表重发 513），用到时再查格式。
 """
-import copy
 import json
 import logging
 import random
@@ -87,17 +86,18 @@ INHERIT, INHERIT_REPLY = 273, 530
 RETURN, RETURN_REPLY = 274, 566
 ERROR = 65535
 SAVE_KEYS = ("teams", "role_luck", "craft_extra", "role_book", "kizuna")
-# 训练动到的存档键（见 services/role_training）；没有这个键的存档不凭空建。编成的键（deploy 等）旧实现在管：素材不能在编成里，所以不碰
+# 训练动到的存档键（见 services/role_training）；没有这个键的存档不凭空建。素材不能在编成里，编成名单（deploy / team_sub 和按位置对应的
+# deploy_uids / team_sub_uids）只在角色整个没了时清掉，两份一起写回
 TRAIN_KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus",
               "role_luck", "role_locked", "orbments", "equip_items", "items",
-              "item_slot_next", "currencies", "craft_swap", "craft_extra", "role_book")
+              "item_slot_next", "currencies", "craft_swap", "craft_extra", "role_book", "kizuna", "star_plates", "_orbment_dirty",
+              "backpack_buys", "deploy", "team_sub", "deploy_uids", "team_sub_uids")
 # 觉醒还动：装备熟练度、装扮收藏、出战 / 替补名单里的角色 id（旧实现也读写这两个键，改的只是旧 id → 新 id）
-ADVANCE_KEYS = ("equip_lv", "equip_ovr", "avatar_unlock", "deploy", "team_sub")
+ADVANCE_KEYS = ("equip_lv", "equip_ovr", "avatar_unlock", "avatar_lv", "deploy", "team_sub")
 EXPAND_KEYS = ("currencies", "role_max_extra")
 POWER_KEYS = ("avatar_lv", "kizuna", "role_max_extra", "star_plates")
 KIZUNA_KEYS = ("kizuna",)
 ROLE_KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override")        # 只读：认实例                  # 返还 / 继承还动：装扮等级、羁绊成员（3d 的存档键）
-TRAIN_READ_ONLY = ("deploy_uids", "team_sub_uids")      # 只读来判断素材在不在编成里，不写回
 log = logging.getLogger(__name__)
 
 
@@ -270,7 +270,7 @@ def update_message(design, s, uids, source=NORMAL, extra=None):
 
 def _work_copy(ctx, keys):
     """这次请求要改的存档键的副本（会话里有的才拷）。不走 ctx.state：它的工作副本出错时也会被提交，这里要成功了才 ctx.put。"""
-    return {k: copy.deepcopy(ctx.session[k]) for k in keys if k in ctx.session}
+    return ctx.work(keys)
 
 
 def register(router):
@@ -304,7 +304,7 @@ def register(router):
     @router.route(S_ROLE, TRAIN)
     def train_req(ctx, rpc):
         uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]   # 客户端把 uid 列表用逗号拼成一个字符串
-        work = _work_copy(ctx, TRAIN_READ_ONLY + TRAIN_KEYS)
+        work = _work_copy(ctx, TRAIN_KEYS)
         try:
             result = train(ctx.design, work, uids[0] if uids else "", uids[1:], ctx.legacy["behavior"], ctx.legacy["craft_data"](), random)
         except Failed as e:
@@ -337,7 +337,7 @@ def register(router):
             log.info("觉醒失败：参数不全 %r", rpc.u32)
             return ctx.send(C_ROLE, u32=[[ADVANCE_REPLY], [0]], strs=[[""]])
         uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]
-        work = _work_copy(ctx, TRAIN_READ_ONLY + TRAIN_KEYS + ADVANCE_KEYS)
+        work = _work_copy(ctx, TRAIN_KEYS + ADVANCE_KEYS)
         try:
             result = advance(ctx.design, work, uids[0] if uids else "", uids[1:], not flags[1], ctx.legacy["behavior"], ctx.legacy["craft_data"]())
         except Failed as e:
@@ -386,7 +386,7 @@ def register(router):
 
     def disband_req(ctx, rpc, limit):
         uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]
-        work = _work_copy(ctx, TRAIN_READ_ONLY + TRAIN_KEYS)
+        work = _work_copy(ctx, TRAIN_KEYS)
         try:
             result = disband(ctx.design, work, uids, ctx.legacy["behavior"], limit)
         except Failed as e:
@@ -419,7 +419,7 @@ def register(router):
     def avatar_req(ctx, rpc):
         avatar = rpc.u32[1][0] if len(rpc.u32) > 1 and rpc.u32[1] else 0
         uid = rpc.strs[0][0].split(",")[0] if rpc.strs and rpc.strs[0] else ""
-        work = _work_copy(ctx, TRAIN_READ_ONLY + TRAIN_KEYS + ADVANCE_KEYS)
+        work = _work_copy(ctx, TRAIN_KEYS + ADVANCE_KEYS)
         try:
             change_avatar(ctx.design, work, uid, avatar)
         except Failed as e:
@@ -439,7 +439,7 @@ def register(router):
         ctx.send(C_ROLE, u32=[[AVATAR_REPLY], []], strs=[[uid]])
 
     def power_work(ctx):
-        return _work_copy(ctx, TRAIN_READ_ONLY + TRAIN_KEYS + ADVANCE_KEYS + POWER_KEYS)
+        return _work_copy(ctx, TRAIN_KEYS + ADVANCE_KEYS + POWER_KEYS)
 
     def power_done(ctx, work, result, uids):
         for key in TRAIN_KEYS + ADVANCE_KEYS + POWER_KEYS:
@@ -494,7 +494,7 @@ def register(router):
     @router.route(S_ROLE, MODIFY_KIZUNA)
     def kizuna_req(ctx, rpc):
         uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]
-        work = _work_copy(ctx, TRAIN_READ_ONLY + ROLE_KEYS + KIZUNA_KEYS)
+        work = ctx.work(ROLE_KEYS + KIZUNA_KEYS, read=("deploy_uids", "team_sub_uids"))   # 编成名单只读来判断成员在不在队里
         try:
             result = set_members(ctx.design, work, uids[0] if uids else "", uids[1:], ctx.legacy["behavior"], ctx.legacy["member_attrs"])
         except Failed as e:
