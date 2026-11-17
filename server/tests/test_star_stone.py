@@ -1,0 +1,157 @@
+"""星石和星盘：镶嵌、取下、强化、LINE（services/star_stone 和两个模块）。不依赖游戏数据，表是假的。"""
+import copy
+import json
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from server.core.context import Ctx                                # noqa: E402
+from server.core.dispatch import Router                            # noqa: E402
+from server.ids import C_BACKPACK, C_STAR_PLATE, C_STAR_STONE, S_STAR_PLATE, S_STAR_STONE  # noqa: E402
+from server.modules import star_plate as PL                        # noqa: E402
+from server.modules import star_stone as SS                        # noqa: E402
+from server.net.rpc import Rpc                                     # noqa: E402
+from server.services import star_stone as S                        # noqa: E402
+from server.services.role_training import Failed                   # noqa: E402
+from server.tests.test_role_training import Design as Base, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
+
+TABLES = copy.deepcopy(BASE_TABLES)
+EARTH, WATER = 1, 2
+STONE_A, STONE_B, STONE_C = 410001, 410002, 410003          # 地属（组 1）/ 水属（组 2）/ 地属（组 1，和 A 同组）
+TABLES["role"][201] = dict(role(201, 201))
+TABLES["item"].update({i: {"_class": 16, "_param1": p, "_rarity": 1, "_setting": 14, "_storage_stack": 1} for i, p in
+                       ((STONE_A, 1), (STONE_B, 2), (STONE_C, 3))})
+TABLES["star_stone"] = {1: {"_slotElementType": EARTH, "_element1": 3, "_insertGroup": 1, "_levelGroup": 2001, "_upgradePrice": 9100, "_expGroup": 5},
+                        2: {"_slotElementType": WATER, "_element2": 3, "_insertGroup": 2, "_levelGroup": 2001, "_upgradePrice": 9100, "_expGroup": 5},
+                        3: {"_slotElementType": EARTH, "_element1": 3, "_insertGroup": 1, "_levelGroup": 2001, "_upgradePrice": 9100, "_expGroup": 5}}
+TABLES["level"][2001] = {"_lvMin": 1, "_lvMax": 3, "_ivalIdStart": 61}
+TABLES["level_ival"].update({61: {"_xpCap": 100, "_lvAutoUpdate": True}, 62: {"_xpCap": 200, "_lvAutoUpdate": True}, 63: {"_xpCap": 0, "_lvAutoUpdate": True}})
+TABLES["item_exp"] = {1: {"_group": 5, "_lv": 1, "_exp": 60}, 2: {"_group": 5, "_lv": 2, "_exp": 150}}
+TABLES.setdefault("cost", {})[9100] = {"_currType": [16], "_currAmount": [1000], "_itemId": [], "_itemAmount": []}
+TABLES["cost"][9200] = {"_currType": [16], "_currAmount": [500], "_itemId": [3067], "_itemAmount": [1]}
+TABLES["item"][3067] = {"_class": 3, "_setting": 14, "_storage_stack": 999}
+# 角色组 201 的星盘：LINE 1 的孔 1 要地属、孔 2 要水属，有效孔是 1、2；LINE 2 要花费 9200 开放
+TABLES["star_plate"] = {1: {"_roleGroup": 201, "_slotSkillGroup": 1, "_level": 1, "_slotElement": "1,2", "_activeSlot": "1,2", "_openSlotCostId": 0},
+                        2: {"_roleGroup": 201, "_slotSkillGroup": 2, "_level": 1, "_slotElement": "1,2", "_activeSlot": "1", "_openSlotCostId": 9200}}
+
+
+class Design(Base):
+    def table(self, name):
+        return TABLES.get(name, {})
+
+
+U = "role-local-201"
+
+
+def stone(slot, iid):
+    return "%d@%d" % (iid, slot), {"a": 1, "slot": slot, "bp": 8, "loc": 3}
+
+
+def setup(*stones, **extra):
+    s = state(roles_owned=[201], items=dict(stones), item_slot_next=100, currencies={"16": [5000, 0]})
+    s.update(extra)
+    return s
+
+
+A_, B_, C_, D_ = stone(10, STONE_A), stone(11, STONE_B), stone(12, STONE_C), stone(13, STONE_A)
+
+
+def test_new_stone_has_attributes_by_rank_and_a_stable_seed():
+    st = S.Stones(Design())
+    ss = st.new_stone(STONE_A, 10)
+    assert ss["star_stone_uid"] == "item-10" and ss["level_tbl"] == {"id": 2001, "type": 0, "uid": "item-10", "lv": 1, "xp": 0}
+    assert len(ss["attr_list"]) == 1 and next(iter(ss["attr_list"].values()))["value"] in (50, 100, 5, 10, 15, 30)
+    assert st.new_stone(STONE_A, 10)["attr_list"] == ss["attr_list"]
+
+
+def test_insert_checks_the_socket_element_and_the_insert_group_and_sums_attrs():
+    s = setup(A_, B_, C_, star_plates={U: {"role_group_id": 201, "choose_slot_skill_group_id": 1}})        # 选了 LINE 1：孔 1 地属、孔 2 水属
+    st = S.Stones(Design())
+    r = st.insert(s, 201, 1, U, "item-10")
+    assert r["plates"] == [U] and s["star_plates"][U]["star_stone_list"] == {"1": "item-10"}
+    assert [a["value"] for a in s["star_plates"][U]["attr_sum_list"].values()] == [v["value"] for v in st.find(s, "item-10")[3]["attr_list"].values()]
+    with pytest.raises(Failed):
+        st.insert(s, 201, 1, U, "item-11")                                          # 孔 1 要地属，B 是水属
+    with pytest.raises(Failed):
+        st.insert(s, 201, 2, U, "item-12")                                          # 孔 2 要水属（C 是地属）
+    s["star_plates"][U]["choose_slot_skill_group_id"] = 0
+    before = copy.deepcopy(s)
+    with pytest.raises(Failed):
+        st.insert(s, 201, 5, U, "item-12")                                          # 孔 5 不限元素，但 C 和已镶的 A 同 _insertGroup
+    assert s == before
+    st.insert(s, 201, 2, U, "item-11")
+    assert s["star_plates"][U]["star_stone_list"] == {"1": "item-10", "2": "item-11"}
+
+
+def test_taking_out_clears_the_link_and_the_sum():
+    s = setup(A_)
+    st = S.Stones(Design())
+    st.insert(s, 201, 1, U, "item-10")
+    assert st.take_out(s, 1, "item-10")["plates"] == [U]
+    assert s["star_plates"][U]["star_stone_list"] == {} and s["star_plates"][U]["attr_sum_list"] == {}
+    assert st.find(s, "item-10")[3]["insert_plate_role_uid"] == ""
+
+
+def test_strengthen_eats_the_materials_levels_up_and_pays_by_the_progress_ratio():
+    s = setup(A_, D_, C_)
+    st = S.Stones(Design())
+    r = st.strengthen(s, ["item-12", "item-13", "item-10"])                          # 吃 C 和 D（各 60 经验）→ 目标 120 经验：1 → 2 级、多出 20
+    level = st.find(s, "item-10")[3]["level_tbl"]
+    assert (level["lv"], level["xp"]) == (2, 20) and r["removed"] == ["item-12", "item-13"]
+    assert s["currencies"]["16"] == [5000 - 1000 - 100, 0]                          # 第 1 级吃满 1000，第 2 级 20 / 200 = 0.1 → 100
+    assert sorted(s["items"]) == ["%d@10" % STONE_A]
+
+
+def test_strengthen_refusals_change_nothing():
+    base = setup(A_, D_, C_)
+    st = S.Stones(Design())
+    st.insert(base, 201, 1, U, "item-12")                                            # C 已镶嵌，不能当素材
+    for uids in (["item-10"], ["item-12", "item-10"], ["item-99", "item-10"], ["item-10", "item-10"]):
+        s = copy.deepcopy(base)
+        with pytest.raises(Failed):
+            st.strengthen(s, uids)
+        assert s == base
+    poor = copy.deepcopy(base)
+    poor["currencies"]["16"] = [10, 0]
+    with pytest.raises(Failed):
+        st.strengthen(poor, ["item-13", "item-10"])
+    assert poor["currencies"]["16"] == [10, 0] and "%d@13" % STONE_A in poor["items"]
+
+
+def test_open_line_pays_the_cost_row():
+    s = setup()
+    s["items"]["3067"] = {"a": 2, "slot": 50, "bp": 9, "loc": 3}
+    st = S.Stones(Design())
+    r = st.open_line(s, U, 2)
+    assert s["star_plates"][U]["open_slot_skill_group_list"] == {"2": 1} and s["currencies"]["16"] == [4500, 0] and s["items"]["3067"]["a"] == 1
+    assert r["updates"]
+    with pytest.raises(Failed):
+        st.open_line(setup(), U, 2)                                                    # 没有設計図
+    with pytest.raises(Failed):
+        st.open_line(setup(), U, 9)
+
+
+def call(session, index, cmd, ints, texts):
+    router = Router()
+    SS.register(router)
+    PL.register(router)
+    ctx = Ctx(None, session, design=Design())
+    return router.dispatch(ctx, Rpc.make(index, u32=[[cmd], list(ints)], strs=[list(texts)]))
+
+
+def test_routes_push_the_stone_then_the_plate_and_failures_push_the_current_state():
+    session = setup(A_, D_)
+    out = call(session, S_STAR_STONE, SS.INSERT, [201, 1], [U + ",item-10"])
+    assert cmds(out) == [(C_STAR_STONE, 1), (C_STAR_PLATE, 1)] and json.loads(out[0].strs[0][1])["insert_plate_role_uid"] == U
+    assert json.loads(out[1].strs[0][1])["star_stone_list"] == {"1": "item-10"} and session["star_plates"][U]["star_stone_list"] == {"1": "item-10"}
+    out = call(session, S_STAR_STONE, SS.STRENGTHEN, [], ["item-13,item-10"])
+    assert cmds(out)[0] == (C_BACKPACK, 145) and (C_STAR_STONE, 2) in cmds(out) and (C_STAR_STONE, 1) in cmds(out)
+    before = copy.deepcopy(session)
+    out = call(session, S_STAR_STONE, SS.INSERT, [201, 1], [U + ",item-99"])
+    assert session == before and cmds(out) == []
+    out = call(session, S_STAR_PLATE, PL.CHOOSE, [2], [U])
+    assert cmds(out) == [(C_STAR_PLATE, 1)] and session["star_plates"][U]["choose_slot_skill_group_id"] == 2
+    out = call(session, S_STAR_PLATE, PL.OPEN, [2], [U])                               # 没有設計図：不开放，重推原样
+    assert json.loads(out[0].strs[0][1])["open_slot_skill_group_list"] == {} and "2" not in session["star_plates"][U]["open_slot_skill_group_list"]

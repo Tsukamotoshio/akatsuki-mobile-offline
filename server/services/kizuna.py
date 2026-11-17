@@ -59,3 +59,53 @@ def active(design, owner_id, member_ids):
         if row and all(g in have for g in row["_roleGroup"] if g):
             out.append((kid, row["_skillId"]))
     return out
+
+
+# ---- 存档和改存档（3d）----
+# 存档键 kizuna = {主角色 uid: {"members": [成员 uid], "scores": [成员战力分]}}（分数是设成员那一刻算的，和客户端预览一致；
+# 成员之后升级不重算，要重新设一次，和客户端行为一致：它只在收到应答时按服务器给的分数更新）。
+# RoleData 里：主角色 kizuna_members / kizuna_members_score / kizuna_members_group_id；成员 kizuna_assist = 主角色 uid。
+import json                                                          # noqa: E402
+
+from .kizuna_book import blocked, drop, fields, members_of, owner_of  # noqa: E402,F401
+from .role_data import instances                                     # noqa: E402
+from .role_training import Failed                                    # noqa: E402
+
+MODIFY_REPLY, RELATION_REPLY = 524, 523
+
+
+def set_members(design, s, owner_uid, member_uids, behavior, attrs_of):
+    """268 换成员。attrs_of(uid, rid) → 最终能力值 {"hp","str","ats","def","adf","spd"}（旧实现的属性计算，没算出来给 None）。
+    返回 {"uid", "old": […], "new": […], "scores": […], "groups": […]}；不行抛 Failed。"""
+    by_uid = {u: rid for _, u, rid in instances(s)}
+    if owner_uid not in by_uid or len(set(member_uids)) != len(member_uids) or any(m not in by_uid for m in member_uids):
+        raise Failed("角色不存在或重复")
+    if behavior(owner_uid, by_uid[owner_uid]) == 15:
+        raise Failed("主角色在遠征")
+    teamed = set(s.get("deploy_uids") or []) | set(s.get("team_sub_uids") or [])
+
+    def view(uid):
+        return {"uid": uid, "id": by_uid[uid], "in_team": uid in teamed or behavior(uid, by_uid[uid]) in (2, 3),
+                "members": members_of(s, uid), "owner": owner_of(s, uid)}
+    reason, bad = check_members(design, view(owner_uid), [view(m) for m in member_uids])
+    if reason != OK:
+        raise Failed("成员不合格：原因 %d，%s" % (reason, bad))
+    scores = []
+    for m in member_uids:
+        attrs = attrs_of(m, by_uid[m])
+        if attrs is None:
+            raise Failed("算不出成员 %s 的能力值" % m)
+        scores.append(score(attrs))
+    old = members_of(s, owner_uid)
+    book = s.setdefault("kizuna", {})
+    if member_uids:
+        book[owner_uid] = {"members": list(member_uids), "scores": scores}
+    else:
+        book.pop(owner_uid, None)
+    groups = [design.row("role", by_uid[m])["_roleGroup"] for m in member_uids]
+    return {"uid": owner_uid, "old": old, "new": list(member_uids), "scores": scores, "groups": groups}
+
+
+def modify_json(result):
+    return json.dumps({"role_uid": result["uid"], "old_members": result["old"], "new_members": result["new"],
+                       "score_list": result["scores"], "group_id_list": result["groups"]}, separators=(",", ":"))

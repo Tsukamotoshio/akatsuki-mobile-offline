@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import game_server as GS                                              # noqa: E402
 from . import rewrite as RW                                           # noqa: E402
 from .services.craft import apply_extra                               # noqa: E402
+from .modules import role as role_module                              # noqa: E402
 
 log = logging.getLogger(__name__)
 # 会话状态锁（离线只有一个玩家，一把就够）：请求处理（会话层）、旧代码的定时器回调、GM 命令排队执行，
@@ -685,6 +686,7 @@ def install_role(design):
     - 角色实例的增减（player_data 的 grant_role / add_role_dupe / consume_role_instance）和栏位满的提示换成新实现。
       发新角色时旧实现管的连带动作（男女主默认石英、等级同步、成就）还在这里调旧代码。
     旧代码按模块名调这些函数，换掉模块属性就全换了。GM 工具的批量发角色（grant_roles_bulk）不动。"""
+    LegacyConn.design = design
     import achv
     import handlers as H
     import player_data as PD
@@ -761,6 +763,7 @@ def add_save_keys(store, keys):
 
 
 class LegacyConn(GS.Conn):
+    design = None                                    # install_role 设（新模块拼同步数据要用）
     def __init__(self, addr, out):
         super().__init__(None, addr)                 # 只设属性、登记到 ACTIVE_CONNS（GM 触发要用），不 start
         say = lambda text: log.info("%s:%d %s", addr[0], addr[1], text)
@@ -795,6 +798,10 @@ class LegacyConn(GS.Conn):
             "behavior": self._behavior,
             "level_messages": self._level_messages,
             "trained": self._trained,
+            "roles_teams": lambda saved: role_module.load_teams(saved, PD.team_order_json(self), PD.deploy_slots(self)),
+            "roles_sync": lambda teams: role_module.sync_messages(self.design, state, self.providers(), teams)[1],
+            "role_named": self._role_named,
+            "member_attrs": self._member_attrs,
             "advanced": self._advanced,
             "disbanded": self._disbanded,
             "after_sync": self._push_star_plates,
@@ -834,6 +841,27 @@ class LegacyConn(GS.Conn):
             A.sync_progress(self)
         except Exception:
             log.exception("训练的成就计数失败")
+        Q.persist(self)
+
+    def _member_attrs(self, uid, rid):
+        """羁绊战力分要的最终能力值（旧实现的属性计算，取整）：{"hp", "str", "ats", "def", "adf", "spd"}；算不出给 None。"""
+        import role_attrs as RA
+        attrs = RA.player_attrs(self, int(rid), uid)
+        if not attrs:
+            return None
+        return {"hp": attrs[2], "str": attrs[6], "def": attrs[7], "ats": attrs[8], "adf": attrs[9], "spd": attrs[10]}
+
+    def _role_named(self, role_id, times):
+        """指名召集做完后旧实现管的连带：成就（新人訓練「指名召集」累计、みっしぃ计数）和存档。"""
+        import achv as A
+        import quests as Q
+        try:
+            A.bump(self, "cum_gacha_named", times)
+            if role_id in A._mishi_roles():
+                A.bump(self, "cum_gacha_mishi", times)
+            A.sync_progress(self)
+        except Exception:
+            log.exception("指名召集的成就计数失败")
         Q.persist(self)
 
     def _advanced(self, result):

@@ -22,6 +22,7 @@ import random as _random
 
 from . import bag as B
 from . import currency as CUR
+from .kizuna_book import blocked as kizuna_blocked
 from . import role_growth as G
 from .craft import Crafts
 from .orbment import cost_parts
@@ -74,6 +75,8 @@ def advance(design, s, target_uid, material_uids, special, behavior, crafts, rng
             raise Failed("素材 %s 上了锁" % m["uid"])
         if m["uid"] in teamed or behavior(m["uid"], m["id"]):
             raise Failed("素材 %s 在编成 / 船上 / 遠征" % m["uid"])
+        if kizuna_blocked(s, m["uid"]):
+            raise Failed("素材 %s 有羁绊关系" % m["uid"])
         if not G.consumable(design, mrow, G.CONSUME_ADVANCE):
             raise Failed("素材 %s 不能用来觉醒" % m["uid"])
         is_special = _special_material(design, row, mrow)

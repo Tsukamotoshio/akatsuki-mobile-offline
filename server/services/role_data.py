@@ -29,6 +29,7 @@ import json
 
 from ..ids import C_ROLE
 from .equipment import ARMOR, WEAPON, Proficiency, Wear
+from .kizuna_book import fields as kizuna_fields
 
 STARTER_ROLES = (201,)
 DUPE_PID_BASE = 1_000_000_000
@@ -74,6 +75,7 @@ def slot_max_rank(orb, slot):
 
 class RoleData:
     def __init__(self, design):
+        self._design = design
         self._role, self._level, self._orb = (design.table(n) for n in ("role", "level", "orbment"))
         self._prof, self._wear = Proficiency(design), Wear(design)
         self._avatar_group = {}
@@ -127,8 +129,8 @@ class RoleData:
         levels = state.get("avatar_lv") or {}
         return {str(a): int(levels.get(str(a)) or 0) for a in sorted(owned)}
 
-    def build(self, state, rid, uid):
-        """一个实例的 RoleData；表里没有这个角色给 None。"""
+    def build(self, state, rid, uid, by_uid=None):
+        """一个实例的 RoleData；表里没有这个角色给 None。by_uid {实例 uid: 角色 id}（羁绊字段要用；不给就不带）。"""
         row = self._role.get(rid)
         if not row:
             return None
@@ -146,6 +148,8 @@ class RoleData:
         luck = int((state.get("role_luck") or {}).get(uid) or 0)
         if luck:
             out["luck"] = luck
+        if by_uid is not None and state.get("kizuna"):
+            out.update(kizuna_fields(self._design, state, uid, by_uid))
         bonus = (state.get("role_attr_bonus") or {}).get(uid)
         if bonus:
             out["attr_bonus"] = {str(k): int(v) for k, v in bonus.items()}
@@ -153,9 +157,9 @@ class RoleData:
 
     def payload(self, state, extra=None):
         """roles_data：{同步键: RoleData}。extra(rid, uid, data) 给调用方补字段（behavior 等）。"""
-        out = {}
+        out, by_uid = {}, {u: r for _, u, r in instances(state)}
         for pid, uid, rid in instances(state):
-            data = self.build(state, rid, uid)
+            data = self.build(state, rid, uid, by_uid)
             if data:
                 if extra:
                     extra(rid, uid, data)
@@ -168,9 +172,10 @@ def sync_role_message(design, state, uids, source=NORMAL, extra=None):
     u32 [561, 来源]（RoleCreateType：不是 1 的客户端会弹「获得角色」），strs [RoleSyncData JSON]；
     客户端合并进角色表并刷新面板（513 只发「同步完成」事件，面板不刷新）。返回 (模块哈希, u32, strs)。"""
     want, builder, roles = set(uids), RoleData(design), {}
+    by_uid = {u: r for _, u, r in instances(state)}
     for pid, uid, rid in instances(state):
         if uid in want:
-            data = builder.build(state, rid, uid)
+            data = builder.build(state, rid, uid, by_uid)
             if data:
                 if extra:
                     extra(rid, uid, data)

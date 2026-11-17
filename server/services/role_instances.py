@@ -11,6 +11,8 @@
   - 消耗只删指定的那只；本体没了但複製体还在 → 记 role_base_gone，不把複製体升成本体；最后一只没了 → 角色整个移除。
   - 实例有增减就记 _orbment_dirty：下一次 513 后补发导力器同步（新实例没有导力器条目时客户端面板不切换）。
 """
+from ..ids import C_GENERAL
+from .kizuna_book import drop as drop_kizuna
 from .role_data import STARTER_ROLES, base_uid, instances, owned_roles
 
 BASE_MAX, EXTRA_MAX = 50, 950
@@ -95,6 +97,7 @@ def add_dupes(s, rid, count=1, uid=None):
 def _forget_instance(s, uid):
     """实例没了：等级、潜在力、锁定、编成里的 uid。导力器记录留给调用方（解雇要先把石英还回背包）。"""
     _drop(s, ("role_lv", "role_attr_bonus", "role_luck"), uid)
+    drop_kizuna(s, [uid])
     for key in ("role_locked", "deploy_uids", "team_sub_uids"):
         _remove_all(s.get(key), uid)
 
@@ -212,3 +215,8 @@ def remember_groups(design, s, rids):
         if row and row["_faction"] == 0:
             book.add(int(row["_roleGroup"]))
     s["role_book"] = sorted(book)
+
+
+def full_message():
+    """角色栏满的提示（General 530 ShowMsg，文本 83「所持隊員數量達到上限了」）：(模块哈希, u32, strs)。"""
+    return C_GENERAL, [[530], [83]], [[]]

@@ -13,6 +13,7 @@
 """
 from . import bag as B
 from . import currency as CUR
+from . import kizuna
 from .bag import Rules
 from .equipment import ARMOR, WEAPON, Proficiency
 from .orbment import cost_parts
@@ -27,9 +28,7 @@ INHERIT_COST = {0: 40001, 1: 40002}
 
 
 def _kizuna_blocked(s, uid):
-    """羁绊（3d）：是别人的成员或自己带着成员。存档键 kizuna {主角色 uid: [成员 uid]}。"""
-    book = s.get("kizuna") or {}
-    return bool(book.get(uid)) or any(uid in members for members in book.values())
+    return kizuna.blocked(s, uid)
 
 
 def _idle(s, uid, rid, behavior, locked, teamed):
@@ -174,11 +173,5 @@ def inherit(design, s, base_uid, other_uid, behavior):
     levels = s.setdefault("role_lv", {})
     levels[base_uid] = {"lv": builder.level({"role_lv": {base_uid: {"lv": mine[other_uid][0]}}}, design.row("role", new_base), new_base, base_uid), "xp": mine[other_uid][1]}
     levels[other_uid] = {"lv": builder.level({"role_lv": {other_uid: {"lv": mine[base_uid][0]}}}, design.row("role", new_other), new_other, other_uid), "xp": mine[base_uid][1]}
-    kizuna = s.get("kizuna")
-    if isinstance(kizuna, dict):
-        gone = {base_uid, other_uid}
-        for key in list(kizuna):
-            kizuna[key] = [m for m in kizuna[key] if m not in gone]
-            if key in gone or not kizuna[key]:
-                kizuna.pop(key)
+    kizuna.drop(s, [base_uid, other_uid])
     return {"uids": [base_uid, other_uid], "old_ids": [old_b, old_o], "ids": [new_base, new_other], "updates": updates}

@@ -5,7 +5,7 @@
 所以校验失败（抛 Failed）时 s 一个字都没动。s 应该是工作副本：校验之后的步骤再出错（不该发生）也是抛异常，由调用方整份丢掉。
 
 素材不能是：目标自己、上了锁的、在编成（含複製体占着编成位的）/ 飞行船舱室 / 遠征里的（behavior 不是 0）、role_consume_context 里不允许训练的；
-目标不能在遠征。羁绊成员（3d）和讨伐的限制现在没有对应的存档，做到那些步骤时补。
+目标不能在遠征。羁绊成员（带着成员的、挂在别人身上的）也不行；讨伐的限制现在没有对应的存档，做到时补。
 素材角色没了：身上穿的装备放回倉庫、导力器上的石英解下回倉庫（原版客户端筛选里没有「装备着东西不能当素材」，
 也不会一起消失，所以放回去）。
 
@@ -13,6 +13,7 @@ s 是存档字典（键见 services/role_data；还要 items / item_slot_next / 
 """
 from . import bag as B
 from . import currency as CUR
+from .kizuna_book import blocked as kizuna_blocked
 from . import role_growth as G
 from .bag import Rules
 from .craft import Crafts
@@ -72,6 +73,8 @@ def train(design, s, target_uid, material_uids, behavior, crafts, rng):
             raise Failed("素材 %s 上了锁" % uid)
         if uid in teamed or behavior(uid, rid):
             raise Failed("素材 %s 在编成 / 船上 / 遠征" % uid)
+        if kizuna_blocked(s, uid):
+            raise Failed("素材 %s 有羁绊关系" % uid)
         if not G.consumable(design, row, G.CONSUME_TRAIN):
             raise Failed("素材 %s 不能用来训练" % uid)
     builder = RoleData(design)

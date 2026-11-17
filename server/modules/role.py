@@ -28,6 +28,9 @@ select 和 pc 平时相同；选了空套、或旧实现拒绝保存（队员正
   270 换装 [装扮 id] + ["uid"] → 528 ["uid"]（先整套角色同步和等级同步，528 一到面板就按 uid 查角色）；没成功也回 528
   273 强化继承 "基础 uid,右边 uid" → 530（客户端不读参数，收到就播特效）；失败回 65535 [1]
   274 强化返还 "uid" → 566 [1 成功 / 0 失败]；成功后退回的角色、物品、货币和整套角色同步一起发（规则见 services/role_power）
+  267 升级羁绊关系（friendship_unlock 表是空的，没有可解锁的内容，不开放）→ 523 [0]
+  268 设羁绊成员 "主角色 uid,成员 uid,…" → 524 [1] + [KizunaModifyData JSON]（role_uid / old_members / new_members / score_list / group_id_list）；
+      失败 524 [0]。成员战力分由旧实现的属性计算（桥 member_attrs）算，规则见 services/kizuna
   271 图鉴 → 529 ["[角色组, …]"]。规则见 services/role_manage
   257 同步 → 513：先一条片数，再每片一条 [这一片, 编成]；编成（5 套拼成的 JSON 数组）只放在最后一片，其余给空串
   258 保存当前套 [单套 JSON] → 514 [套号] + [存下的那套]（没存成就回原来那套，客户端按它显示）
@@ -56,10 +59,11 @@ from ..services import bag as B
 from ..services import currency as CUR
 from ..services.role_data import GIFT_BOX, ITEM_DROP, NORMAL, SYNC_ROLE, RoleData, instances, sync_role_message
 from ..services.role_advancing import advance
+from ..services.kizuna import MODIFY_REPLY, RELATION_REPLY, modify_json, set_members
 from ..services.role_power import inherit, role_return
 from ..services.role_manage import DISBAND_MAX, book, change_avatar, disband, expand
 from ..services.role_training import Failed, train
-from ..services.role_instances import (BASE_MAX, EXTRA_MAX, FULL, NEW, OWNED, TEAM_SIZE, add_dupes, capacity, consume,  # noqa: F401
+from ..services.role_instances import (full_message, BASE_MAX, EXTRA_MAX, FULL, NEW, OWNED, TEAM_SIZE, add_dupes, capacity, consume,  # noqa: F401
                                        grant, slots_left)
 
 SYNC, EDIT_TEAM, SELECT_TEAM = 257, 258, 263
@@ -78,6 +82,7 @@ EXPAND, EXPAND_REPLY = 264, 520
 DISBAND, DISBAND_REPLY, ALL_DISBAND = 265, 521, 272
 AVATAR, AVATAR_REPLY = 270, 528
 RECORDS, RECORDS_REPLY = 271, 529
+RELATION, MODIFY_KIZUNA = 267, 268
 INHERIT, INHERIT_REPLY = 273, 530
 RETURN, RETURN_REPLY = 274, 566
 ERROR = 65535
@@ -89,7 +94,9 @@ TRAIN_KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override"
 # 觉醒还动：装备熟练度、装扮收藏、出战 / 替补名单里的角色 id（旧实现也读写这两个键，改的只是旧 id → 新 id）
 ADVANCE_KEYS = ("equip_lv", "equip_ovr", "avatar_unlock", "deploy", "team_sub")
 EXPAND_KEYS = ("currencies", "role_max_extra")
-POWER_KEYS = ("avatar_lv", "kizuna")                  # 返还 / 继承还动：装扮等级、羁绊成员（3d 的存档键）
+POWER_KEYS = ("avatar_lv", "kizuna")
+KIZUNA_KEYS = ("kizuna",)
+ROLE_KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override")        # 只读：认实例                  # 返还 / 继承还动：装扮等级、羁绊成员（3d 的存档键）
 TRAIN_READ_ONLY = ("deploy_uids", "team_sub_uids")      # 只读来判断素材在不在编成里，不写回
 log = logging.getLogger(__name__)
 
@@ -259,11 +266,6 @@ def sync_messages(design, state, legacy, teams=None):
 def update_message(design, s, uids, source=NORMAL, extra=None):
     """561（拼法在 services/role_data.sync_role_message，背包模块穿脱装备也用）。"""
     return sync_role_message(design, s, uids, source, extra)
-
-
-def full_message():
-    """角色栏满的提示（文本 83「キャラクターの所持数が上限に達しています」）。"""
-    return C_GENERAL, [[SHOW_MSG], [ROLE_FULL_TEXT]], [[]]
 
 
 def _work_copy(ctx, keys):
@@ -484,6 +486,25 @@ def register(router):
             return ctx.send(C_ROLE, u32=[[ERROR], [1]], strs=[[""]])
         power_done(ctx, work, result, result["uids"])
         ctx.send(C_ROLE, u32=[[INHERIT_REPLY], []], strs=[[""]])
+
+    @router.route(S_ROLE, RELATION)
+    def relation_req(ctx, rpc):
+        ctx.send(C_ROLE, u32=[[RELATION_REPLY], [0]], strs=[[""]])
+
+    @router.route(S_ROLE, MODIFY_KIZUNA)
+    def kizuna_req(ctx, rpc):
+        uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]
+        work = _work_copy(ctx, TRAIN_READ_ONLY + ROLE_KEYS + KIZUNA_KEYS)
+        try:
+            result = set_members(ctx.design, work, uids[0] if uids else "", uids[1:], ctx.legacy["behavior"], ctx.legacy["member_attrs"])
+        except Failed as e:
+            log.info("设羁绊成员失败：%s（请求 %r）", e, rpc.strs)
+            return ctx.send(C_ROLE, u32=[[MODIFY_REPLY], [0]], strs=[[""]])
+        except Exception:
+            log.exception("设羁绊成员出错（请求 %r）", rpc.strs)
+            return ctx.send(C_ROLE, u32=[[MODIFY_REPLY], [0]], strs=[[""]])
+        ctx.put("kizuna", work.get("kizuna", {}))
+        ctx.send(C_ROLE, u32=[[MODIFY_REPLY], [1]], strs=[[modify_json(result)]])
 
     @router.route(S_ROLE, RECORDS)
     def records_req(ctx, rpc):

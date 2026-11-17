@@ -3,7 +3,7 @@
 解雇（PlayerRole.Disband 265 / AllDisband 272，客户端 DisbandRule）：
   - 一次最多 50 个（Disband；AllDisband 是客户端选中的全部，不限）。每个都要过：没上锁、不在编成 / 船舱 / 生产 / 遠征（behavior 不是 0，
     複製体占着编成位也不行）、role_consume_context 允许解雇；固定角色（201 / 302 / 1001 所在的角色组，旧实现的保护；按组算，换装、觉醒后 id 变了也一样）的最后一只不能解雇。
-    有一个不过就整批不做（客户端在选择时已经过滤，过不了的是请求不对）。羁绊成员、讨伐、无尽之塔队伍的限制还没有对应存档，做到时补。
+    有一个不过就整批不做（客户端在选择时已经过滤，过不了的是请求不对）。羁绊成员（带着成员的、挂在别人身上的）也不行；讨伐、无尽之塔队伍的限制还没有对应存档，做到时补。
   - 退米拉：role._disband × 每个。素材一样，身上的装备、导力器上的石英放回倉庫。
 扩充（Expand 264）：每次 +5 个位置，花 70 BC（客户端 RoleDefine.EXPAND_NUMBER / EXPAND_COST_CASH，BC 照扣）；
   总上限沿用旧实现的 1000（50 + 950）。上行 [次数]，客户端点一次发 1。
@@ -14,6 +14,7 @@
   记 role_book（拿到过的角色组）：打开图鉴时补上现有的，角色被解雇 / 被当素材吃掉之前也先记下；以前拿到过又没了的没有记录。
 """
 from . import currency as CUR
+from .kizuna_book import blocked as kizuna_blocked
 from . import role_growth as G
 from .role_data import RoleData, instances
 from .role_instances import BASE_MAX, EXTRA_MAX, capacity, carry_over, consume, remember_groups, transform
@@ -47,6 +48,8 @@ def disband(design, s, uids, behavior, limit=DISBAND_MAX):
             raise Failed("角色 %s 上了锁" % uid)
         if uid in teamed or behavior(uid, rid):
             raise Failed("角色 %s 在编成 / 船上 / 遠征" % uid)
+        if kizuna_blocked(s, uid):
+            raise Failed("角色 %s 有羁绊关系" % uid)
         if not G.consumable(design, row, G.CONSUME_DISBAND):
             raise Failed("角色 %s 不能解雇" % uid)
         group = row["_roleGroup"]

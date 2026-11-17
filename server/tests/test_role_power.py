@@ -86,9 +86,9 @@ def test_inherit_swaps_forms_levels_proficiency_and_potential():
 
 
 def test_inherit_clears_kizuna_and_refuses_bad_pairs():
-    s = setup(roles_owned=[106, 207], kizuna={"role-local-106": ["x"], "other": [U207, "y"]})
+    s = setup(roles_owned=[106, 207], kizuna={"role-local-106": {"members": ["x"], "scores": [1]}, "other": {"members": [U207, "y"], "scores": [2, 3]}})
     P.inherit(Design(), s, "role-local-106", U207, idle)
-    assert s["kizuna"] == {"other": ["y"]}
+    assert s["kizuna"] == {"other": {"members": ["y"], "scores": [3]}}
     base = setup(roles_owned=[106, 207, 302, 406], role_locked=[U207])
     for a, b, behavior in [("role-local-106", "role-local-106", idle), ("role-local-106", "nobody", idle), ("role-local-106", U207, idle),
                            ("role-local-106", "role-local-302", idle), ("role-local-106", "role-local-406", idle),
