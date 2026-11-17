@@ -23,11 +23,14 @@ TABLES["role"][66] = role(66, 66)
 
 
 def row(i, kind=0, rid=0, amount=0, point=0, note=0):
-    return {"_id": i, "_rewardType": kind, "_rewardID": rid, "_rewardAmount": amount, "_rewardPoint": point, "_achvNotification": note}
+    return {"_id": i, "_rewardType": kind, "_rewardID": rid, "_rewardAmount": amount, "_rewardPoint": point, "_achvNotification": note, "_achvType": 7, "_checkCount": 0}
 
 
 TABLES["achievement"] = {r["_id"]: r for r in (row(1, 1, 16, 500, 10), row(2, 2, POTION, 3, 5), row(3, 3, 66, 2, 0), row(4), row(5, 7, 9, 1), row(6, 6, 1, 9),
-                                               row(7, 5, 1, 3000), row(8, 1, 16, 1), row(9, 1, 16, 1))}
+                                               row(7, 5, 1, 3000), row(8, 1, 16, 1), row(9, 1, 16, 1), row(10, 7, 777, 1), row(11, 7, 778, 1),
+                                               dict(row(12, 1, 16, 7), _achvType=6))}
+TABLES["giftbox"] = {777: {"_id": 777, "_typeData": [1, 2], "_pidData": [16, POTION], "_amountData": [40, 2]}, 778: {"_id": 778, "_typeData": [0], "_pidData": [0], "_amountData": [0]}}
+TABLES["itemdrop"] = {}
 
 
 class Design(Base):
@@ -45,7 +48,10 @@ def setup(done=(1, 2, 3, 4, 5, 6, 7), **extra):
 
 
 def test_rewards_points_and_unclaimed_come_from_the_mobile_table():
-    assert A.reward_of(D, 1) == (1, 16, 500) and A.reward_of(D, 4) is None and A.reward_of(D, 5) is None and A.reward_of(D, 99) is None
+    assert A.reward_of(D, 1) == (1, 16, 500) and A.reward_of(D, 4) is None
+    assert A.reward_of(D, 5) is None and A.reward_of(D, 99) is None                                 # 7 型指向不存在的礼盒
+    assert A.reward_of(D, 10) == (7, 777, 1) and A.reward_of(D, 11) is None                         # 有内容的礼盒按礼盒发，空礼盒没有奖励
+    assert A.manual_ids(D) == {12}
     s = setup()
     assert A.total_point(D, s) == 15 and A.unclaimed(D, s) == [1, 2, 3, 6, 7]
 
@@ -58,6 +64,9 @@ def test_claim_pays_currency_item_role_and_asks_the_legacy_side_for_level_and_en
     assert r["new_roles"] == [66] and r["gave_roles"] and s["role_dupes"] == {"66": ["role-local-66#1"]}
     assert A.claim(D, s, 7)["level"] == 3000 and A.claim(D, s, 6)["energy"] == (1, 9)
     assert sorted(s["achv_rewarded"]) == [1, 2, 3, 6, 7] and A.unclaimed(D, s) == []
+    g = setup(done=(10,))
+    r = A.claim(D, g, 10)
+    assert g["currencies"]["16"] == [40, 0] and r["changes"] and g["achv_rewarded"] == [10]                   # 7 型：按礼盒发
 
 
 def test_claim_refusals_change_nothing():
@@ -71,8 +80,8 @@ def test_claim_refusals_change_nothing():
         A.claim(D, copy.deepcopy(base), 3)                           # 角色栏放不下 2 个（只剩 1 格）
     s = copy.deepcopy(base)
     A.claim(D, s, 1)
-    with pytest.raises(A.Refused):
-        A.claim(D, s, 1)                                             # 已经领过
+    with pytest.raises(A.Already):
+        A.claim(D, s, 1)                                             # 已经领过（回成功让客户端刷新，不是错误）
     full = setup(done=(2,), items={str(i): {"a": 1, "slot": i, "bp": 3} for i in range(1, 151)}, item_slot_next=151)
     with pytest.raises(A.Refused):
         A.claim(D, full, 2)                                          # 倉庫满了
@@ -80,8 +89,10 @@ def test_claim_refusals_change_nothing():
 
 def test_claim_all_skips_manual_ids_and_the_ones_that_do_not_fit():
     s = setup(roles_owned=list(range(1, 50)) + [201])
-    done, results = A.claim_all(D, s, skip={2})
-    assert done == [1, 6, 7] and len(results) == 3                   # 2 手动；3 角色栏放不下
+    done, results, failed = A.claim_all(D, s, skip={2})
+    assert done == [1, 6, 7] and len(results) == 3 and failed        # 2 手动；3 角色栏放不下（要提示）
+    ok = setup(done=(1, 2))
+    assert A.claim_all(D, ok, skip={2})[2] is False                  # 只有手动的被跳过：不算失败
 
 
 def test_init_packets_split_set_flags_and_drop_ids_the_mobile_table_does_not_have():
@@ -134,10 +145,41 @@ def test_routes_echo_the_id_and_reply_in_the_client_shapes():
     out = call(s, N.REWARD, [1])
     assert cmds(out) == [(C_CURRENCY, 513), (C_ACHIEVEMENT, 36)] and out[-1].u32 == ((36,), (0,)) and out[-1].strs == (("1",),)
     before = copy.deepcopy(s)
-    assert call(s, N.REWARD, [1])[0].u32 == ((36,), (3,)) and call(s, N.REWARD, [99])[0].u32 == ((36,), (3,)) and s == before
+    assert call(s, N.REWARD, [1])[0].u32 == ((36,), (0,)) and call(s, N.REWARD, [99])[0].u32 == ((36,), (3,)) and s == before   # 已领过：成功；没达成：错误
     legacy = AchLegacy()
     out = call(s, N.REWARD_ALL, legacy=legacy)
     order = cmds(out)
     assert order.index((C_ROLE, 513)) < order.index((C_ACHIEVEMENT, 37)) and (C_BACKPACK, 145) not in order            # 2 是手动的
     assert json.loads(out[-1].strs[0][0]) == {"all_success": 1, "list": [3, 6, 7]} and len(legacy.claimed) == 1
     assert call(s, N.EXCHANGE)[0].u32 == ((38,), (0,)) and call(s, N.SHARING)[0].u32 == ((39,), (0,))
+
+
+def test_a_full_roster_makes_reward_all_say_not_everything_succeeded():
+    s = setup(roles_owned=list(range(1, 50)) + [201])
+    out = call(s, N.REWARD_ALL)
+    assert json.loads(out[-1].strs[0][0]) == {"all_success": 0, "list": [1, 6, 7]}
+
+
+def test_init_and_poll_failures_reply_with_the_error_codes():
+    s = setup(achievements={"1": "oops"})
+    out = call(s, N.INIT)
+    assert out[0].u32 == ((33,), (1,))
+    s["achv_pending"] = [{"t": 1}]
+    assert call(s, N.POLL)[0].u32 == ((34,), (2,))
+
+
+def test_reward_all_sends_one_merged_backpack_change():
+    s = setup(done=(2, 10))
+    out = call(s, N.REWARD_ALL)
+    assert [c for c in cmds(out) if c[1] == 145] == [(C_BACKPACK, 145)]
+
+
+def test_the_bridge_turns_the_mobile_table_into_the_metadata_the_legacy_counting_reads(monkeypatch):
+    import types
+    from server import legacy_bridge as LBR
+    fake = types.ModuleType("achv")
+    monkeypatch.setitem(sys.modules, "achv", fake)
+    LBR.install_achievement(D)
+    meta = fake._load_meta()
+    assert meta["rewards"]["1"] == [1, 16, 500] and meta["points"] == {"1": 10, "2": 5} and "5" not in meta["rewards"] and meta["rewards"]["10"] == [7, 777, 1]
+    assert set(meta["rewarded_ids"]) == {1, 2, 3, 6, 7, 8, 9, 10, 12}

@@ -645,9 +645,10 @@ def install_achievement(design):
     （两边有 284 处奖励对不上）。达成的判定（progress_map、各处 bump / grant）还是旧实现的。"""
     import achv as A
     rows = design.table("achievement")
-    meta = {"rewarded_ids": [i for i, r in rows.items() if r["_rewardType"] in (1, 2, 3, 5, 6) and r["_rewardAmount"] > 0],
-            "rewards": {str(i): [r["_rewardType"], r["_rewardID"], r["_rewardAmount"]] for i, r in rows.items()
-                        if r["_rewardType"] in (1, 2, 3, 5, 6) and r["_rewardAmount"] > 0},
+    from .services.achievement import reward_of
+    rewards = {i: reward_of(design, i) for i in rows}
+    meta = {"rewarded_ids": [i for i, r in rewards.items() if r],
+            "rewards": {str(i): list(r) for i, r in rewards.items() if r},
             "points": {str(i): r["_rewardPoint"] for i, r in rows.items() if r["_rewardPoint"]},
             "notifications": {str(i): r["_achvNotification"] for i, r in rows.items() if r["_achvNotification"]},
             "check_counts": {str(i): r["_checkCount"] for i, r in rows.items() if r["_checkCount"]}}
@@ -892,7 +893,7 @@ class LegacyConn(GS.Conn):
         for r in results:
             try:
                 if r["level"]:
-                    LV.add_xp(self, r["level"])
+                    LV.grant(self, r["level"])
                 if r["energy"]:
                     E.set_energy(self, r["energy"][0], E.get(self, r["energy"][0]) + r["energy"][1])
                 A._remove_reward_notification(self, r["aid"])

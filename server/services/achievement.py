@@ -18,17 +18,23 @@ from . import bag as B
 from . import currency as CUR
 from .bag import Rules
 from .mail import bag_fits
+from .rewards import Rewards
 from .role_instances import add_dupes, grant, slots_left
 
-CURRENCY, ITEM, ROLE, LEVEL, ENERGY = 1, 2, 3, 5, 6
-REWARD_TYPES = (CURRENCY, ITEM, ROLE, LEVEL, ENERGY)
+CURRENCY, ITEM, ROLE, LEVEL, ENERGY, GIFTBOX = 1, 2, 3, 5, 6, 7
+REWARD_TYPES = (CURRENCY, ITEM, ROLE, LEVEL, ENERGY, GIFTBOX)
 HAS_POINT, HAS_ACHIEVED, HAS_REWARD, HAS_PERCENTAGE, MORE = 1, 2, 4, 8, 0x20
 GAINED, POINT_INCREASED = 1, 2                                  # Result 里的类型
 PACKET_BYTES = 45000
 SUCCESS, REWARD_ERROR = 0, 3
+TRAINING_EVENT_CHAPTER = 6
 
 
 class Refused(Exception):
+    pass
+
+
+class Already(Refused):
     pass
 
 
@@ -36,8 +42,15 @@ def reward_of(design, aid):
     """(类型, id, 数量)；没有奖励给 None。"""
     row = design.row("achievement", aid)
     if row and row["_rewardType"] in REWARD_TYPES and row["_rewardAmount"] > 0:
+        if row["_rewardType"] == GIFTBOX and not any((design.row("giftbox", row["_rewardID"]) or {}).get("_typeData") or []):
+            return None                                             # 礼盒不存在或是空的
         return row["_rewardType"], row["_rewardID"], row["_rewardAmount"]
     return None
+
+
+def manual_ids(design):
+    """不进一键领取的成就：训练评价特别賞（_achvType 6，战斗训练左下角，要玩家手动领；旧实现 2026-11-01 用户定）。"""
+    return {i for i, r in design.table("achievement").items() if r["_achvType"] == TRAINING_EVENT_CHAPTER and reward_of(design, i)}
 
 
 def point_of(design, aid):
@@ -100,49 +113,61 @@ def poll(s):
                        for p in pend if isinstance(p, dict)], separators=(",", ":"))
 
 
-def claim(design, s, aid):
-    """领一个。返回 {"aid", "changes", "updates", "gave_roles", "new_roles", "level", "energy"}（level / energy 是要旧实现去加的）；不行抛 Refused。"""
-    if aid in {int(x) for x in s.get("achv_rewarded") or []} or str(aid) not in (s.get("achievements") or {}):
-        raise Refused("没达成或已经领过")
+def claim(design, s, aid, rewards=None):
+    """领一个。返回 {"aid", "changes", "updates", "gave_roles", "new_roles", "level", "energy"}（level / energy 是要旧实现去加的）；不行抛 Refused。
+    已经领过的抛 Already（客户端显示可领而服务器已记已领时，回成功让它刷新，同邮件）。"""
+    if aid in {int(x) for x in s.get("achv_rewarded") or []}:
+        raise Already("已经领过")
+    if str(aid) not in (s.get("achievements") or {}):
+        raise Refused("没达成")
     reward = reward_of(design, aid)
     if reward is None:
         raise Refused("没有奖励")
     kind, rid, amount = reward
+    got = {"currency": {}, "items": {}, "roles": {}}
     out = {"aid": aid, "changes": [], "updates": [], "gave_roles": False, "new_roles": [], "level": 0, "energy": None}
-    equipped = B.equipped_slots(s.get("orbments"))
-    if kind == ROLE and amount > slots_left(s):
-        raise Refused("角色栏放不下")
-    if kind == ITEM and not bag_fits(design, s, {rid: amount}, equipped):
-        raise Refused("背包放不下")
     if kind == CURRENCY:
-        out["updates"] = CUR.grant(s, rid, amount)[1]
+        got["currency"][rid] = amount
     elif kind == ITEM:
-        out["changes"] = B.grant(s, Rules(design), rid, amount, False, None, equipped)
+        got["items"][rid] = amount
     elif kind == ROLE:
-        n = amount
-        if grant(s, rid) == "new":
-            out["new_roles"].append(rid)
-            n -= 1
-        if n > 0:
-            add_dupes(s, rid, n)
-        out["gave_roles"] = True
+        got["roles"][rid] = amount
+    elif kind == GIFTBOX:
+        got = (rewards or Rewards(design.table("giftbox"), design.table("itemdrop"))).resolve(rid, force=1) or got
     elif kind == LEVEL:
         out["level"] = amount
     elif kind == ENERGY:
         out["energy"] = (rid, amount)
+    equipped = B.equipped_slots(s.get("orbments"))
+    if sum(got["roles"].values()) > slots_left(s):
+        raise Refused("角色栏放不下")
+    if got["items"] and not bag_fits(design, s, got["items"], equipped):
+        raise Refused("背包放不下")
+    for t, n in sorted(got["currency"].items()):
+        out["updates"] += CUR.grant(s, t, n)[1]
+    for iid, n in sorted(got["items"].items()):
+        out["changes"] += B.grant(s, Rules(design), iid, n, False, None, equipped)
+    for r, n in sorted(got["roles"].items()):
+        if grant(s, r) == "new":
+            out["new_roles"].append(r)
+            n -= 1
+        if n > 0:
+            add_dupes(s, r, n)
+        out["gave_roles"] = True
     s.setdefault("achv_rewarded", []).append(aid)
     return out
 
 
-def claim_all(design, s, skip=()):
-    """一键领取。返回 ([领成功的 id], [各个领取结果])。"""
-    done, results = [], []
+def claim_all(design, s, skip=(), rewards=None):
+    """一键领取。返回 ([领成功的 id], [各个领取结果], 是否有没领成的（放不下；手动的不算）)。"""
+    done, results, failed = [], [], False
     for aid in unclaimed(design, s):
         if aid in skip:
             continue
         try:
-            results.append(claim(design, s, aid))
+            results.append(claim(design, s, aid, rewards))
         except Refused:
+            failed = True
             continue
         done.append(aid)
-    return done, results
+    return done, results, failed
