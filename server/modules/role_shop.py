@@ -110,6 +110,8 @@ def register(router):
         ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
         ctx.defer(ctx.legacy["level_messages"])
         ctx.send(C_ROLE_SHOP, u32=[[EXCHANGE_REPLY], [role_id]], strs=[[""]])
+        if result["got_new"]:
+            ctx.defer(lambda: ctx.legacy["roles_got"]([role_id]) or [])
         ctx.defer(lambda: ctx.legacy["role_named"](role_id, times) or [])
 
     @router.route(S_ROLE_SHOP, VALID_IDS)

@@ -801,6 +801,7 @@ class LegacyConn(GS.Conn):
             "roles_teams": lambda saved: role_module.load_teams(saved, PD.team_order_json(self), PD.deploy_slots(self)),
             "roles_sync": lambda teams: role_module.sync_messages(self.design, state, self.providers(), teams)[1],
             "role_named": self._role_named,
+            "roles_got": self._roles_got,
             "member_attrs": self._member_attrs,
             "advanced": self._advanced,
             "disbanded": self._disbanded,
@@ -850,6 +851,24 @@ class LegacyConn(GS.Conn):
         if not attrs:
             return None
         return {"hp": attrs[2], "str": attrs[6], "def": attrs[7], "ats": attrs[8], "adf": attrs[9], "spd": attrs[10]}
+
+    def _roles_got(self, rids):
+        """新角色入账之后旧实现管的连带（旧 grant_role 做的）：男女主设计自带的槽 1 石英补成真实物品、成就计数。"""
+        import achv
+        import player_data as PD
+        import quests as Q
+        for rid in rids:
+            if rid in PD.DEFAULT_SLOT_QUARTZ:
+                try:
+                    PD.ensure_default_quartz(self, [rid])
+                except Exception:
+                    log.exception("默认石英补发失败：%d", rid)
+            for hook in (lambda: achv.on_daily(self, "d_role_get"), lambda: achv.on_role_get(self, rid)):
+                try:
+                    hook()
+                except Exception:
+                    log.exception("发角色的成就计数失败")
+        Q.persist(self)
 
     def _role_named(self, role_id, times):
         """指名召集做完后旧实现管的连带：成就（新人訓練「指名召集」累计、みっしぃ计数）和存档。"""

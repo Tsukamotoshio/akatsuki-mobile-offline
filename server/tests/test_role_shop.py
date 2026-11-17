@@ -73,7 +73,7 @@ def call(session, cmd, ints=()):
     N.register(router)
     legacy = Legacy().providers()
     legacy.update(roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY),
-                  roles_sync=lambda teams: R.sync_messages(Design(), session, legacy, teams)[1], role_named=lambda *a: None)
+                  roles_sync=lambda teams: R.sync_messages(Design(), session, legacy, teams)[1], role_named=lambda *a: None, roles_got=lambda rids: None)
     ctx = Ctx(None, session, design=Design(), legacy=legacy)
     return router.dispatch(ctx, Rpc.make(S_ROLE_SHOP, u32=[[cmd], list(ints)]))
 
