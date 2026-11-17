@@ -11,8 +11,16 @@ _priceA / _numberA 单抽的价格和每次抽几个、_priceB / _numberB 十连
   - 教学池（1）不收费（自定：新档没有教学券 106 也要能完成教学，用户 2026-10-30 定）。
   - 每抽一个角色实例（services/role_instances：新角色本体，已有的加複製体，没有转碎片的机制），发完角色栏放不下整个十连就整个不抽（RolesIsOverflow）。
   - BOX 池：箱子里每格有固定份数，一次拿 1 份不放回，抽完这箱（剩余不够这一次）回 GachaNumberError；存档 gacha_box_taken {池: {"档位,角色": 份数}}。
-  还没做的（4e-3）：保底券（spTicket）、自动补购、引き直し、每日特价、十连送的引换券、BOX 的最后一个奖励和重置。
-存档键：gacha_draws {池: 已抽次数}、gacha_role_draws {池: {角色: 次数}}（旧实现同名同格式）、gacha_box_taken。
+  - 每日特价：池有 _dailyGachaMethod（30374 / 30459 / 30468 / 30471，单抽 125 BC，界面上「1日1回 限定特価」）时，每个业务日第一次单抽（次数 1）按它收，
+    记进 gacha_daily（新的一天由模块清掉并推 16）；界面显示的价格就是这个，服务器要一致。
+  - 保底券（请求里的保底券类型 1 / 2 / 3，池的 _spTicket4 / 5 / 6 是券的物品 id，如 170「★4以上確定ガチャチケット」、171「★5以上」）：
+    用一张券做一次单抽，只在该稀有度以上里抽（比例列照旧归一），不再收别的费用。（自定：原版没查到券和价格的关系，按「券顶替付费、保证稀有度」做。）
+  - BOX 最后一个奖励（last_one，7 → 8）：箱子抽空后领一次池的 _lastOne（一个角色，同抽卡发法），记进 gacha_last_one，领了这个池就不再开；
+    最后奖励不记进抽卡历史、不计「抽到角色数」类成就（原版没查到，按不算）；
+    重置（reset_box，9 → 10）：池有 resetCost（30032 – 30034 的 500 BC）时付 BC 清掉这个池的已抽记录重新开始（自定：不要求抽空，原版没查到）。
+  没做：自动补购（请求里的标志，付不起时客户端自己切第二抽法）、引き直し / 预抽（表里没有池用 _pregachaVersion）、进度抽（_progressPrice 全是 0）、
+  十连送的引换券（表里没有池和券的对应，要等做交换屋时按月份券配置）。
+存档键：gacha_draws {池: 已抽次数}、gacha_role_draws {池: {角色: 次数}}（旧实现同名同格式）、gacha_box_taken、gacha_daily [池]、gacha_last_one [池]。
 """
 import random
 
@@ -28,7 +36,7 @@ MAX_SINGLES = 50
 TUTORIAL_BOX = 1
 BC, TICKET_ITEM = CUR.BC, 121
 # 客户端 GachaErrno
-NOT_IN_TIME, WRONG_METHOD, NOT_ENOUGH, OVERFLOW, NUMBER_ERROR = 1, 2, 3, 7, 11
+NOT_IN_TIME, WRONG_METHOD, NOT_ENOUGH, WITHDRAW, OVERFLOW, NOT_ALL, WITHOUT_LAST_ONE, NUMBER_ERROR = 1, 2, 3, 6, 7, 8, 9, 11
 
 
 class GachaError(Exception):
@@ -75,8 +83,9 @@ def _affordable(s, price_type, amount, equipped):
     return CUR.get(s, cur) >= amount if cur else B.count(s, item, equipped) >= amount
 
 
-def draw(design, s, box_id, kind, number, now, day, rng=random):
-    """抽。返回 {"rolled": [角色], "uids": [实例], "new_roles": [本体新发的], "changes": 背包变化, "updates": 货币更新, "cost": ...}。"""
+def draw(design, s, box_id, kind, number, now, day, rng=random, sp_ticket=0):
+    """抽。sp_ticket：保底券类型（1 ★4 以上、2 ★5 以上、3 ★6）。
+    返回 {"rolled": [角色], "uids": [实例], "new_roles": [本体新发的], "changes": 背包变化, "updates": 货币更新, "daily": 用了每日特价}。"""
     if kind not in (A, B_TEN) or (kind == A and not 1 <= number <= MAX_SINGLES):
         raise GachaError(WRONG_METHOD, "抽法 %s 次数 %s 不对" % (kind, number))
     box = design.row("gacha_box", box_id)
@@ -84,10 +93,24 @@ def draw(design, s, box_id, kind, number, now, day, rng=random):
         raise GachaError(NOT_IN_TIME, "池 %s 现在不开" % box_id)
     equipped = B.equipped_slots(s.get("orbments"))
     free = box_id == TUTORIAL_BOX
-    if free:
+    min_rarity, daily = 0, False
+    if sp_ticket:
+        item = box["_spTicket%d" % (3 + sp_ticket)] if sp_ticket in (1, 2, 3) else 0
+        if not item or kind != A or number != 1 or box["_boxType"] != GP.PROBABILITY:
+            raise GachaError(WRONG_METHOD, "池 %s 不能用保底券 %s" % (box_id, sp_ticket))
+        method = design.row("gacha_method", box["_gachaMethod"])
+        price_type, amount, pulls, min_rarity = item, 1, 1, 3 + sp_ticket
+        if not _affordable(s, price_type, amount, equipped):
+            raise GachaError(NOT_ENOUGH, "没有保底券 %s" % item)
+    elif free:
         method = design.row("gacha_method", box["_gachaMethod"])
         pulls = number if kind == A else method["_numberB"]
         price_type = amount = 0
+    elif kind == A and number == 1 and box["_dailyGachaMethod"] and box_id not in (s.get("gacha_daily") or []):
+        method = design.row("gacha_method", box["_dailyGachaMethod"])             # 每天第一次单抽收特价，界面上也是这个价
+        price_type, amount, pulls, daily = method["_priceType"], method["_priceA"], 1, True
+        if not _affordable(s, price_type, amount, equipped):
+            raise GachaError(NOT_ENOUGH, "付不起")
     else:
         method, price_type, amount = _method(design, s, box, kind, number, equipped)
         pulls = number if kind == A else method["_numberB"]
@@ -97,6 +120,8 @@ def draw(design, s, box_id, kind, number, now, day, rng=random):
     rolled, taken = [], None
     if box["_boxType"] == GP.PROBABILITY:
         slots = G.pool(rows)
+        if min_rarity:
+            slots = {r: v for r, v in slots.items() if r >= min_rarity}
         limited = G.pool(rows, limited_only=True) if kind == B_TEN and method["_limitedGroupB"] else {}
         try:
             for i in range(pulls):
@@ -145,4 +170,47 @@ def draw(design, s, box_id, kind, number, now, day, rng=random):
         history[str(rid)] = int(history.get(str(rid)) or 0) + 1
     if taken is not None:
         s.setdefault("gacha_box_taken", {})[str(box_id)] = taken
-    return {"rolled": rolled, "uids": uids, "new_roles": new_roles, "changes": changes, "updates": updates}
+    if daily:
+        s.setdefault("gacha_daily", []).append(box_id)
+    return {"rolled": rolled, "uids": uids, "new_roles": new_roles, "changes": changes, "updates": updates, "daily": daily}
+
+
+def _box_left(design, s, box):
+    stock = G.box_stock(_group_rows(design, s, box))
+    taken = (s.get("gacha_box_taken") or {}).get(str(box["_id"])) or {}
+    return sum(stock.values()) - sum(taken.values())
+
+
+def last_one(design, s, box_id, now, day):
+    """领 BOX 的最后一个奖励。返回 {"rolled": [角色], "uids": [...], "new_roles": [...]}。"""
+    box = design.row("gacha_box", box_id)
+    if not box or box["_boxType"] != GP.BOX or box_id not in GP.valid_ids(design, s, now, day):
+        raise GachaError(NOT_IN_TIME, "池 %s 现在不开" % box_id)
+    if not box["_lastOne"] or box_id in (s.get("gacha_last_one") or []):
+        raise GachaError(WITHOUT_LAST_ONE, "池 %s 没有（或已领过）最后一个奖励" % box_id)
+    if _box_left(design, s, box) > 0:
+        raise GachaError(NOT_ALL, "池 %s 还没抽空" % box_id)
+    if slots_left(s) < 1:
+        raise GachaError(OVERFLOW, "角色栏满了")
+    rid = box["_lastOne"]
+    if grant(s, rid) == NEW:
+        uids, new = [base_uid(s, rid)], [rid]
+    else:
+        uids, new = add_dupes(s, rid, 1), []
+    s.setdefault("gacha_last_one", []).append(box_id)
+    return {"rolled": [rid], "uids": uids, "new_roles": new}
+
+
+def reset_box(design, s, box_id, now, day):
+    """花 BC 重置 BOX 池。返回 {"updates": 货币更新}。"""
+    box = design.row("gacha_box", box_id)
+    if not box or box["_boxType"] != GP.BOX or box_id not in GP.valid_ids(design, s, now, day):
+        raise GachaError(NOT_IN_TIME, "池 %s 现在不开" % box_id)
+    if box["resetCost"] <= 0:
+        raise GachaError(WRONG_METHOD, "池 %s 不能重置" % box_id)
+    paid, updates = CUR.spend(s, [(BC, box["resetCost"])])
+    if not paid:
+        raise GachaError(WITHDRAW, "BC 不够")
+    for key in ("gacha_draws", "gacha_role_draws", "gacha_box_taken", "gacha_last_one"):
+        (s.get(key) or {}).pop(str(box_id), None)
+    return {"updates": updates}

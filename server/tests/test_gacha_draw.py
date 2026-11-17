@@ -27,7 +27,7 @@ TICKET = 186
 
 def box(i, group, kind=1, method=1, method2=0, limit=0):
     return {"_id": i, "_gachaGroupId": group, "_boxType": kind, "_gachaMethod": method, "_gachaMethod2": method2, "_boxLimited": limit, "_lastOne": 0,
-            "resetCost": 0, "_unlockNotify": 0, "_startTime": "201501010000", "_endTime": FAR,
+            "resetCost": 0, "_dailyGachaMethod": 0, "_spTicket4": 0, "_spTicket5": 0, "_spTicket6": 0, "_unlockNotify": 0, "_startTime": "201501010000", "_endTime": FAR,
             "_n_ratio": 0, "_hn_ratio": 0, "_r_ratio": 7000, "_sr_ratio": 3000, "_ssr_ratio": 500, "_ur_ratio": 0, "_le_ratio": 0}
 
 
@@ -56,6 +56,14 @@ TABLES["gacha"] = {r["_id"]: r for r in (
     row(6, 22, 3, [701, 702, 703], numbers=[5, 4, 3]),
     row(7, 23, 3, [801]))}
 TABLES["item"][TICKET] = {"_class": 0, "_setting": 14, "_storage_stack": 99}
+SP4, SP5 = 170, 171
+TABLES["item"][SP4] = TABLES["item"][SP5] = {"_class": 0, "_setting": 14, "_storage_stack": 99}
+TABLES["gacha_box"][25] = {**box(25, 25, method=8), "_dailyGachaMethod": 9, "_spTicket4": SP4, "_spTicket5": SP5}
+TABLES["gacha_box"][26] = {**box(26, 26, kind=0, method=10, limit=3), "_lastOne": 951}
+TABLES["gacha_box"][27] = {**box(27, 27, kind=0, method=10), "resetCost": 500}
+TABLES["gacha_method"].update({8: method(8, -1, 250, 2250), 9: method(9, -1, 125, 0, number_b=0), 10: method(10, -1, 10, 100)})
+TABLES["gacha"].update({r["_id"]: r for r in (row(10, 25, 3, [311]), row(11, 25, 4, [411]), row(12, 25, 5, [511]), row(13, 26, 3, [901], numbers=[3]),
+                                              row(14, 27, 3, [902], numbers=[2]))})
 
 
 class Design(TS.Design):
@@ -165,6 +173,74 @@ def test_locked_rows_and_story_boxes_follow_the_quests():
         del TABLES["gacha_box"][24], TABLES["gacha"][8], TABLES["gacha"][9], TABLES["trigger"]
 
 
+def test_daily_special_price_is_charged_once_a_day_and_recorded():
+    s = setup()
+    r = draw(s, 25)
+    assert r["daily"] and s["currencies"]["1"] == [4875, 0] and s["gacha_daily"] == [25]
+    r = draw(s, 25)
+    assert not r["daily"] and s["currencies"]["1"] == [4625, 0] and s["gacha_daily"] == [25]       # 第二次回到原价 250
+    t = setup()
+    assert not draw(t, 25, 1, 2)["daily"] and "gacha_daily" not in t and t["currencies"]["1"] == [4500, 0]      # 两连不算
+    broke = setup(currencies={"1": [100, 0]})
+    with pytest.raises(GD.GachaError) as e:
+        draw(broke, 25)
+    assert e.value.errno == GD.NOT_ENOUGH
+
+
+def test_sp_ticket_replaces_payment_and_guarantees_the_rarity():
+    for seed in range(15):
+        s = setup(items={str(SP5): {"a": 1, "slot": 1, "bp": 3}}, item_slot_next=2, gacha_daily=[25])
+        r = GD.draw(D, s, 25, 1, 1, NOW_TEXT, DAY, random.Random(seed), 2)
+        assert r["rolled"] == [511] and TS.count(s, SP5) == 0 and s["currencies"]["1"] == [5000, 0] and r["changes"]
+    s = setup(items={str(SP4): {"a": 1, "slot": 1, "bp": 3}}, item_slot_next=2, gacha_daily=[25])
+    assert {GD.draw(D, copy.deepcopy(s), 25, 1, 1, NOW_TEXT, DAY, random.Random(i), 1)["rolled"][0] for i in range(40)} <= {411, 511}
+    for kind, number, sp, box_id, errno in ((1, 1, 2, 25, GD.NOT_ENOUGH), (2, 0, 1, 25, GD.WRONG_METHOD), (1, 2, 1, 25, GD.WRONG_METHOD),
+                                            (1, 1, 3, 25, GD.WRONG_METHOD), (1, 1, 1, 20, GD.WRONG_METHOD), (1, 1, 9, 25, GD.WRONG_METHOD)):
+        t = setup()
+        before = copy.deepcopy(t)
+        with pytest.raises(GD.GachaError) as e:
+            GD.draw(D, t, box_id, kind, number, NOW_TEXT, DAY, random.Random(1), sp)
+        assert e.value.errno == errno and t == before
+
+
+def test_sp_ticket_does_not_use_up_the_daily_special_price():
+    s = setup(items={str(SP4): {"a": 1, "slot": 1, "bp": 3}}, item_slot_next=2)
+    r = GD.draw(D, s, 25, 1, 1, NOW_TEXT, DAY, random.Random(1), 1)
+    assert not r["daily"] and "gacha_daily" not in s and s["currencies"]["1"] == [5000, 0]
+
+
+def test_last_one_needs_an_empty_box_and_is_given_once():
+    s = setup()
+    before = copy.deepcopy(s)
+    with pytest.raises(GD.GachaError) as e:
+        GD.last_one(D, s, 26, NOW_TEXT, DAY)
+    assert e.value.errno == GD.NOT_ALL and s == before
+    draw(s, 26, 1, 3)
+    assert 26 in GD.GP.valid_ids(D, s, NOW_TEXT, DAY)                                      # 抽空了但最后一个奖励还没领：还在列表里
+    r = GD.last_one(D, s, 26, NOW_TEXT, DAY)
+    assert r["rolled"] == [951] and r["new_roles"] == [951] and r["uids"] == ["role-local-951"] and 951 in s["roles_owned"]
+    assert 26 not in GD.GP.valid_ids(D, s, NOW_TEXT, DAY)
+    for box_id, errno in ((26, GD.NOT_IN_TIME), (23, GD.NOT_IN_TIME), (20, GD.NOT_IN_TIME)):
+        with pytest.raises(GD.GachaError) as e:
+            GD.last_one(D, s, box_id, NOW_TEXT, DAY)
+        assert e.value.errno == errno
+
+
+def test_reset_box_charges_and_forgets_the_draws():
+    s = setup()
+    draw(s, 27, 1, 2)
+    assert s["gacha_draws"] == {"27": 2} and s["gacha_box_taken"]["27"]
+    r = GD.reset_box(D, s, 27, NOW_TEXT, DAY)
+    assert r["updates"] and s["currencies"]["1"] == [5000 - 20 - 500, 0] and s["gacha_draws"] == {} and s["gacha_box_taken"] == {} and s["gacha_role_draws"] == {}
+    assert len(draw(s, 27, 1, 2)["rolled"]) == 2                                           # 又能抽满
+    for box_id, cur, errno in ((26, 5000, GD.WRONG_METHOD), (27, 100, GD.WITHDRAW), (999, 5000, GD.NOT_IN_TIME)):
+        t = setup(currencies={"1": [cur, 0]})
+        before = copy.deepcopy(t)
+        with pytest.raises(GD.GachaError) as e:
+            GD.reset_box(D, t, box_id, NOW_TEXT, DAY)
+        assert e.value.errno == errno and t == before
+
+
 def call(session, ints, at=NOW):
     router = Router()
     N.register(router)
@@ -209,3 +285,40 @@ def test_route_errors_reply_with_the_errno_and_keep_the_save():
     s = setup()
     before = copy.deepcopy(s)
     assert call(s, [20, 2, 0, 1, 0, 0])[0][0].u32 == ((2,), (0, 2)) and call(s, [999, 1, 1, 0, 0, 0])[0][0].u32 == ((2,), (0, 1)) and s == before
+
+
+def test_routes_for_daily_price_last_one_reset_and_new_day():
+    s = setup()
+    out, _ = call(s, [25, 1, 1, 0, 0, 0])
+    order = [(r.index, r.u32[0][0]) for r in out]
+    assert out[order.index((C_GACHA, 15))].u32 == ((15,), (0, 25)) and order.index((C_GACHA, 2)) < order.index((C_GACHA, 15))
+    assert call(s, [25, 1, 1, 0, 0, 0])[0][-1].u32[0] == (2,) and (C_GACHA, 15) not in [(r.index, r.u32[0][0]) for r in call(s, [25, 1, 1, 0, 0, 0])[0]]
+    out, _ = call(setup(), [25, 1, 1, 1, 0, 0])                                          # 没有保底券：回 3
+    assert out[-1].u32 == ((2,), (0, 3)) and out[-1].strs == (("[]", "", ""),)
+    router = Router()
+    N.register(router)
+
+    def go(session, cmd, box_id):
+        providers = TS.Legacy().providers()
+        providers.update(roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY), roles_got=lambda rids: None,
+                         roles_sync=lambda teams: [(C_GENERAL, [[777], []], [["roles"]])])
+        return router.dispatch(Ctx(FixedClock(NOW), session, design=D, legacy=providers), Rpc.make(S_GACHA, u32=[[cmd], [box_id]]))
+    t = setup()
+    assert go(t, 7, 26)[0].u32 == ((8,), (0, 8, 26))                                     # 还没抽空
+    draw(t, 26, 1, 3)
+    out = go(t, 7, 26)
+    order = [(r.index, r.u32[0][0]) for r in out]
+    assert order.index((C_GENERAL, 777)) < order.index((C_GACHA, 8)) and out[-1].u32 == ((8,), (0, 0, 951)) and out[-1].strs == (('["role-local-951"]',),) and 951 in t["roles_owned"]
+    assert go(t, 7, 26)[0].u32 == ((8,), (0, 1, 26))                                     # 领过的池已经不开
+    u = setup()
+    draw(u, 27, 1, 2)
+    assert go(u, 9, 27)[-1].u32 == ((10,), (0, 0, 27, 1)) and u["gacha_draws"] == {}
+    assert go(setup(currencies={"1": [1, 0]}), 9, 27)[0].u32 == ((10,), (0, 6, 27)) and go(setup(), 9, 26)[0].u32 == ((10,), (0, 2, 26))
+    done = setup(gacha_daily=[25])
+    ctx = Ctx(FixedClock(NOW), done, design=D)
+    N.new_day(ctx, day="2026-11-18", previous="2026-11-17")
+    ctx.commit()
+    assert done["gacha_daily"] == [] and [(o.index, o.u32[0][0]) for o in ctx.out] == [(C_GACHA, 16)]
+    quiet = Ctx(FixedClock(NOW), setup(), design=D)
+    N.new_day(quiet, day="x", previous=None)
+    assert quiet.out == []

@@ -9,8 +9,8 @@ _lastOne 是抽空后的奖励，resetCost 是花钱重置的价格。
     开了就不再看原来的时间窗（早就过期了）；其余结束时间都是 2030 年以后，算常驻，看时间窗；
   - 有解锁触发器的（故事池 12 – 15）要条件满足；
   - 没有 lastOne、不能重置、份数有限的 BOX 池（教学池 1、六月限定 BOX 30464）抽满就不再给——客户端不再显示；
-    有 lastOne 或能重置的抽空后留着（还要领最后一个奖或重置）。
-存档键（沿用旧实现）：gacha_draws {池: 已抽次数}、gacha_role_draws {池: {角色: 次数}}（客户端的「残り N/总数」跨登录保持）、quests（解锁条件读它）。
+    有 lastOne 或能重置的抽空后留着（还要领最后一个奖或重置），最后一个奖领了就不再给。
+存档键（沿用旧实现）：gacha_daily（今天用过每日特价的池）、gacha_draws {池: 已抽次数}、gacha_role_draws {池: {角色: 次数}}（客户端的「残り N/总数」跨登录保持）、quests（解锁条件读它）。
 客户端 JSON 键（GachaDatas / TimesRecord 的 JsonProperty，从元数据读出）：unlock、ever、box_limited、unlock_box、daily_gacha、progress_times、
 times_record_list。progress_times 和 box_limited 是 {整数: 整数} 字典，空也要给 {} （给成 [] 客户端解析失败，界面只有背景）。
 """
@@ -56,6 +56,8 @@ def drawn(s, box_id):
 
 
 def _drained(box, s):
+    if box["_lastOne"] and box["_id"] in (s.get("gacha_last_one") or []):               # 最后一个奖励领过了：这箱到此为止
+        return True
     return box["_boxLimited"] > 0 and not box["_lastOne"] and not box["resetCost"] and drawn(s, box["_id"]) >= box["_boxLimited"]
 
 
@@ -88,7 +90,7 @@ def data_json(design, s):
     """12 的应答：GachaDatas。ever = 抽到过的角色；没有单独的记录，先用现有角色近似（抽到又被吃掉的角色会漏）。"""
     limited = {str(i): n for i, n in sorted(((int(k), int(v)) for k, v in (s.get("gacha_draws") or {}).items()), key=lambda x: x[0]) if n > 0}
     return json.dumps({"unlock": unlocked_rows(design, s), "ever": sorted(int(r) for r in owned_roles(s)),
-                       "box_limited": limited, "unlock_box": unlocked_boxes(design, s), "daily_gacha": [], "progress_times": {}},
+                       "box_limited": limited, "unlock_box": unlocked_boxes(design, s), "daily_gacha": sorted(s.get("gacha_daily") or []), "progress_times": {}},
                       separators=(",", ":"))
 
 

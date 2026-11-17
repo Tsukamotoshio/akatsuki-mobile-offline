@@ -83,6 +83,7 @@ def test_unlocks_follow_the_trigger_conditions():
 def test_data_json_has_the_client_shapes():
     out = json.loads(GP.data_json(D, {"roles_owned": [5, 3], "gacha_draws": {"11": 4, "1": 0}}))
     assert out == {"unlock": [], "ever": [3, 5], "box_limited": {"11": 4}, "unlock_box": [], "daily_gacha": [], "progress_times": {}}
+    assert json.loads(GP.data_json(D, {"gacha_daily": [30471, 30374]}))["daily_gacha"] == [30374, 30471]
     assert isinstance(json.loads(GP.data_json(D, {}))["progress_times"], dict)         # 字典，不是列表：给 [] 客户端解析失败
 
 

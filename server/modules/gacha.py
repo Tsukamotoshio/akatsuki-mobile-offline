@@ -1,5 +1,6 @@
 """扭蛋（PlayerGacha）。规则和存档见 services/gacha_pools（清单、同步数据）、services/gacha_draw（抽）和 services/gacha（概率）。
-现在接管的：1 抽、5 有效池、12 池数据、3 抽过的角色、25 次数记录；BOX 的最后一个奖励 / 重置（7 – 10）、每日特价 / 进度次数、保底券、引き直し、预抽还在旧实现，4e-3 接。
+接管的：1 抽、3 抽过的角色、5 有效池、7 BOX 最后一个奖励、9 BOX 重置、12 池数据、25 次数记录；每日特价用过后推 15、新的一天推 16。
+没有池用的不做：进度抽（17 / 18，_progressPrice 全是 0）、预抽 / 引き直し（20 – 24，_pregachaVersion 全是 0）。
 
 上行 PlayerGachaServerCmd(uint cmd, List<uint>, List<string>)；下行 Invoke：
   5 → 6 [0, 池号…]      有效池。不能回空（客户端会走关闭路径并空引用），清单里至少有常驻池
@@ -9,6 +10,9 @@
   1 [池, 抽法, 次数, 保底券, 自动补购, 引き直し] → 2 [0, 0, 角色…] + [获得实例的 uid 数组 JSON, "", ""]；失败 2 [0, 错误码] + ["[]", "", ""]
     （1 不在开放时间、2 抽法不对、3 付不起、7 角色栏满（另弹文本 83）、11 箱子剩的不够）
     先同步角色表（新角色和複製体）再回 2：结算界面对每个 uid 取角色，表里没有会空引用。
+  7 [池] → 8：成功 [0, 0, 角色 id] + [uid 数组 JSON]（客户端把第三个数当领到的角色 id 取 role 表；先发角色同步），失败 [0, 错误码, 池]；
+  9 [池] → 10：成功 [0, 0, 池, 1]（第四个数是「清掉已抽记录」的标志，PC 版源码读它），失败 [0, 错误码, 池]。
+  错误码：1 池不开（领过最后奖励的池也已不在清单里）、2 不能重置、6 BC 不够、8 还没抽空、9 这个池没有最后奖励。
 命令号和错误码：proto.MODULES["gacha"]（从客户端枚举生成）。
 """
 import json
@@ -26,53 +30,100 @@ from ..services.role_instances import GRANT_KEYS, full_message
 
 M = MODULES["gacha"]
 log = logging.getLogger(__name__)
-SAVE_KEYS = ("gacha_draws", "gacha_role_draws", "gacha_box_taken")
+SAVE_KEYS = ("gacha_draws", "gacha_role_draws", "gacha_box_taken", "gacha_daily", "gacha_last_one")
 KEYS = (*SAVE_KEYS, *GRANT_KEYS)
-DRAW, VALID_IDS, DATA, HISTORY, TIMES_RECORD = 1, 5, 12, 3, 25
-DRAW_REPLY, VALID_IDS_REPLY, DATA_REPLY, HISTORY_REPLY, TIMES_RECORD_REPLY = 2, 6, 13, 4, 26
+DRAW, VALID_IDS, DATA, HISTORY, TIMES_RECORD, LAST_ONE, RESET_BOX = 1, 5, 12, 3, 25, 7, 9
+DRAW_REPLY, VALID_IDS_REPLY, DATA_REPLY, HISTORY_REPLY, TIMES_RECORD_REPLY, LAST_ONE_REPLY, RESET_BOX_REPLY = 2, 6, 13, 4, 26, 8, 10
+DAILY, RESET_DAILY = 15, 16
+
+
+def subscribe(events):
+    events.on("new_day", new_day)
+
+
+def new_day(ctx, day, previous):
+    """每日特价重新可用：清掉今天用过的记录，客户端那边推 16（一天内第一次用了才有东西可清）。"""
+    if ctx.state("gacha_daily"):
+        ctx.put("gacha_daily", [])
+        ctx.send(C_GACHA, u32=[[RESET_DAILY], []], strs=[[]])
 
 
 def register(router):
-    def reply(ctx, errno, rolled=(), uids=(), gift=""):
-        ctx.send(C_GACHA, u32=[[DRAW_REPLY], [0, errno, *rolled]], strs=[[json.dumps(list(uids)) if errno == 0 else "[]", "", gift]])
+    def stamp(ctx):
+        at = ctx.clock.now()
+        return at.astimezone(JST).strftime("%Y%m%d%H%M"), business_day(at)
+
+    def run(ctx, reply, op, label, error_reply):
+        """抽和最后一个奖励共用：工作副本上算，成功才写回；发角色 / 背包 / 货币的更新，先同步角色表再回包。
+        op(work) → result；reply(ctx, errno, result) 发应答；error_reply(ctx, errno) 发失败应答。"""
+        work = ctx.work(KEYS, read=("quests",))                   # 卡池和行的解锁条件要读 quests：只读借来，不写回
+        try:
+            result = op(work)
+        except GD.GachaError as e:
+            log.info("%s失败：%s", label, e)
+            if e.errno == GD.OVERFLOW:
+                msg = full_message()
+                ctx.send(msg[0], u32=msg[1], strs=msg[2])
+            return error_reply(ctx, e.errno)
+        except Exception:
+            log.exception("%s出错", label)
+            return error_reply(ctx, GD.WRONG_METHOD)
+        ctx.put_work(work)
+        if result.get("rolled"):
+            ctx.put("_orbment_dirty", True)
+            teams = ctx.legacy["roles_teams"](ctx.state("teams"))
+            ctx.put("teams", teams)
+        if result.get("changes"):
+            u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
+            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
+        for update in result.get("updates", ()):
+            index, u32, s32, strs = CUR.update_rpc(update)
+            ctx.send(index, u32=u32, s32=s32, strs=strs)
+        if result.get("rolled"):
+            ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
+            ctx.defer(ctx.legacy["level_messages"])
+            if result["new_roles"]:
+                ctx.defer(lambda: ctx.legacy["roles_got"](result["new_roles"]) or [])
+        reply(ctx, 0, result)
+        return result
+
+    def draw_error(ctx, errno):
+        ctx.send(C_GACHA, u32=[[DRAW_REPLY], [0, errno]], strs=[["[]", "", ""]])
+
+    def draw_reply(ctx, errno, result):
+        ctx.send(C_GACHA, u32=[[DRAW_REPLY], [0, errno, *result["rolled"]]], strs=[[json.dumps(list(result["uids"])), "", ""]])
 
     @router.route(S_GACHA, DRAW)
     def draw(ctx, rpc):
         a = [int(x) for x in (rpc.u32[1] if len(rpc.u32) > 1 else [])] + [0] * 6
         box_id, kind, number, sp_ticket, _auto_buy, retry = a[:6]
-        at = ctx.clock.now()
-        work = ctx.work(KEYS, read=("quests",))                   # 卡池和行的解锁条件要读 quests：只读借来，不写回
-        try:
-            if sp_ticket or retry:                       # 保底券和引き直し：4e-3
-                raise GD.GachaError(GD.WRONG_METHOD, "保底券 / 引き直し还没做")
-            result = GD.draw(ctx.design, work, box_id, kind, number, at.astimezone(JST).strftime("%Y%m%d%H%M"), business_day(at), random)
-        except GD.GachaError as e:
-            log.info("抽卡失败：%s（%s）", e, a[:6])
-            if e.errno == GD.OVERFLOW:
-                msg = full_message()
-                ctx.send(msg[0], u32=msg[1], strs=msg[2])
-            return reply(ctx, e.errno)
-        except Exception:
-            log.exception("抽卡出错")
-            return reply(ctx, GD.WRONG_METHOD)
-        for key in KEYS:
-            if key in work:
-                ctx.put(key, work[key])
-        ctx.put("_orbment_dirty", True)
-        teams = ctx.legacy["roles_teams"](ctx.state("teams"))
-        ctx.put("teams", teams)
-        if result["changes"]:
-            u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
-            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
-        for update in result["updates"]:
-            index, u32, s32, strs = CUR.update_rpc(update)
-            ctx.send(index, u32=u32, s32=s32, strs=strs)
-        ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
-        ctx.defer(ctx.legacy["level_messages"])
-        if result["new_roles"]:
-            ctx.defer(lambda: ctx.legacy["roles_got"](result["new_roles"]) or [])
-        reply(ctx, 0, result["rolled"], result["uids"])
-        ctx.defer(lambda: ctx.legacy["gacha_drawn"](result["rolled"]) or [])
+        now, day = stamp(ctx)
+
+        def op(work):
+            if retry:                                    # 引き直し（预抽）：表里没有池用
+                raise GD.GachaError(GD.WRONG_METHOD, "引き直し没有对应的池")
+            return GD.draw(ctx.design, work, box_id, kind, number, now, day, random, sp_ticket)
+        result = run(ctx, draw_reply, op, "抽卡", draw_error)
+        if result:
+            if result["daily"]:
+                ctx.send(C_GACHA, u32=[[DAILY], [0, box_id]], strs=[[]])
+            ctx.defer(lambda: ctx.legacy["gacha_drawn"](result["rolled"]) or [])
+
+    @router.route(S_GACHA, LAST_ONE)
+    def last_one(ctx, rpc):
+        box_id = int(rpc.u32[1][0]) if len(rpc.u32) > 1 and rpc.u32[1] else 0
+        now, day = stamp(ctx)
+        run(ctx, lambda c, errno, result: c.send(C_GACHA, u32=[[LAST_ONE_REPLY], [0, errno, *result["rolled"]]], strs=[[json.dumps(result["uids"])]]),
+            lambda work: GD.last_one(ctx.design, work, box_id, now, day), "最后一个奖励",
+            lambda c, errno: c.send(C_GACHA, u32=[[LAST_ONE_REPLY], [0, errno, box_id]], strs=[[]]))
+
+    @router.route(S_GACHA, RESET_BOX)
+    def reset_box(ctx, rpc):
+        box_id = int(rpc.u32[1][0]) if len(rpc.u32) > 1 and rpc.u32[1] else 0
+        now, day = stamp(ctx)
+        run(ctx, lambda c, errno, result: c.send(C_GACHA, u32=[[RESET_BOX_REPLY], [0, errno, box_id, 1]], strs=[[]]),
+            lambda work: GD.reset_box(ctx.design, work, box_id, now, day), "重置箱子",
+            lambda c, errno: c.send(C_GACHA, u32=[[RESET_BOX_REPLY], [0, errno, box_id]], strs=[[]]))
 
     @router.route(S_GACHA, VALID_IDS)
     def valid_ids(ctx, rpc):
