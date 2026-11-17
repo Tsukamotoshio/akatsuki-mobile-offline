@@ -4,7 +4,7 @@
 客户端登录奖励界面的 prefab 只显示 _displayMethods 里的 2 / 8 / 67 / 65（旧实现实测），所以开放的是这四个里表里有数据的组：手游只有 2
 （PC 版的「每月 28 天」组 8 手游表里没有，不开）。其余活动组（90 起）没有界面入口，不开放。
 领取：邮件模板的文本是「累計ログインボーナスの報酬として、以下のアイテムをお贈りします」，所以奖励是发一封带礼盒的邮件
-（旧实现直接发进背包；邮件有容量检查、放不下不丢，所以改成邮件）。uid 是 login-<组>-<天>，同一天重复请求不会发第二封。
+（旧实现直接发进背包；邮件有容量检查、放不下不丢，所以改成邮件）。uid 是 login-<组>-<天>，同一天重复请求不会发第二封。信箱满 100 封（客户端 IsMailFull）时领取失败、不标已领，清出空位后再领。
 天数：日界线是 JST 06:00（core/clock.business_day）；新的一天第一次同步 / 领取时每个组 +1 天（封顶最后一天）；领完当天没领的第二天
 照样 +1（天数是登录天数、不是领取天数）。存档格式沿用旧实现：{"cycle": 业务日序号（距 1970-01-01 的天数）, "groups": {"2": {"day": n, "checked": 已领到第几天}}}。
 同步 JSON（SyncReq 应答）：group_data [{group, day_count, duration_s, duration_e, reward_day, checked, count_per_page 28, cycle}]、
@@ -14,6 +14,7 @@ import json
 from datetime import date
 
 from ..core.clock import DAY_START, business_day
+from .mail import MAILBOX_CAP
 
 DISPLAY = (2, 8, 67, 65)
 PAGE = 28
@@ -48,13 +49,14 @@ def roll(design, s, now):
     if not isinstance(book.get("groups"), dict):
         book["groups"] = {}
     cycle = cycle_of(now)
-    first = not book.get("cycle")
+    advance = bool(book.get("cycle")) and int(book["cycle"]) != cycle
     for g in groups(design):
-        rec = book["groups"].setdefault(str(g), {"day": 1, "checked": 0})
+        rec = book["groups"].get(str(g))
+        if rec is None or int(rec.get("day") or 0) <= 0:               # 新开的组 / 坏数据：从第 1 天开始，同一轮不再 +1
+            book["groups"][str(g)] = {"day": 1, "checked": 0}
+            continue
         rec.setdefault("checked", 0)
-        if int(rec.get("day") or 0) <= 0:
-            rec["day"] = 1
-        elif not first and int(book["cycle"]) != cycle:
+        if advance:
             rec["day"] = min(final_day(design, g), int(rec["day"]) + 1)
     book["cycle"] = cycle
     return book
@@ -89,6 +91,8 @@ def check(design, s, group, now):
     uid = "login-%d-%d" % (group, day)
     mails = s.setdefault("mails", [])
     if not any(m.get("uid") == uid for m in mails):
+        if len(mails) >= MAILBOX_CAP:
+            return False                                              # 信箱满了：不领、不标已领，清出空位后下次再领，奖励不丢
         mails.append({"uid": uid, "format": 1, "read": False, "ts": int(now.timestamp()), "subject": SUBJECT, "sender": SENDER,
                       "content": CONTENT, "giftbox": gift})
     rec["checked"] = day

@@ -121,4 +121,38 @@ def test_a_full_roster_replies_with_the_error_and_keeps_the_mail():
     s = setup(mail("a", role={66: 1}), roles_owned=list(range(1, 51)))
     out = call(s, N.RECEIVE, ["a"])
     assert cmds(out) == [(C_MAIL, 6)] and out[0].u32[1] == (22,) and not s["mails"][0]["read"]
-    assert call(s, N.RECEIVE, ["zzz"])[0].u32[1] == (19,) and C_BACKPACK
+    assert call(s, N.RECEIVE, ["zzz"])[0].u32[1] == (19,)
+
+
+def test_a_mail_with_only_a_duplicate_role_still_resyncs_the_roster():
+    s = setup(mail("a", role={201: 1}))
+    out = call(s, N.RECEIVE, ["a"])
+    order = cmds(out)
+    assert order.index((C_ROLE, 513)) < order.index((C_MAIL, 6)) and s["role_dupes"] == {"201": ["role-local-201#1"]} and s["_orbment_dirty"]
+
+
+def test_items_mails_push_the_bag_change_and_receive_all_merges_the_pushes():
+    s = setup(mail("a", items={POTION: 2}), mail("b", currencies={16: 5}, role={66: 1}))
+    out = call(s, N.RECEIVE_ALL)
+    order = cmds(out)
+    assert (C_BACKPACK, 145) in order and order.index((C_ROLE, 513)) < order.index((C_MAIL, 8)) and out[-1].u32 == ((8,), (0,))
+    assert json.loads(out[-1].strs[0][0]) == ["a", "b"]
+
+
+def test_a_long_mail_list_is_split_into_pieces_that_join_into_one_json_array():
+    s = setup(*[mail("m%d" % i, content="x" * 2000) for i in range(60)])
+    out = call(s, N.LIST)
+    assert len(out) > 1 and [r.u32[1][1] for r in out] == [0] * (len(out) - 1) + [1]
+    assert len(json.loads("".join(r.strs[0][0] for r in out))) == 60
+
+
+def test_an_over_full_bag_does_not_block_mails_that_add_no_slots():
+    full = {str(i): {"a": 1, "slot": i, "bp": 3} for i in range(1, 152)}                 # 倉庫 151 格，上限 150（早先不查容量留下的）
+    s = setup(mail("a", currencies={16: 5}), mail("b", items={POTION: 1}), items=full, item_slot_next=152)
+    M.receive(Design(), s, "a", R_)
+    with pytest.raises(M.Refused) as e:
+        M.receive(Design(), s, "b", R_)                                                  # 要占新格：拦
+    assert e.value.errno == M.BACKPACK_FULL
+    s["items"]["%d" % POTION] = {"a": 5, "slot": 300, "bp": 3}                              # 已有一格药：叠进去不占新格
+    s["items"].pop("151")
+    assert M.receive(Design(), s, "b", R_)["uid"] == "b"

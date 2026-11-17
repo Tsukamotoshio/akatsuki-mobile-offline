@@ -84,4 +84,24 @@ def test_routes_echo_the_id_and_reply_in_the_client_shapes():
     out = call(session, N.CHECKED, [2])
     assert out[0].u32 == ((18,), (0, 2)) and len(session["mails"]) == 1
     assert call(session, N.CHECKED, [8])[0].u32 == ((18,), (1, 8))
-    assert call(session, N.BEGINNER)[0].u32 == ((34,), (0,)) and C_LOGIN_BONUS
+    assert call(session, N.BEGINNER)[0].u32 == ((34,), (0,))
+
+
+def test_an_old_format_save_continues_without_skipping_a_day():
+    s = {"login_bonus": {"cycle": LB.cycle_of(at()), "groups": {"2": {"day": 2, "checked": 2}, "8": {"day": 9, "checked": 9}}}}
+    group = json.loads(LB.sync_json(D, s, at()))["group_data"][0]
+    assert (group["day_count"], group["checked"]) == (2, 1)                           # 同一业务日：不推进，已领的还认
+    assert json.loads(LB.sync_json(D, s, at(1)))["group_data"][0]["day_count"] == 3
+
+
+def test_a_newly_opened_group_starts_on_day_one_even_on_a_rollover_day():
+    s = {"login_bonus": {"cycle": LB.cycle_of(at()) - 1, "groups": {}}}
+    LB.roll(D, s, at())
+    assert s["login_bonus"]["groups"]["2"] == {"day": 1, "checked": 0}
+
+
+def test_a_full_mailbox_refuses_the_claim_without_marking_it():
+    s = {"mails": [{"uid": str(i)} for i in range(100)]}
+    assert not LB.check(D, s, 2, at()) and s["login_bonus"]["groups"]["2"]["checked"] == 0
+    s["mails"].pop()
+    assert LB.check(D, s, 2, at()) and s["login_bonus"]["groups"]["2"]["checked"] == 1

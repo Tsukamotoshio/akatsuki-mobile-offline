@@ -5,7 +5,7 @@
   17 领取 [组] → 18 [0 成功 / 1 失败, 组]（客户端按第二个数标记这个组已领）。奖励是发进邮箱的一封邮件（领取走 4a 邮件）
   33 新手奖励 → 34 [0]（手游表里新手奖励组 1001 / 1002 各一行，没有界面入口，只回应答不发东西）
 """
-from ..ids import C_LOGIN_BONUS, S_LOGIN_BONUS
+from ..ids import C_LOGIN_BONUS, C_MAIL, S_LOGIN_BONUS
 from ..proto import MODULES
 from ..services import login_bonus as LB
 
@@ -29,10 +29,13 @@ def register(router):
     def checked(ctx, rpc):
         group = rpc.u32[1][0] if len(rpc.u32) > 1 and rpc.u32[1] else 0
         s = {"login_bonus": ctx.state("login_bonus", {}), "mails": ctx.state("mails", [])}
+        before = len(s["mails"])
         ok = LB.check(ctx.design, s, group, ctx.clock.now())
         ctx.put("login_bonus", s["login_bonus"])
         ctx.put("mails", s["mails"])
         ctx.send(C_LOGIN_BONUS, u32=[[18], [0 if ok else 1, group]], u64=[[rid(rpc)]], strs=[[""]])
+        if ok and len(s["mails"]) != before:                      # 新来了一封：红点（未读数）马上更新
+            ctx.send(C_MAIL, u32=[[4], [0, sum(1 for m in s["mails"] if not m.get("read"))]], u64=[[0]], strs=[[]])
 
     @router.route(S_LOGIN_BONUS, BEGINNER)
     def beginner(ctx, rpc):

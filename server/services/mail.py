@@ -36,6 +36,13 @@ def list_item(m):
             "6": json.dumps(attach, ensure_ascii=False)}
 
 
+MAILBOX_CAP = 100                                              # 客户端 PlayerMail.IsMailFull：满了登录奖励等不再往里放
+
+
+def full(s):
+    return len(s.get("mails") or []) >= MAILBOX_CAP
+
+
 def unread(s):
     return sum(1 for m in s.get("mails") or [] if not m.get("read"))
 
@@ -54,16 +61,19 @@ def _attachment(m, rewards):
 
 
 def _bag_fits(design, s, items, equipped):
-    """这些物品放进去之后每个包的格子数不超过容量（在副本上试发）。"""
+    """这些物品放进去之后，占格数增加的包不超过容量（在副本上试发）。没有物品、或只叠进已有格的不拦：
+    旧存档里有早先不查容量时发出来的超容的包（容量上限之前不强制），不能因此什么邮件都领不了。"""
+    if not items:
+        return True
     trial = {"items": copy.deepcopy(s.get("items") or {}), "item_slot_next": int(s.get("item_slot_next") or 1)}
     rules = Rules(design)
     for iid, n in items.items():
         B.grant(trial, rules, iid, n, False, None, equipped)
-    return all(B.used(trial, bag, equipped) <= B.capacity(s, bag) for bag in B.BASE_CAP)
+    return all(B.used(trial, bag, equipped) <= max(B.capacity(s, bag), B.used(s, bag, equipped)) for bag in B.BASE_CAP)
 
 
 def receive(design, s, uid, rewards):
-    """领一封。返回 {"uid", "changes", "updates", "roles": [新角色 id], "got": 附件}；不行抛 Refused（带错误码）。"""
+    """领一封。返回 {"uid", "changes", "updates", "roles": [新角色 id], "gave_roles": 发过角色（新的或複製体，要重推角色同步）, "got": 附件}；不行抛 Refused（带错误码）。"""
     mail = next((m for m in s.get("mails") or [] if m.get("uid") == uid), None)
     if mail is None:
         raise Refused(DOESNT_EXIST)
@@ -75,7 +85,7 @@ def receive(design, s, uid, rewards):
     equipped = B.equipped_slots(s.get("orbments"))
     if not _bag_fits(design, s, got["items"], equipped):
         raise Refused(BACKPACK_FULL)
-    rules, changes, updates, new = Rules(design), [], [], []
+    rules, changes, updates, new, gave = Rules(design), [], [], [], False
     for t, n in sorted(got["currency"].items()):
         updates += CUR.grant(s, t, n)[1]
     for iid, n in sorted(got["items"].items()):
@@ -86,13 +96,14 @@ def receive(design, s, uid, rewards):
             n -= 1
         if n > 0:
             add_dupes(s, rid, n)
+        gave = True
     mail["read"] = True
-    return {"uid": uid, "changes": changes, "updates": updates, "roles": new, "got": got}
+    return {"uid": uid, "changes": changes, "updates": updates, "roles": new, "gave_roles": gave, "got": got}
 
 
 def receive_all(design, s, rewards):
     """全部领取：逐封领，放不下的留着。返回 (错误码, [领成功的 uid], 合并的结果)。"""
-    uids, errno, total = [], SUCCESS, {"changes": [], "updates": [], "roles": []}
+    uids, errno, total = [], SUCCESS, {"changes": [], "updates": [], "roles": [], "gave_roles": False}
     for m in list(s.get("mails") or []):
         if m.get("read") or int(m.get("format") or 0) == INVITE_FORMAT:
             continue
@@ -102,8 +113,9 @@ def receive_all(design, s, rewards):
             errno = errno or e.errno
             continue
         uids.append(r["uid"])
-        for key in total:
+        for key in ("changes", "updates", "roles"):
             total[key] += r[key]
+        total["gave_roles"] = total["gave_roles"] or r["gave_roles"]
     return errno, uids, total
 
 

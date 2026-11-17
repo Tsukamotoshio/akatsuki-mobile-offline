@@ -12,7 +12,7 @@ import copy
 import json
 import logging
 
-from ..core.context import SEGMENT
+from ..core.context import utf8_chunks
 from ..ids import C_BACKPACK, C_MAIL, S_MAIL
 from ..services import bag as B
 from ..services import currency as CUR
@@ -42,23 +42,17 @@ def register(router):
 
     @router.route(S_MAIL, LIST)
     def listing(ctx, rpc):
-        items = [json.dumps(ML.list_item(m), ensure_ascii=False) for m in ctx.session.get("mails") or []]
-        chunks, cur, size = [], [], 2
-        for text in items:
-            if cur and size + len(text.encode("utf-8")) + 1 > SEGMENT:
-                chunks.append(cur)
-                cur, size = [], 2
-            cur.append(text)
-            size += len(text.encode("utf-8")) + 1
-        chunks.append(cur)
+        """客户端把各片字符串直接拼起来、最后一片到了才解析一次：所以先拼出整个 JSON 数组再切片，只有最后一片带 dataEnd。"""
+        text = "[" + ",".join(json.dumps(ML.list_item(m), ensure_ascii=False) for m in ctx.session.get("mails") or []) + "]"
+        chunks = utf8_chunks(text)
         for i, part in enumerate(chunks):
-            reply(ctx, rid_of(rpc), 2, [0, int(i == len(chunks) - 1)], ["[" + ",".join(part) + "]"])
+            reply(ctx, rid_of(rpc), 2, [0, int(i == len(chunks) - 1)], [part])
 
     def finish(ctx, work, result, teams):
         for key in KEYS:
             if key in work:
                 ctx.put(key, work[key])
-        if result["roles"]:
+        if result["gave_roles"]:
             ctx.put("_orbment_dirty", True)
         if result["changes"]:
             u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
@@ -66,11 +60,12 @@ def register(router):
         for update in result["updates"]:
             index, u32, s32, strs = CUR.update_rpc(update)
             ctx.send(index, u32=u32, s32=s32, strs=strs)
-        if result["roles"]:
+        if result["gave_roles"]:
             ctx.put("teams", teams)
             ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
             ctx.defer(ctx.legacy["level_messages"])
-            ctx.defer(lambda: ctx.legacy["roles_got"](result["roles"]) or [])
+            if result["roles"]:
+                ctx.defer(lambda: ctx.legacy["roles_got"](result["roles"]) or [])
 
     def work_copy(ctx):
         return {k: copy.deepcopy(ctx.session[k]) for k in KEYS if k in ctx.session}
@@ -90,7 +85,7 @@ def register(router):
         except Exception:
             log.exception("领邮件出错")
             return reply(ctx, rid_of(rpc), 6, [ML.UNKNOWN_ERROR], [uid])
-        finish(ctx, work, result, ctx.legacy["roles_teams"](ctx.state("teams")) if result["roles"] else None)
+        finish(ctx, work, result, ctx.legacy["roles_teams"](ctx.state("teams")) if result["gave_roles"] else None)
         reply(ctx, rid_of(rpc), 6, [0], [uid])
 
     @router.route(S_MAIL, RECEIVE_ALL)
@@ -101,7 +96,7 @@ def register(router):
         except Exception:
             log.exception("全部领取出错")
             return reply(ctx, rid_of(rpc), 8, [ML.UNKNOWN_ERROR], ["[]"])
-        finish(ctx, work, result, ctx.legacy["roles_teams"](ctx.state("teams")) if result["roles"] else None)
+        finish(ctx, work, result, ctx.legacy["roles_teams"](ctx.state("teams")) if result["gave_roles"] else None)
         reply(ctx, rid_of(rpc), 8, [errno], [json.dumps(uids)])
 
     @router.route(S_MAIL, DELETE)
