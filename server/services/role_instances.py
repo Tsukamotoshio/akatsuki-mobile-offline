@@ -19,6 +19,10 @@ from .role_data import STARTER_ROLES, base_uid, instances, owned_roles
 BASE_MAX, EXTRA_MAX = 50, 950
 TEAM_SIZE = 4
 NEW, OWNED, FULL = "new", "owned", "full"
+# 发角色（grant / add_dupes）和连带的背包、货币会动的存档键：模块做工作副本时用
+GRANT_KEYS = ("items", "item_slot_next", "currencies", "backpack_buys", "orbments", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override",
+              "role_dupe_serial", "role_lv", "role_attr_bonus", "role_luck", "role_locked", "equip_items", "role_max_extra", "role_book", "equip_lv",
+              "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub")
 
 
 def capacity(s):

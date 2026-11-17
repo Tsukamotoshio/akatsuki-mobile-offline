@@ -848,6 +848,7 @@ class LegacyConn(GS.Conn):
             "achv_progress": self._achv_progress,
             "shop_bought": self._shop_bought,
             "ap_bought": self._ap_bought,
+            "gacha_drawn": self._gacha_drawn,
             "achv_manual": self._achv_manual,
             "achv_claimed": self._achv_claimed,
             "roles_got": self._roles_got,
@@ -913,6 +914,31 @@ class LegacyConn(GS.Conn):
                 A.bump(self, "cum_shop_quartz", quartz)
         except Exception:
             log.exception("商店的成就计数失败")
+        Q.persist(self)
+
+    def _gacha_drawn(self, rolled):
+        """抽卡之后旧实现管的计数：新人訓練「支援でキャラクターゲット」（抽到的角色数）、「ガチャでみっしぃ」、角色稀有度成就同步；
+        抽卡教学 9017 还在进行中时补推 95172 / 95179（原版是客户端抽完后自己上报，老客户端不报会让引导遮罩挂死，旧实现实机考证）。"""
+        import achv as A
+        import design as D
+        import quests as Q
+        try:
+            A.bump(self, "cum_gacha_roles", len(rolled))
+            mishi = sum(1 for rid in rolled if int(rid) in A._mishi_roles())
+            if mishi:
+                A.bump(self, "cum_gacha_mishi", mishi)
+            A.sync_progress(self)
+        except Exception:
+            log.exception("抽卡的成就计数失败")
+        try:
+            quest = (self.state.get("quests") or {}).get("9017") or {}
+            if int(quest.get("status") or 0) == 3:
+                if int(quest.get("pending_step") or 0) == 1:
+                    D.exec_trigger(self, 95172, fired_by="server")
+                if int(((self.state.get("quests") or {}).get("9017") or {}).get("status") or 0) == 3:
+                    D.exec_trigger(self, 95179, fired_by="server")
+        except Exception:
+            log.exception("抽卡教学 9017 补推失败")
         Q.persist(self)
 
     def _ap_bought(self):
