@@ -27,7 +27,8 @@ EXCHANGE_REPLY, VALID_IDS_REPLY, ERROR = 528, 529, 65535
 ERR_FAILED = 1
 SAVE_KEYS = ()
 KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus",
-        "role_luck", "role_locked", "orbments", "equip_items", "items", "item_slot_next", "role_max_extra", "role_book",
+        "role_luck", "role_locked", "orbments", "equip_items", "items", "item_slot_next", "role_max_extra", "role_book", "equip_lv", "equip_ovr",
+        "star_plates", "kizuna",
         "deploy", "team_sub")
 FLAG_COMMON, FLAG_PRO_COMMON = 4, 8
 COUPON_COMMON_ROW, COUPON_PRO_ROW = 16, 15

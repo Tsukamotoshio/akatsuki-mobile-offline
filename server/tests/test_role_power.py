@@ -137,3 +137,8 @@ def test_return_when_the_basic_form_is_already_owned_makes_a_copy():
     P.role_return(Design(), s, U107, idle, {})
     assert sorted((rid, u) for _, u, rid in instances(s)) == [(105, "role-local-105"), (105, U107)] and s["role_lv"][U107] == {"lv": 1, "xp": 0}
     assert s["role_lv"]["role-local-105"] == {"lv": 9}
+
+
+def test_power_and_shop_work_copies_carry_the_keys_the_capacity_and_clean_start_rules_read():
+    from server.modules import role_shop
+    assert {"role_max_extra", "star_plates", "kizuna"} <= set(N.POWER_KEYS) and {"role_max_extra", "equip_lv", "equip_ovr"} <= set(role_shop.KEYS)

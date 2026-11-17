@@ -25,17 +25,17 @@ def register(router):
         line = rpc.u32[1][0] if len(rpc.u32) > 1 and rpc.u32[1] else 0
         work = {k: copy.deepcopy(ctx.session[k]) for k in KEYS if k in ctx.session}
         stones, result = Stones(ctx.design), {"plates": [uid]}
+        group = stones.role_group_of(work, uid)
         try:
-            group = stones.role_group_of(work, uid)
             if group is None:
                 raise Failed("角色不存在")
             if cmd == CHOOSE:
-                stones.plate(work, uid, group)["choose_slot_skill_group_id"] = line
+                stones.choose_line(work, uid, line)
             else:
                 result.update(stones.open_line(work, uid, line))
         except Failed as e:
             log.info("星盘操作失败：%s", e)
-            work, result = {k: ctx.session[k] for k in KEYS if k in ctx.session}, {"plates": [uid]}
+            work, result = {k: copy.deepcopy(ctx.session[k]) for k in KEYS if k in ctx.session}, {"plates": [uid] if group is not None else []}
         except Exception:
             log.exception("星盘操作出错")
             return

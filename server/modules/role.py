@@ -94,7 +94,7 @@ TRAIN_KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override"
 # 觉醒还动：装备熟练度、装扮收藏、出战 / 替补名单里的角色 id（旧实现也读写这两个键，改的只是旧 id → 新 id）
 ADVANCE_KEYS = ("equip_lv", "equip_ovr", "avatar_unlock", "deploy", "team_sub")
 EXPAND_KEYS = ("currencies", "role_max_extra")
-POWER_KEYS = ("avatar_lv", "kizuna")
+POWER_KEYS = ("avatar_lv", "kizuna", "role_max_extra", "star_plates")
 KIZUNA_KEYS = ("kizuna",)
 ROLE_KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override")        # 只读：认实例                  # 返还 / 继承还动：装扮等级、羁绊成员（3d 的存档键）
 TRAIN_READ_ONLY = ("deploy_uids", "team_sub_uids")      # 只读来判断素材在不在编成里，不写回

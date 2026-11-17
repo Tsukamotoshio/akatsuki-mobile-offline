@@ -151,7 +151,37 @@ def test_routes_push_the_stone_then_the_plate_and_failures_push_the_current_stat
     before = copy.deepcopy(session)
     out = call(session, S_STAR_STONE, SS.INSERT, [201, 1], [U + ",item-99"])
     assert session == before and cmds(out) == []
+    out = call(session, S_STAR_PLATE, PL.CHOOSE, [2], [U])                             # 还没开放的 LINE：不换，重推原样
+    assert cmds(out) == [(C_STAR_PLATE, 1)] and session["star_plates"][U]["choose_slot_skill_group_id"] == 0
+    session["star_plates"][U]["open_slot_skill_group_list"] = {"2": 1}
     out = call(session, S_STAR_PLATE, PL.CHOOSE, [2], [U])
     assert cmds(out) == [(C_STAR_PLATE, 1)] and session["star_plates"][U]["choose_slot_skill_group_id"] == 2
+    session["star_plates"][U]["open_slot_skill_group_list"] = {}
     out = call(session, S_STAR_PLATE, PL.OPEN, [2], [U])                               # 没有設計図：不开放，重推原样
     assert json.loads(out[0].strs[0][1])["open_slot_skill_group_list"] == {} and "2" not in session["star_plates"][U]["open_slot_skill_group_list"]
+
+
+def test_new_plates_carry_the_version_the_legacy_login_expects_and_open_line_is_idempotent():
+    s = setup()
+    s["items"]["3067"] = {"a": 5, "slot": 50, "bp": 9, "loc": 3}
+    st = S.Stones(Design())
+    st.open_line(s, U, 2)
+    assert s["star_plates"][U]["_v"] == 2
+    paid = copy.deepcopy(s)
+    assert st.open_line(s, U, 2) == {"changes": [], "updates": []} and s == paid               # 连点第二次：不再收费
+
+
+def test_removing_a_role_unlinks_its_plate_and_stones():
+    from server.services.role_instances import consume
+    s = setup(A_, roles_owned=[201, 204], star_plates={"role-local-204": {"role_group_id": 200, "star_stone_list": {"1": "item-10"}}})
+    s["items"]["%d@10" % STONE_A]["attr"] = {"star_stone": {"insert_plate_role_uid": "role-local-204"}}
+    assert consume(s, 204, "role-local-204") and "role-local-204" not in s["star_plates"]
+    assert s["items"]["%d@10" % STONE_A]["attr"]["star_stone"]["insert_plate_role_uid"] == ""
+
+
+def test_strengthen_that_gives_no_exp_is_refused():
+    s = setup(A_, D_)
+    s["items"]["%d@13" % STONE_A]["attr"] = {"star_stone": {"star_stone_uid": "item-13", "level_tbl": {"id": 2001, "lv": 3, "xp": 0}}}   # 3 级的素材：item_exp 里没有这一级
+    with pytest.raises(Failed):
+        S.Stones(Design()).strengthen(s, ["item-13", "item-10"])
+    assert sorted(s["items"]) == ["%d@10" % STONE_A, "%d@13" % STONE_A] and s["currencies"] == {"16": [5000, 0]}        # 素材和钱都没动

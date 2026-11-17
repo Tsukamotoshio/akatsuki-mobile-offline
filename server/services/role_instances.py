@@ -13,6 +13,7 @@
 """
 from ..ids import C_GENERAL
 from .kizuna_book import drop as drop_kizuna
+from .star_book import unlink as unlink_stars
 from .role_data import STARTER_ROLES, base_uid, instances, owned_roles
 
 BASE_MAX, EXTRA_MAX = 50, 950
@@ -98,6 +99,7 @@ def _forget_instance(s, uid):
     """实例没了：等级、潜在力、锁定、编成里的 uid。导力器记录留给调用方（解雇要先把石英还回背包）。"""
     _drop(s, ("role_lv", "role_attr_bonus", "role_luck"), uid)
     drop_kizuna(s, [uid])
+    unlink_stars(s, [uid])
     for key in ("role_locked", "deploy_uids", "team_sub_uids"):
         _remove_all(s.get(key), uid)
 

@@ -175,6 +175,7 @@ class Stones:
         entry.setdefault("star_stone_list", {})
         entry.setdefault("open_slot_skill_group_list", {})
         entry.setdefault("attr_sum_list", {})
+        entry.setdefault("_v", 2)                                  # 旧实现登录时按 _v < 2 撤销白送的 LINE 1，新建的不能被它误撤
         return entry
 
     def plate_row(self, group, line):
@@ -209,6 +210,16 @@ class Stones:
                            "attr_sum_list": e.get("attr_sum_list") or {}}, ensure_ascii=False, separators=(",", ":"))
 
     # ---- 操作 ----
+    def choose_line(self, s, uid, line):
+        """换当前 LINE：0 = なし，其余要是这个角色组有的、已经开放的。"""
+        group = self.role_group_of(s, uid)
+        if group is None:
+            raise Failed("角色不存在")
+        entry = self.plate(s, uid, group)
+        if line and not (self.plate_row(group, line) and entry["open_slot_skill_group_list"].get(str(line))):
+            raise Failed("LINE %d 不存在或还没开放" % line)
+        entry["choose_slot_skill_group_id"] = line
+
     def role_group_of(self, s, uid):
         rid = next((r for _, u, r in instances(s) if u == uid), None)
         return (self._d.row("role", rid) or {}).get("_roleGroup", 0) if rid else None
@@ -277,6 +288,8 @@ class Stones:
         level = tss.setdefault("level_tbl", {})
         gain = sum(self.sacrifice_exp(g[1], int((g[3].get("level_tbl") or {}).get("lv") or 0)) for g in sacrifices)
         new_lv, new_xp, proc = self.level_up(level.get("id", 0), int(level.get("lv") or 0), int(level.get("xp") or 0), gain)
+        if gain <= 0 or not proc:
+            raise Failed("这些素材给不了经验（或目标已经满级）")
         curr, items = self.upgrade_cost(target[1], proc)
         equipped = B.equipped_slots(s.get("orbments"))
         if (curr and not CUR.can_pay(s, sorted(curr.items()))) or any(B.count(s, i, equipped) < n for i, n in items.items()):
@@ -307,6 +320,8 @@ class Stones:
         row = next((r for r in self._d.table("star_plate").values() if r["_roleGroup"] == group and r["_slotSkillGroup"] == line), None)
         if not row:
             raise Failed("没有这个 LINE 组")
+        if self.plate(s, uid, group)["open_slot_skill_group_list"].get(str(line)):
+            return {"changes": [], "updates": []}                   # 已经开了：不再收费（连点、重放）
         currencies, items = cost_parts(self._d.row("cost", row["_openSlotCostId"]))
         equipped = B.equipped_slots(s.get("orbments"))
         if not CUR.can_pay(s, currencies) or any(B.count(s, i, equipped) < n for i, n in items):
