@@ -818,6 +818,7 @@ class LegacyConn(GS.Conn):
             "roles_sync": lambda teams: role_module.sync_messages(self.design, state, self.providers(), teams)[1],
             "role_named": self._role_named,
             "achv_progress": self._achv_progress,
+            "shop_bought": self._shop_bought,
             "achv_manual": self._achv_manual,
             "achv_claimed": self._achv_claimed,
             "roles_got": self._roles_got,
@@ -870,6 +871,20 @@ class LegacyConn(GS.Conn):
         if not attrs:
             return None
         return {"hp": attrs[2], "str": attrs[6], "def": attrs[7], "ats": attrs[8], "adf": attrs[9], "spd": attrs[10]}
+
+    def _shop_bought(self, items):
+        """商店购买之后旧实现管的成就计数：日常「特販ショップで買い物」、新人訓練「工房でクオーツ 2 個を購入」（class 6 的物品件数）。"""
+        import achv as A
+        import quests as Q
+        rows = self.design.table("item")
+        try:
+            A.on_daily(self, "d_shop")
+            quartz = sum(n for iid, n in items.items() if (rows.get(iid) or {}).get("_class") == 6)
+            if quartz:
+                A.bump(self, "cum_shop_quartz", quartz)
+        except Exception:
+            log.exception("商店的成就计数失败")
+        Q.persist(self)
 
     def _achv_progress(self):
         """还没达成的成就的进度 {id: (当前, 需要)}（旧实现的计数）。"""
