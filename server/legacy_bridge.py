@@ -92,6 +92,7 @@ def start(design, skip_tutorials=False):
     install_energy(design)
     install_currency()
     install_notification()
+    install_achievement(design)
     install_monster_book(design)
     install_leveling(design)
     install_backpack(design)
@@ -639,6 +640,20 @@ def install_notification():
     NF.remove = lambda conn, nid, push=True: apply(conn, N.remove(store(conn), int(nid)), push)
 
 
+def install_achievement(design):
+    """旧实现的成就计数（授予、进度、通知）读奖励、分数、通知文案、门槛的元数据：从 PC 表导出的 achv_meta.json 换成手游表
+    （两边有 284 处奖励对不上）。达成的判定（progress_map、各处 bump / grant）还是旧实现的。"""
+    import achv as A
+    rows = design.table("achievement")
+    meta = {"rewarded_ids": [i for i, r in rows.items() if r["_rewardType"] in (1, 2, 3, 5, 6) and r["_rewardAmount"] > 0],
+            "rewards": {str(i): [r["_rewardType"], r["_rewardID"], r["_rewardAmount"]] for i, r in rows.items()
+                        if r["_rewardType"] in (1, 2, 3, 5, 6) and r["_rewardAmount"] > 0},
+            "points": {str(i): r["_rewardPoint"] for i, r in rows.items() if r["_rewardPoint"]},
+            "notifications": {str(i): r["_achvNotification"] for i, r in rows.items() if r["_achvNotification"]},
+            "check_counts": {str(i): r["_checkCount"] for i, r in rows.items() if r["_checkCount"]}}
+    A._load_meta = lambda: meta
+
+
 def install_monster_book(design):
     """旧实现的战斗、副本、竞技场还在调 legacy/battlestats.py（开战、胜利、アナライズ、各项计数）：换成新实现。
     和旧实现一样不在这里落盘（战斗流程自己会存）。登录时的旧档迁移（backfill、migrate_book_ids）在 LegacyConn.after_login 里照做。"""
@@ -801,6 +816,9 @@ class LegacyConn(GS.Conn):
             "roles_teams": lambda saved: role_module.load_teams(saved, PD.team_order_json(self), PD.deploy_slots(self)),
             "roles_sync": lambda teams: role_module.sync_messages(self.design, state, self.providers(), teams)[1],
             "role_named": self._role_named,
+            "achv_progress": self._achv_progress,
+            "achv_manual": self._achv_manual,
+            "achv_claimed": self._achv_claimed,
             "roles_got": self._roles_got,
             "member_attrs": self._member_attrs,
             "advanced": self._advanced,
@@ -851,6 +869,37 @@ class LegacyConn(GS.Conn):
         if not attrs:
             return None
         return {"hp": attrs[2], "str": attrs[6], "def": attrs[7], "ats": attrs[8], "adf": attrs[9], "spd": attrs[10]}
+
+    def _achv_progress(self):
+        """还没达成的成就的进度 {id: (当前, 需要)}（旧实现的计数）。"""
+        import achv as A
+        try:
+            return {int(k): tuple(v) for k, v in A.progress_map(self).items()}
+        except Exception:
+            log.exception("成就进度算不出来")
+            return {}
+
+    def _achv_manual(self):
+        import achv as A
+        return set(A._manual_reward_ids())
+
+    def _achv_claimed(self, results):
+        """领奖之后旧实现管的连带：玩家经验、体力、「报酬可领取」通知移出、新角色的默认石英 / 成就、存档。"""
+        import achv as A
+        import energy as E
+        import leveling as LV
+        import quests as Q
+        for r in results:
+            try:
+                if r["level"]:
+                    LV.add_xp(self, r["level"])
+                if r["energy"]:
+                    E.set_energy(self, r["energy"][0], E.get(self, r["energy"][0]) + r["energy"][1])
+                A._remove_reward_notification(self, r["aid"])
+            except Exception:
+                log.exception("成就领奖的连带失败：%s", r["aid"])
+        self._roles_got([rid for r in results for rid in r["new_roles"]])
+        Q.persist(self)
 
     def _roles_got(self, rids):
         """新角色入账之后旧实现管的连带（旧 grant_role 做的）：男女主设计自带的槽 1 石英补成真实物品、成就计数。"""

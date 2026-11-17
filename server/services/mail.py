@@ -60,7 +60,7 @@ def _attachment(m, rewards):
     return out
 
 
-def _bag_fits(design, s, items, equipped):
+def bag_fits(design, s, items, equipped):
     """这些物品放进去之后，占格数增加的包不超过容量（在副本上试发）。没有物品、或只叠进已有格的不拦：
     旧存档里有早先不查容量时发出来的超容的包（容量上限之前不强制），不能因此什么邮件都领不了。"""
     if not items:
@@ -83,7 +83,7 @@ def receive(design, s, uid, rewards):
     if sum(got["roles"].values()) > slots_left(s):
         raise Refused(ROLE_FULL)
     equipped = B.equipped_slots(s.get("orbments"))
-    if not _bag_fits(design, s, got["items"], equipped):
+    if not bag_fits(design, s, got["items"], equipped):
         raise Refused(BACKPACK_FULL)
     rules, changes, updates, new, gave = Rules(design), [], [], [], False
     for t, n in sorted(got["currency"].items()):
