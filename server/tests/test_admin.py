@@ -29,7 +29,7 @@ class Design(TC.Design):
 def make(tmp):
     """配置文件放临时目录；服务器读的是 schedule.CONFIG_PATH，也指过去（调用的测试用 isolated() 包住，免得读到本机真实的配置）。"""
     cfg = os.path.join(tmp, "schedule.json")
-    pools = admin.Pools(Design(TC.ROWS), cfg, tmp)
+    pools = admin.Pools(Design(TC.ROWS), cfg, tmp, TC.WIKI, [])
     return pools, cfg
 
 

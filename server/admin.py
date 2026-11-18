@@ -52,8 +52,10 @@ def _read(path):
 class Pools:
     """目录 + 现在开着的池。目录第一次用到时才建（几秒），建好缓存。"""
 
-    def __init__(self, design, config_path=None, covers_dir=None):
+    def __init__(self, design, config_path=None, covers_dir=None, wiki=None, banners=None):
+        """wiki、banners：核对数据（不给就读 data/ 里本机的文件；测试给假的，不读本机数据）。"""
         self.design = design
+        self.wiki, self.banners = wiki, banners
         self.config_path = config_path or schedule.CONFIG_PATH
         self.covers_dir = covers_dir or os.path.join(DATA, "covers")
         self._items = None
@@ -67,7 +69,9 @@ class Pools:
                 for box in self.design.table("gacha_box").values():
                     if POOLS.is_limited(box):
                         boxes.setdefault(box["_gachaGroupId"], []).append(box["_id"])
-                built = CATALOG.build(self.design, _json_file("gacha_wiki.json"), _json_file("gacha_banners.json"))
+                wiki = _json_file("gacha_wiki.json") if self.wiki is None else self.wiki
+                banners = _json_file("gacha_banners.json") if self.banners is None else self.banners
+                built = CATALOG.build(self.design, wiki, banners)
                 self._items = [dict(it, boxes=sorted(boxes[it["group"]])) for it in built if it["group"] in boxes]
             return self._items
 
