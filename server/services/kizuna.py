@@ -1,7 +1,7 @@
 """羁绊（角色身上挂别的角色当成员，拿属性加成和羁绊技能）的规则。纯数据，不改存档。
 
 规则来自 PC 源码（KizunaRule、PlayerRole 的 Kizuna 相关函数、RoleData.GetRoleScore；手游同名类的签名一致），
-依据见本地 docs/mobile/08-后续实施手册.md 附录 J.3：
+依据见本地 docs/mobile/07-进度与实施手册.md 附录 J.3：
   - 能挂几个成员：kizuna_unlock 表按主角色的稀有度给（_unlockCount）。
   - 谁能当成员（KizunaRule.CheckIsFiltered）：不在队伍里、不是主角色自己、和主角色不是同一个角色组、不是非常规角色、
     自己没有挂成员、没有挂在别的角色身上；成员之间也不能是同一个角色组。

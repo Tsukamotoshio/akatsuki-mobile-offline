@@ -2,7 +2,7 @@
 
 客户端自己有一套预览算法（PlayerRole.CalcTrainingResult / CalcConsumingResult / CalcNormalAdvancingResult /
 CalcSpecialAdvancingResult / CalcAdvancingExtraChance，Level.CalcNewLv），点确认之前显示给玩家看；服务器的结果要和它一致，
-所以这里照同样的规则算（依据见本地 docs/mobile/08-后续实施手册.md 附录 J.3、A.7）。手游没有活动加成协议，不乘倍率。
+所以这里照同样的规则算（依据见本地 docs/mobile/07-进度与实施手册.md 附录 J.3、A.7）。手游没有活动加成协议，不乘倍率。
 
 角色实例用字典传：{"id": 角色 id, "level": 等级, "xp": 当前等级内的经验, "luck": 运气}。
   - 等级表：level 行（按角色的 _levelGroup）给 _lvMin / _lvMax，第 n 级升下一级要的经验在 level_ival 的

@@ -1,7 +1,7 @@
 """新手嘉年华（PlayerBeginnerCarnival，游戏里叫「フェスティバル」）：手游独有，旧实现没有。
 
 现在是骨架：同步和"开始"能用（第一次打开面板时客户端发开始，服务器记下开始时间），领取回错误。
-内容在第 9 组做（本地 docs/mobile/08-后续实施手册.md F.2）：beginner_carnival 表 7 个阶段，每阶段 12 个任务 + 1 个全清奖励，
+内容在第 9 组做（本地 docs/mobile/07-进度与实施手册.md F.2）：beginner_carnival 表 7 个阶段，每阶段 12 个任务 + 1 个全清奖励，
 任务条件是成就（类型 8），所以排在成就模块之后。还没查清的：remain_time 倒计时从哪里算起（先给 0；
 客户端判断活动要不要收起只看奖励领没领完，BeginnerCarnivalUtil.IsCarrivalNeedClose，不看它）。
 
