@@ -83,3 +83,10 @@ def test_write_table_packs_rows_in_schema_order_and_checks_array_sizes():
     assert data[8:] == b"\x07\0\0\0" + b"\x03\0" + "あ".encode() + b"\x01\0\0\0\x02\0\0\0" + b"\x01"
     with pytest.raises(ValueError):
         pack.write_table([{"_a": 1, "_s": "", "_arr": [1], "_f": False}], fields)
+
+
+def test_merge_sprites_keeps_every_existing_row_and_only_replaces_our_own_cover_rows():
+    """现有的 sprite id 有大到 2 亿的，按「id ≥ 封面起点」去掉会误删几百行（实机第一次装封面时客户端崩溃）。"""
+    existing = [{"_id": 1071003}, {"_id": 200070400}, {"_id": H.COVER_SPRITE}, {"_id": H.COVER_SPRITE + 440}, {"_id": H.COVER_SPRITE + H.COVER_SPAN}]
+    merged = H.merge_sprites(existing, [{"_id": H.COVER_SPRITE + 7}])
+    assert [r["_id"] for r in merged] == [1071003, 200070400, H.COVER_SPRITE + H.COVER_SPAN, H.COVER_SPRITE + 7]

@@ -1,0 +1,208 @@
+"""本机管理页（J8）：浏览器打开 http://127.0.0.1:<admin_port>/ ，用下拉菜单选哪些历史限定卡池开放，保存就写 config/schedule.json 的 gacha_limited。
+
+下拉菜单里是 services/gacha_catalog 的目录：每个组一行，带 UP 角色、属性 / 职业、日期、核对状态、封面图；
+上面一排筛选（UP 名字、属性、职业、池类型、核对状态、组号区间、合并 UP 相同的、隐藏多出来的）。
+只列有卡池行的、限定的池（没有卡池行的开不了；常驻池不用选）。每个组的卡池号：补出来的池 = 组号，现有的限定池可能不同（按 gacha_box 的 _gachaGroupId 找）。
+改动对客户端在重新登录后生效（客户端登录时拉有效池清单）；服务器每次用到时按文件修改时间重读，不用重启。
+
+只听 127.0.0.1（和游戏服的 bind 无关）；请求头的 Host 必须是本机、POST 的内容类型（分号前的部分）必须是 application/json、带 Origin 的必须是本机
+（浏览器里别的网页发 text/plain 的跨站请求不预检，所以光看类型不够，还要看 Origin / Sec-Fetch-Site）。
+目录要的核对数据（data/gacha_wiki.json、gacha_banners.json）和封面图（data/covers/）是本机才有的，没有也能用，只是核对栏全是「不下结论」、没有缩略图。
+依据见本地 docs/mobile/08-后续实施手册.md 附录 B.9。
+"""
+import json
+import logging
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+from .services import gacha_catalog as CATALOG
+from .services import gacha_pools as POOLS
+from .services import schedule
+
+log = logging.getLogger(__name__)
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = os.path.join(ROOT, "data")
+PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin_page.html")
+MAX_ROWS = 600
+MAX_BODY = 64 * 1024
+LOCAL = ("127.0.0.1", "localhost", "::1")
+
+
+def _json_file(name):
+    try:
+        with open(os.path.join(DATA, name), encoding="utf-8") as f:
+            return json.load(f)
+    except OSError:
+        return []                                         # 没有这个文件（本机才有的数据）：正常
+    except ValueError as e:
+        log.warning("%s 不是有效的 JSON（%s），当没有", name, e)
+        return []
+
+
+def _read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+class Pools:
+    """目录 + 现在开着的池。目录第一次用到时才建（几秒），建好缓存。"""
+
+    def __init__(self, design, config_path=None, covers_dir=None):
+        self.design = design
+        self.config_path = config_path or schedule.CONFIG_PATH
+        self.covers_dir = covers_dir or os.path.join(DATA, "covers")
+        self._items = None
+        self._lock = threading.Lock()
+        self._write = threading.Lock()
+
+    def items(self):
+        with self._lock:
+            if self._items is None:
+                boxes = {}
+                for box in self.design.table("gacha_box").values():
+                    if POOLS.is_limited(box):
+                        boxes.setdefault(box["_gachaGroupId"], []).append(box["_id"])
+                built = CATALOG.build(self.design, _json_file("gacha_wiki.json"), _json_file("gacha_banners.json"))
+                self._items = [dict(it, boxes=sorted(boxes[it["group"]])) for it in built if it["group"] in boxes]
+            return self._items
+
+    def box_ids(self):
+        return {b for it in self.items() for b in it["boxes"]}
+
+    def active(self):
+        return [int(i) for i in schedule.config()["gacha_limited"]]      # 读全局配置（schedule.CONFIG_PATH）：服务器用的就是它
+
+    def view(self, it, active):
+        has_cover = bool(it["cover"]) and os.path.exists(os.path.join(self.covers_dir, it["cover"]))
+        keep = {k: it[k] for k in ("id", "boxes", "up_names", "element", "klass", "kind", "status", "date", "column", "extra", "merged", "size")}
+        return dict(keep, cover=it["cover"] if has_cover else None, active=any(b in active for b in it["boxes"]))
+
+    def search(self, query):
+        """query 是 parse_qs 的结果。返回 (总数, 前 MAX_ROWS 个)；合并默认开。"""
+        def one(key):
+            return (query.get(key) or [""])[0]
+
+        def number(key):
+            return int(one(key)) if one(key).isdecimal() and one(key).isascii() else None
+
+        items = self.items()
+        if one("merge") != "0":
+            items = CATALOG.dedupe(items)
+        found = CATALOG.filter_items(items, one("name") or None, number("element"), number("klass"), one("kind") or None, number("from"), number("to"),
+                                     one("status") or None, one("hide_extra") == "1")
+        active = set(self.active())
+        return len(found), [self.view(it, active) for it in found[:MAX_ROWS]]
+
+    def state(self):
+        """现在开着的池：目录里有的给全信息，不在目录里的（配置里留着的别的卡池号）只给号。"""
+        active = set(self.active())
+        by_box = {}
+        for it in self.items():
+            for b in it["boxes"]:
+                by_box.setdefault(b, it)
+        shown = list({by_box[b]["id"]: self.view(by_box[b], active) for b in sorted(active) if b in by_box}.values())
+        return {"active": shown, "unknown": sorted(b for b in active if b not in by_box)}
+
+    def save(self, ids):
+        """ids：要开放的卡池号。不是限定卡池号的拒绝。"""
+        if not isinstance(ids, list) or any(isinstance(i, bool) or not isinstance(i, int) for i in ids):
+            raise ValueError("要整数卡池号的列表")
+        bad = sorted(set(ids) - self.box_ids() - set(self.active()))          # 配置里原来就留着的号（目录里没有的）原样保留，不拒
+        if bad:
+            raise ValueError("不是可开放的限定卡池：%s" % bad)
+        with self._write:
+            data = {}
+            if os.path.exists(self.config_path):                                  # 读不了的文件不能当空的写回，别的项（campaign 等）会丢
+                try:
+                    with open(self.config_path, encoding="utf-8-sig") as f:
+                        data = json.load(f)
+                except (OSError, ValueError) as e:
+                    raise ValueError("%s 读不了（%s），先修好它再保存" % (self.config_path, e)) from None
+                if not isinstance(data, dict):
+                    raise ValueError("%s 顶层要是对象，先修好它再保存" % self.config_path)
+            data["gacha_limited"] = sorted(set(ids))
+            os.makedirs(os.path.dirname(self.config_path), exist_ok=True)
+            tmp = self.config_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.config_path)
+
+
+def handler(pools):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            log.debug(fmt, *args)
+
+        def _reply(self, code, body, kind="application/json; charset=utf-8"):
+            data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _local(self):
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
+            if host not in LOCAL:
+                self._reply(403, {"error": "只接受本机访问"})
+                return False
+            return True
+
+        def do_GET(self):
+            if not self._local():
+                return
+            url = urlparse(self.path)
+            if url.path == "/":
+                with open(PAGE, "rb") as f:
+                    return self._reply(200, f.read(), "text/html; charset=utf-8")
+            if url.path == "/api/pools":
+                total, rows = pools.search(parse_qs(url.query))
+                return self._reply(200, {"total": total, "rows": rows})
+            if url.path == "/api/state":
+                return self._reply(200, pools.state())
+            if url.path.startswith("/cover/"):
+                name = unquote(url.path[len("/cover/"):])
+                data = _read(os.path.join(pools.covers_dir, name)) if name in {it["cover"] for it in pools.items() if it["cover"]} else None
+                if data:
+                    return self._reply(200, data, "image/png" if name.endswith(".png") else "image/jpeg")
+            self._reply(404, {"error": "没有这个页面"})
+
+        def do_POST(self):
+            if not self._local():
+                return
+            kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            origin = urlparse(self.headers.get("Origin") or "").hostname
+            if urlparse(self.path).path != "/api/active" or kind != "application/json" or self.headers.get("Sec-Fetch-Site") == "cross-site" or origin not in (None, *LOCAL):
+                return self._reply(400, {"error": "只收本机页面发的 POST /api/active（JSON）"})
+            size = self.headers.get("Content-Length") or ""
+            if not size.isdecimal() or int(size) > MAX_BODY:
+                return self._reply(400, {"error": "请求体长度不对"})
+            try:
+                body = json.loads(self.rfile.read(int(size)) or b"null")
+                pools.save(body.get("active") if isinstance(body, dict) else None)
+            except ValueError as e:
+                return self._reply(400, {"error": str(e)})
+            self._reply(200, pools.state())
+
+    return Handler
+
+
+def start(cfg, design):
+    """起管理页（后台线程）。admin_port 为 0 不起。返回 HTTP 服务器或 None。"""
+    port = cfg.get("admin_port") or 0
+    if not port:
+        return None
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), handler(Pools(design)))
+    except OSError as e:                                   # 可选功能，不能拖垮游戏服
+        log.error("管理页起不来（端口 %d：%s），游戏服照常；要用就在 config/server.json 改 admin_port", port, e)
+        return None
+    threading.Thread(target=server.serve_forever, daemon=True, name="admin").start()
+    log.info("管理页 http://127.0.0.1:%d/", port)
+    return server

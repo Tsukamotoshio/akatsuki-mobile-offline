@@ -14,9 +14,12 @@
   unverifiable 整池等权重：wiki 只列 UP（BOX 栏只列头奖），查不到整池的内容，池越大越容易恰好对上某一期，不下结论。
   event 对上的期只有 wiki 的「イベント」栏（活动奖励角色，不是常规卡池 UP；お祭り・ギルバート这类），是活动配的池，算有记录但不是卡池期。
   同一个 UP 组合有几个组、wiki 里有几期：组按组号、期按日期依次对应（给 date / column）；组多于期的，多出来的标 extra。
+封面（cover）：wiki 同一页的逐期小表给了每期的卡池横幅（文件名、起始日、UP 角色，design/gacha_wiki.py 的 gacha_banners.json）。
+  有日期的组按「起始日差 ≤ 7 天、UP 名字对上至少一半」找横幅，一张横幅只给一个组；对不上的组 cover 是空（用中性的占位图，不猜）。
 局限：wiki 总表是游戏更新的逐周记录，不是卡池的设计数据；总表里有 2023-06 之后（我们的设计数据截止后）的期，我们没有组；
   近期上线的几个角色（如 Xmas・トワ）连 role 表里都没有，对应的池无从恢复。
 """
+import datetime
 import re
 from collections import defaultdict
 
@@ -93,8 +96,8 @@ def verify(names, uniform, entries):
     return status, hits
 
 
-def build(design, wiki_rows=()):
-    """全部历史组的条目（还没合并）。wiki_rows 是 design/gacha_wiki.py 的输出。"""
+def build(design, wiki_rows=(), banners=()):
+    """全部历史组的条目（还没合并）。wiki_rows、banners 是 design/gacha_wiki.py 的输出。"""
     entries = sorted(({"date": r["date"], "column": c, "names": [re.sub(r"[（(]再[）)]", "", n).strip() for n in names]}
                       for r in wiki_rows for c, names in r["pools"].items() if names), key=lambda e: (e["date"], e["column"]))
     groups = defaultdict(list)
@@ -114,9 +117,37 @@ def build(design, wiki_rows=()):
         out.append({"id": group, "group": group, "up": ups, "up_names": names, "pool_names": pool_names, "element": first["_element"] if first else 0,
                     "klass": first["_class"] if first else 0, "size": len({rid for r in rows for rid in r["_role"] if rid}),
                     "kind": "six" if any(r["_gachaRarity"] == 6 for r in rows) else "no_up" if not ups else "single_up" if len(ups) == 1 else "multi_up",
-                    "status": status, "hits": hits, "date": None, "column": None, "extra": False, "merged": []})
+                    "status": status, "hits": hits, "date": None, "column": None, "extra": False, "cover": None, "merged": []})
     _assign_dates(out, entries)
+    assign_covers(out, banners)
     return out
+
+
+COVER_DAYS = 7
+
+
+def _day(text):
+    return datetime.date.fromisoformat(text).toordinal()
+
+
+def assign_covers(items, banners):
+    """给有日期的组配横幅：起始日差 ≤ COVER_DAYS 天、UP 名字对上至少一半；先配差得最小、对得最全的，一张横幅只给一个组（it["cover"] = 横幅的文件名）。"""
+    pairs = []
+    for it in items:
+        if not it["up_names"] or not it["date"]:
+            continue
+        for j, b in enumerate(banners):
+            gap = abs(_day(b["start"]) - _day(it["date"]))
+            hit = sum(1 for n in it["up_names"] if any(same_name(n, w) for w in b["names"])) / max(len(it["up_names"]), len(b["names"]), 1)
+            if gap <= COVER_DAYS and hit >= 0.5:
+                pairs.append((gap, -hit, it["id"], j))
+    used, done = set(), set()
+    by_id = {it["id"]: it for it in items}
+    for gap, _, gid, j in sorted(pairs):
+        if gid not in done and j not in used:
+            by_id[gid]["cover"] = banners[j]["file"]
+            done.add(gid)
+            used.add(j)
 
 
 def _assign_dates(items, entries):

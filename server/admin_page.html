@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>卡池开放管理</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --mute:#667085; --line:#d9dde5; --accent:#2457d6; --ok:#177245; --warn:#b54708; --bad:#b42318; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14171d; --card:#1d222b; --ink:#e7eaf0; --mute:#98a2b3; --line:#323a47; --accent:#7aa2ff; --ok:#5fd09a; --warn:#f0a35e; --bad:#ff8a80; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif; }
+  main { max-width:960px; margin:0 auto; padding:16px; }
+  h1 { font-size:20px; margin:8px 0 4px; } h2 { font-size:16px; margin:0 0 10px; }
+  p.hint { color:var(--mute); margin:0 0 16px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:16px; }
+  .filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin-bottom:10px; }
+  label { display:flex; flex-direction:column; font-size:12px; color:var(--mute); gap:2px; }
+  input, select, button { font:inherit; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; min-width:0; }
+  button { cursor:pointer; background:var(--accent); color:#fff; border-color:var(--accent); } button.plain { background:transparent; color:var(--ink); border-color:var(--line); }
+  button:disabled { opacity:.5; cursor:default; }
+  .checks { display:flex; gap:16px; flex-wrap:wrap; margin-bottom:10px; font-size:14px; color:var(--ink); }
+  .checks label { flex-direction:row; align-items:center; gap:6px; font-size:14px; color:var(--ink); }
+  .pick { display:grid; grid-template-columns:1fr; gap:10px; }
+  .pick select { width:100%; }
+  .detail { display:flex; gap:12px; align-items:flex-start; min-height:90px; }
+  .detail img, .chip img { width:210px; height:64px; object-fit:cover; border-radius:6px; border:1px solid var(--line); background:var(--bg); }
+  .detail .noimg, .chip .noimg { width:210px; height:64px; border-radius:6px; border:1px dashed var(--line); color:var(--mute); display:flex; align-items:center; justify-content:center; font-size:12px; flex:none; }
+  .meta { font-size:13px; color:var(--mute); } .meta b { color:var(--ink); }
+  .st-full,.st-event { color:var(--ok); } .st-partial,.st-weak { color:var(--warn); } .st-none { color:var(--bad); }
+  .chips { display:flex; flex-direction:column; gap:8px; }
+  .chip { display:flex; gap:10px; align-items:center; border:1px solid var(--line); border-radius:8px; padding:6px 8px; }
+  .chip .t { flex:1; min-width:0; } .chip .t div { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  #msg { color:var(--mute); } #msg.err { color:var(--bad); } #msg.ok { color:var(--ok); }
+  @media (max-width:560px) { .detail { flex-direction:column; } .detail img, .detail .noimg, .chip img, .chip .noimg { width:100%; max-width:210px; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>卡池开放管理</h1>
+  <p class="hint">选哪些历史限定卡池开放。改动保存后，客户端重新登录才会拉到新的卡池清单。常驻池、故事池不在这里选。</p>
+
+  <section>
+    <h2>现在开放的限定池</h2>
+    <div id="active" class="chips"></div>
+    <div class="bar" style="margin-top:12px">
+      <button id="save">保存</button><button id="reset" class="plain">撤销没保存的改动</button><span id="msg"></span>
+    </div>
+  </section>
+
+  <section>
+    <h2>加一个池</h2>
+    <div class="filters">
+      <label>UP 角色名<input id="f-name" placeholder="如 アネラス" autocomplete="off"></label>
+      <label>属性<select id="f-element"><option value="">全部</option><option value="1">地</option><option value="2">水</option><option value="3">火</option><option value="4">风</option><option value="5">时</option><option value="6">空</option><option value="7">幻</option></select></label>
+      <label>职业<select id="f-klass"><option value="">全部</option><option value="1">职业 1</option><option value="2">职业 2</option><option value="3">职业 3</option><option value="4">职业 4</option><option value="5">职业 5</option><option value="6">职业 6</option></select></label>
+      <label>池类型<select id="f-kind"><option value="">全部</option><option value="single_up">单 UP</option><option value="multi_up">多 UP</option><option value="no_up">整池等权重</option><option value="six">带 ★6</option></select></label>
+      <label>核对状态<select id="f-status"><option value="">全部</option><option value="full,partial,event">有记录（全对上 / 对上一半以上 / 活动配的）</option><option value="full">全对上</option><option value="weak,none">只对上一部分 / 没有记录</option><option value="wide,unverifiable">不下结论</option></select></label>
+      <label>组号从<input id="f-from" inputmode="numeric" placeholder="30000"></label>
+      <label>到<input id="f-to" inputmode="numeric" placeholder="30500"></label>
+    </div>
+    <div class="checks">
+      <label><input type="checkbox" id="f-merge" checked> 合并 UP 相同的（只列最新的）</label>
+      <label><input type="checkbox" id="f-extra"> 隐藏比 wiki 期数多出来的</label>
+    </div>
+    <div class="pick">
+      <select id="pick"></select>
+      <div id="detail" class="detail"></div>
+      <div class="bar"><button id="add">开放这个池</button><span id="count" class="meta"></span></div>
+    </div>
+  </section>
+</main>
+<script>
+const ELEM = {0:'-',1:'地',2:'水',3:'火',4:'风',5:'时',6:'空',7:'幻'};
+const KIND = {single_up:'单 UP', multi_up:'多 UP', no_up:'整池等权重', six:'带 ★6'};
+const STATUS = {full:'全对上 wiki 同一期', partial:'对上一半以上', weak:'只对上一部分', event:'活动配的池', none:'wiki 里没有这些 UP', wide:'UP 太多，不下结论', unverifiable:'整池等权重，不下结论'};
+const $ = id => document.getElementById(id);
+let active = [], saved = [], rows = [];   // active: 要保存的 [{id, boxes, ...}]（没保存的改动也在里面）；saved：上次保存的卡池号
+
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function title(r) { return r.up_names.length ? r.up_names.join('、') : '整池 ' + r.size + ' 人'; }
+function label(r) { return r.id + ' · ' + title(r) + ' · ' + (ELEM[r.element] || '-') + ' · ' + (r.date || '无日期') + (r.merged.length ? '（合并 ' + r.merged.length + '）' : ''); }
+function img(r) { return r.cover ? '<img src="/cover/' + encodeURIComponent(r.cover) + '" alt="">' : '<div class="noimg">无封面图</div>'; }
+function detail(r) {
+  if (!r) return '<span class="meta">没有符合条件的池</span>';
+  return img(r) + '<div class="meta"><div><b>' + esc(r.id) + '</b> ' + esc(title(r)) + '</div>' +
+    '<div>' + (ELEM[r.element] || '-') + ' 属性 · 职业 ' + (r.klass || '-') + ' · ' + KIND[r.kind] + (r.size ? ' · 池里 ' + r.size + ' 人' : '') + '</div>' +
+    '<div>' + (r.date ? r.date + '（' + esc(r.column || '') + '）' : '无日期') + ' · <span class="st-' + r.status + '">' + STATUS[r.status] + '</span>' + (r.extra ? ' · <span class="st-weak">比 wiki 期数多出来的</span>' : '') + '</div>' +
+    (r.merged.length ? '<div>同一 UP 的更早的组：' + r.merged.join('、') + '</div>' : '') + (r.active ? '<div class="st-ok">已开放</div>' : '') + '</div>';
+}
+function drawActive(unknown) {
+  $('active').innerHTML = active.length || (unknown || []).length ? active.map((r, i) =>
+    '<div class="chip">' + img(r) + '<div class="t"><div><b>' + esc(r.id) + '</b> ' + esc(title(r)) + '</div><div class="meta">' + (r.date || '无日期') + ' · ' + STATUS[r.status] + '</div></div><button class="plain" data-del="' + i + '">关闭</button></div>').join('') +
+    (unknown || []).map((b, i) => '<div class="chip"><div class="t"><b>' + b + '</b> <span class="meta">（不在目录里的卡池号，配置里留着的）</span></div><button class="plain" data-delu="' + i + '">关闭</button></div>').join('') : '<span class="meta">没有开放的限定池</span>';
+  const same = JSON.stringify(active.map(r => r.boxes).flat().sort()) === JSON.stringify(saved.slice().sort());
+  $('save').disabled = same; $('msg').textContent = same ? '' : '有没保存的改动'; $('msg').className = '';
+}
+let unknownBoxes = [];
+async function loadState() {
+  const s = await (await fetch('/api/state')).json();
+  active = s.active; unknownBoxes = s.unknown; saved = active.flatMap(r => r.boxes).concat(unknownBoxes); drawActive(unknownBoxes);
+}
+function query() {
+  const q = new URLSearchParams();
+  for (const k of ['name', 'element', 'klass', 'kind', 'status', 'from', 'to']) { const v = $('f-' + k).value.trim(); if (v) q.set(k, v); }
+  q.set('merge', $('f-merge').checked ? '1' : '0'); if ($('f-extra').checked) q.set('hide_extra', '1');
+  return q;
+}
+let timer = null;
+function refresh() { clearTimeout(timer); timer = setTimeout(load, 250); }
+async function load() {
+  $('count').textContent = '加载中…';
+  const res = await (await fetch('/api/pools?' + query())).json();
+  rows = res.rows;
+  $('pick').innerHTML = rows.map((r, i) => '<option value="' + i + '"' + (r.active ? ' style="color:#177245"' : '') + '>' + esc(label(r)) + (r.active ? '  ✓ 已开放' : '') + '</option>').join('');
+  $('count').textContent = '共 ' + res.total + ' 个' + (res.total > rows.length ? '，只列前 ' + rows.length + ' 个，请加筛选' : '');
+  show();
+}
+function show() { const r = rows[$('pick').value]; $('detail').innerHTML = detail(r); $('add').disabled = !r; }
+$('pick').addEventListener('change', show);
+for (const el of document.querySelectorAll('.filters input, .filters select, .checks input')) el.addEventListener('input', refresh);
+$('add').onclick = () => {
+  const r = rows[$('pick').value];
+  if (r && !active.some(a => a.id === r.id)) { active.push(Object.assign({}, r, {active: true})); drawActive(unknownBoxes); }
+};
+$('active').addEventListener('click', e => {
+  const i = e.target.dataset.del, u = e.target.dataset.delu;
+  if (i !== undefined) active.splice(+i, 1); else if (u !== undefined) unknownBoxes.splice(+u, 1); else return;
+  drawActive(unknownBoxes);
+});
+$('reset').onclick = loadState;
+$('save').onclick = async () => {
+  const ids = active.flatMap(r => r.boxes).concat(unknownBoxes);
+  const res = await fetch('/api/active', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({active: ids})});
+  const body = await res.json();
+  if (!res.ok) { $('msg').textContent = body.error || '保存失败'; $('msg').className = 'err'; return; }
+  active = body.active; unknownBoxes = body.unknown; saved = active.flatMap(r => r.boxes).concat(unknownBoxes); drawActive(unknownBoxes);
+  $('msg').textContent = '已保存，客户端重新登录后生效'; $('msg').className = 'ok'; load();
+};
+loadState().then(load);
+</script>
+</body>
+</html>

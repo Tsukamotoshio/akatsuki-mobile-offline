@@ -8,6 +8,7 @@
     和 30374 同一套；十连限定格由组里的 _limitedSectionCheck 行决定（services/gacha_draw）；
   - UP：组里最高稀有度中权重最大的几个角色放进 _gachaTarget（客户端显示 UP 头像），第一格 101 是标题占位（和现有卡池一致）；
   - 封面：现有的 45 张 ui_gacha_banner_* 都是某期的整张图（上面写着活动名和日期），补的池没有自己的图，用 ui_gacha_banner_00（「現在、イベントはありません」）这张中性的；
+    配上了 wiki 的横幅图的组（design/gacha_covers.py 给 covers 参数）用它自己的封面，图集和 sprite 行由那个脚本生成；
   - 时间窗：结束时间写成 2023-01-01（早于 2030 年）：服务器按它判定这是限定池，只有排期配置里选中的才开。
 用法：python tools/jp_mobile/design/gacha_history.py --bundles <design_bin_*.unity3d 所在目录> --out <输出目录> [--data <导出的 JSON 目录>]
   输出目录里得到打了补丁的 design_bin_1_*.unity3d（要装进客户端的设计包位置）和 gacha_box_JAPAN.json（服务器读，覆盖 data/design 里的同名文件）。
@@ -38,6 +39,7 @@ def _sibling(name):
 export, pack = _sibling("export"), _sibling("pack")
 DATA = os.path.join(os.path.dirname(HERE), "data", "design")
 FIRST_ID, COVER = 30000, 1071003
+COVER_SPRITE, COVER_SPAN = 1110000, 10000     # 自己有封面的组的 sprite id = COVER_SPRITE + (组号 - FIRST_ID)；这一段 id 现有的表里没人用（别的 id 有大到 2 亿的，不能只看下限）
 PLAIN = {"_gachaMethod": 20, "_gachaMethod2": 0, "_dailyGachaMethod": 0, "_spTicket4": 0, "_spTicket5": 0, "_spTicket6": 0}
 RECENT = {"_gachaMethod": 20, "_gachaMethod2": 30005, "_dailyGachaMethod": 76, "_spTicket4": 170, "_spTicket5": 171, "_spTicket6": 0}
 RECENT_FROM = 30374
@@ -78,8 +80,8 @@ def drop_generated(rows):
     return [r for r in rows if not (r["_startTime"] == START and r["_endTime"] == END)]
 
 
-def history_rows(gacha_rows, gacha_box_rows, template_row):
-    """补出来的行。gacha_box_rows 是现有的全部卡池行（合并后）；template_row 给没列出的字段（取现有的一行）。"""
+def history_rows(gacha_rows, gacha_box_rows, template_row, covers=None):
+    """补出来的行。gacha_box_rows 是现有的全部卡池行（合并后）；template_row 给没列出的字段（取现有的一行）；covers {组号: sprite id} 给有自己封面的组。"""
     used_groups = {b["_gachaGroupId"] for b in gacha_box_rows}
     used_ids = {b["_id"] for b in gacha_box_rows}
     by_group = collections.defaultdict(list)
@@ -94,7 +96,7 @@ def history_rows(gacha_rows, gacha_box_rows, template_row):
         row.update(RECENT if group >= RECENT_FROM else PLAIN)
         row.update(_id=group, _gachaGroupId=group, _order=ORDER_BASE + (max(by_group) - group), _gachaType=2, _boxType=1, resetCost=0, _boxLimited=0, _lastOne=0,
                    _fastGacha=0, _pregachaVersion=0, _mallId=0, _progressPrice=0, _dailyLimited=0, _unlockNotify=0, _dateTz=9, _startTime=START, _endTime=END,
-                   _boxCover=COVER, **{c: 0 for c in COLUMNS.values()})
+                   _boxCover=(covers or {}).get(group, COVER), **{c: 0 for c in COLUMNS.values()})
         row.update({COLUMNS[k]: v for k, v in ratios(rows).items()})
         up = ups(rows)
         row.update(_gachaTarget=[101, *up, *([0] * 4)][:5], _gachaTargetPic=[0] * 5, _gachaTargetInfo=[0, *([1] * len(up)), *([0] * 4)][:5])
@@ -102,8 +104,15 @@ def history_rows(gacha_rows, gacha_box_rows, template_row):
     return out
 
 
-def build(bundle_dir, out_dir, data_dir=DATA):
+def merge_sprites(existing, new):
+    """sprite_JAPAN 的行：现有的原样留着，只去掉上一次补的封面行（id 在 COVER_SPRITE 起的这一段里），再加新的。"""
+    return [r for r in existing if not COVER_SPRITE <= r["_id"] < COVER_SPRITE + COVER_SPAN] + new
+
+
+def build(bundle_dir, out_dir, data_dir=DATA, covers=None):
+    """covers：{"boxes": {组号: sprite id}, "sprites": [sprite_JAPAN 的新行]}（design/gacha_covers.py 生成）；不给就都用占位封面。"""
     os.makedirs(out_dir, exist_ok=True)
+    covers = covers or {"boxes": {}, "sprites": []}
     with open(os.path.join(HERE, "schema.json"), encoding="utf-8") as f:
         schema = json.load(f)
     import UnityPy
@@ -112,22 +121,23 @@ def build(bundle_dir, out_dir, data_dir=DATA):
         for o in UnityPy.load(path).objects:
             if o.type.name == "TextAsset":
                 a = o.read()
-                if a.m_Name in ("gacha_box", "gacha_box_JAPAN"):
+                if a.m_Name in ("gacha_box", "gacha_box_JAPAN", "sprite_JAPAN"):
                     raw = a.m_Script.encode("utf-8", "surrogateescape") if isinstance(a.m_Script, str) else bytes(a.m_Script)
                     original[a.m_Name] = export.read_table(raw, schema[a.m_Name])
                     src = path if a.m_Name == "gacha_box_JAPAN" else src
-    if src is None or set(original) != {"gacha_box", "gacha_box_JAPAN"}:
-        raise FileNotFoundError("%s 里没有带 gacha_box / gacha_box_JAPAN 的 design_bin_*.unity3d" % bundle_dir)
+    if src is None or set(original) != {"gacha_box", "gacha_box_JAPAN", "sprite_JAPAN"}:
+        raise FileNotFoundError("%s 里没有带 gacha_box / gacha_box_JAPAN / sprite_JAPAN 的 design_bin_*.unity3d" % bundle_dir)
     original["gacha_box_JAPAN"] = drop_generated(original["gacha_box_JAPAN"])
+    sprites = merge_sprites(original["sprite_JAPAN"], covers["sprites"])
     base = {r["_id"]: r for r in original["gacha_box"]}
     base.update({r["_id"]: r for r in original["gacha_box_JAPAN"]})
     with open(os.path.join(data_dir, "gacha.json"), encoding="utf-8") as f:
         gacha_rows = json.load(f)
     with open(os.path.join(data_dir, "gacha_JAPAN.json"), encoding="utf-8") as f:
         gacha_rows = list({r["_id"]: r for r in gacha_rows + json.load(f)}.values())
-    added = history_rows(gacha_rows, list(base.values()), base[30471])
+    added = history_rows(gacha_rows, list(base.values()), base[30471], covers["boxes"])
     japan = original["gacha_box_JAPAN"] + added
-    pack.patch_bundle(src, os.path.join(out_dir, os.path.basename(src)), {"gacha_box_JAPAN": japan})
+    pack.patch_bundle(src, os.path.join(out_dir, os.path.basename(src)), {"gacha_box_JAPAN": japan, "sprite_JAPAN": sprites})
     with open(os.path.join(out_dir, "gacha_box_JAPAN.json"), "w", encoding="utf-8") as f:
         json.dump(japan, f, ensure_ascii=False, separators=(",", ":"))
     return added

@@ -9,8 +9,9 @@ Web API（--web-port，默认 8081）：游戏自己的 WebApiRequest。请求�
                   patchServer = JSON 字符串 [{"Name", "Scheme", "Host", …}]（APK 里补丁服列表是空的，全靠它）
   其他请求记日志、回空 data，方便以后补。
 
-补丁服（--patch-port，默认 8082）：按请求路径（去掉 ?v=）先找下载缓存目录（--cache，
-整机数据里 Android/data/com.userjoy.brcmjp/files/ 解出来的），再按"去掉 _时间戳"的名字找；
+补丁服（--patch-port，默认 8082）：按请求路径（去掉 ?v=）先找覆盖目录（--overlay，可以给多个，排在前面的先找；
+放我们打过补丁的文件：design/gacha_covers.py 的输出目录就是这个结构，里面的 holder 和图集包客户端每次启动都会按它重新下载），
+再找下载缓存目录（--cache，整机数据里 Android/data/com.userjoy.brcmjp/files/ 解出来的），每处都再按"去掉 _时间戳"的名字找；
 找不到回 404 并记日志。
 
 用法：
@@ -99,15 +100,15 @@ class Patch(BaseHTTPRequestHandler):
         pass
 
     def _find(self, rel):
-        root = self.cfg.cache
         cands = [rel]
         m = STAMP.match(rel)
         if m:
             cands.append(m.group(1) + m.group(2))
-        for c in cands:
-            p = os.path.normpath(os.path.join(root, c))
-            if os.path.commonpath([p, root]) == root and os.path.isfile(p):
-                return p
+        for root in [*self.cfg.overlay, self.cfg.cache]:
+            for c in cands:
+                p = os.path.normpath(os.path.join(root, c))
+                if os.path.commonpath([p, root]) == root and os.path.isfile(p):
+                    return p
         return None
 
     def do_GET(self):
@@ -133,6 +134,7 @@ class Patch(BaseHTTPRequestHandler):
 def main():
     ap = argparse.ArgumentParser(description="日服手游的本地 Web API + 补丁服")
     ap.add_argument("--cache", required=True, help="下载缓存目录（Android/data/.../files/ 解出来的）")
+    ap.add_argument("--overlay", action="append", default=[], help="覆盖目录（先于 --cache 找），可重复")
     ap.add_argument("--game-host", default="10.0.2.2", help="下发给客户端的游戏服地址（客户端看到的电脑地址）")
     ap.add_argument("--game-port", type=int, default=22710, help="下发给客户端的游戏服端口；默认是 server.main 的 22710")
     ap.add_argument("--web-port", type=int, default=8081)
@@ -141,6 +143,7 @@ def main():
     ap.add_argument("--bind", default="127.0.0.1", help="监听地址；真机连局域网时用 0.0.0.0")
     c = ap.parse_args()
     c.cache = os.path.abspath(c.cache)
+    c.overlay = [os.path.abspath(d) for d in c.overlay]
     c.web_url = "http://%s:%d/" % (c.game_host, c.web_port)
     c.patch_host = "%s:%d/" % (c.game_host, c.patch_port)
     WebApi.cfg = Patch.cfg = c

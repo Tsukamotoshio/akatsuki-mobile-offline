@@ -84,3 +84,27 @@ def test_event_column_matches_are_marked_event_and_uniform_pools_are_never_verif
 
 def test_without_wiki_rows_nothing_can_be_verified():
     assert {i["status"] for i in C.build(Design(ROWS))} == {"unverifiable"}
+
+
+def banner(day, names, file=None):
+    return {"file": file or "b%s.jpg" % day, "url": "http://x/" + day, "column": "特設ガチャ", "start": day, "end": day, "names": names}
+
+
+def test_covers_follow_date_and_names_and_each_banner_goes_to_one_group():
+    banners = [banner("2019-02-06", ["バレンタイン・アネラス"]), banner("2020-02-14", ["バレンタイン・アネラス"]), banner("2021-02-10", ["バレンタイン・アネラス"], "late.jpg"),
+               banner("2021-02-10", ["デュバリィ", "緋のローゼリア"], "duo.jpg"), banner("2021-03-20", ["バレンタイン・アネラス"], "far.jpg")]
+    items = {i["id"]: i for i in C.build(Design(ROWS), WIKI, banners)}
+    assert [items[i]["cover"] for i in (30100, 30101, 30102)] == ["b2019-02-06.jpg", "b2020-02-14.jpg", "late.jpg"]          # 日期差 ≤ 7 天；差 2 天的也算
+    assert items[30110]["cover"] == "duo.jpg"                                                                              # 两个 UP 都在横幅上
+    assert items[30120]["cover"] is None and items[30130]["cover"] is None and items[30140]["cover"] is None                # 没日期 / 整池等权重不配
+    assert not any(i["cover"] == "far.jpg" for i in items.values())                                                        # 差一个月的不配
+
+
+def test_covers_need_half_of_the_names_and_never_reuse_a_banner():
+    names = ["バレンタイン・アネラス", "デュバリィ", "緋のローゼリア"]
+    items = [{"id": 1, "up_names": names, "date": "2021-02-10", "cover": None}, {"id": 2, "up_names": names[:1], "date": "2021-02-10", "cover": None}]
+    C.assign_covers(items, [banner("2021-02-10", names[:1], "one.jpg")])                                                   # 1/3 对上：不配；单 UP 全对上：配
+    assert items[0]["cover"] is None and items[1]["cover"] == "one.jpg"
+    items[1]["cover"] = None
+    C.assign_covers(items + [{"id": 3, "up_names": names[:1], "date": "2021-02-11", "cover": None}], [banner("2021-02-10", names[:1], "one.jpg")])
+    assert items[1]["cover"] == "one.jpg"                                                                                  # 同一张横幅只给一个组（日期差小的先配）
