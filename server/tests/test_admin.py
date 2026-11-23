@@ -141,3 +141,62 @@ def test_start_survives_a_taken_port():
         taken.listen()
         assert admin.start({"admin_port": taken.getsockname()[1]}, Design(TC.ROWS)) is None            # 端口被占：只记日志，游戏服照常
     assert admin.start({"admin_port": 0}, Design(TC.ROWS)) is None
+
+
+def test_backup_and_restore_keep_the_current_save_and_reject_bad_names(tmp_path):
+    save = tmp_path / "save_state.json"
+    save.write_text('{"quests": {"1": 1}}', encoding="utf-8")
+    saves = admin.Saves(str(save), str(tmp_path / "backups"))
+    assert saves.list() == []
+    name = saves.backup()
+    assert [b["name"] for b in saves.list()] == [name]
+    save.write_text('{"quests": {"2": 2}}', encoding="utf-8")
+    saves.restore(name)
+    assert json.loads(save.read_text(encoding="utf-8")) == {"quests": {"1": 1}}                      # 覆盖成备份的内容
+    before = [b["name"] for b in saves.list() if b["name"].startswith("before_restore_")]
+    assert len(before) == 1 and json.loads((tmp_path / "backups" / before[0]).read_text(encoding="utf-8")) == {"quests": {"2": 2}}     # 回档前的存档另存了
+    for bad in ("../save_state.json", "nope.json", None, "save_20260101_000000.json"):                 # 不在备份列表里的名字（含路径穿越）都拒
+        with pytest.raises(ValueError):
+            saves.restore(bad)
+    (tmp_path / "backups" / "save_20260101_000000.json").write_text("[1]", encoding="utf-8")
+    with pytest.raises(ValueError):                                                                    # 备份不是存档
+        saves.restore("save_20260101_000000.json")
+    assert json.loads(save.read_text(encoding="utf-8")) == {"quests": {"1": 1}}                      # 失败不动存档
+
+
+def test_http_saves_and_restart_need_a_supervisor(tmp_path):
+    save = tmp_path / "save_state.json"
+    save.write_text('{"quests": {"1": 1}}', encoding="utf-8")
+    calls = []
+    JSON = {"Content-Type": "application/json"}
+
+    def serve(supervised):
+        pools, _ = make(str(tmp_path))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), admin.handler(pools, admin.Saves(str(save), str(tmp_path / "b")), lambda: calls.append(1), supervised))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    def call(server, path, body=None):
+        req = urllib.request.Request("http://127.0.0.1:%d%s" % (server.server_address[1], path), data=None if body is None else json.dumps(body).encode(), headers=JSON)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    plain = serve(False)
+    try:
+        status, data = call(plain, "/api/saves/backup", {})
+        assert status == 200 and data["saves"][0]["name"] == data["name"]
+        assert call(plain, "/api/info")[1] == {"supervised": False, "saves": True}
+        assert call(plain, "/api/restart", {})[0] == 400 and calls == []                                # 没人拉起就不自己退出
+        status, data = call(plain, "/api/saves/restore", {"name": data["name"]})
+        assert status == 400 and "手动重启" in data["error"]                                              # 回档做了，提示手动重启
+    finally:
+        plain.shutdown()
+    managed = serve(True)
+    try:
+        assert call(managed, "/api/restart", {}) == (200, {"restarting": True}) and calls == [1]
+        assert call(managed, "/api/saves/restore", {"name": "nope.json"})[0] == 400 and calls == [1]       # 回档失败不重启
+    finally:
+        managed.shutdown()

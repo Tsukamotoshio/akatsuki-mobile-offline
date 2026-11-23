@@ -74,7 +74,7 @@ def spawn(name, cmd):
         os.remove(path)
     _started.add(name)
     out = open(path, "ab")
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", AKATSUKI_SUPERVISED="1")      # 管理页看它判断能不能自己重启
     return subprocess.Popen(cmd, cwd=HERE, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, creationflags=NO_WINDOW)
 
 

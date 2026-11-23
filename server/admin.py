@@ -13,7 +13,10 @@
 import json
 import logging
 import os
+import re
+import shutil
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -25,9 +28,12 @@ log = logging.getLogger(__name__)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin_page.html")
+RESTART_CODE = 75                         # 管理页要求重启时游戏服进程的退出码；由 run_servers.py 拉起（环境变量 AKATSUKI_SUPERVISED）
+BACKUP_NAME = re.compile(r"^(save|before_restore)_\d{8}_\d{6}\.json$")
 MAX_ROWS = 600
 MAX_BODY = 64 * 1024
 LOCAL = ("127.0.0.1", "localhost", "::1")
+POSTS = ("/api/active", "/api/saves/backup", "/api/saves/restore", "/api/restart")
 
 
 def _json_file(name):
@@ -137,7 +143,55 @@ class Pools:
             os.replace(tmp, self.config_path)
 
 
-def handler(pools):
+class Saves:
+    """存档备份和回档。备份 = 把存档文件拷一份（只备份已经落盘的，在线玩家内存里还没落盘的不在内）；
+    回档 = 先把现在的存档备份成 before_restore_*，再用选中的备份覆盖，调用者随后重启游戏服（进程直接退出，不会把内存里的旧状态写回去）。"""
+
+    def __init__(self, path, folder):
+        self.path, self.folder = path, folder
+
+    def list(self):
+        try:
+            names = sorted((n for n in os.listdir(self.folder) if BACKUP_NAME.match(n)), reverse=True)
+        except OSError:
+            return []
+        return [{"name": n, "size": os.path.getsize(os.path.join(self.folder, n))} for n in names]
+
+    def _copy(self, src, dst):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = dst + ".tmp"
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dst)
+
+    def backup(self, prefix="save"):
+        if not os.path.exists(self.path):
+            raise ValueError("还没有存档文件")
+        name = "%s_%s.json" % (prefix, time.strftime("%Y%m%d_%H%M%S"))
+        self._copy(self.path, os.path.join(self.folder, name))
+        return name
+
+    def restore(self, name):
+        if not isinstance(name, str) or name not in {b["name"] for b in self.list()}:
+            raise ValueError("没有这个备份")
+        src = os.path.join(self.folder, name)
+        try:
+            with open(src, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            raise ValueError("备份读不了（%s）" % e) from None
+        if not isinstance(data, dict):
+            raise ValueError("备份不是存档（顶层要是对象）")
+        if os.path.exists(self.path):
+            self.backup("before_restore")
+        self._copy(src, self.path)
+
+
+def default_restart():
+    threading.Timer(0.5, os._exit, [RESTART_CODE]).start()                   # 不走正常退出：不会把内存里的旧状态写回刚回档的存档
+
+
+def handler(pools, saves=None, restart=default_restart, supervised=None):
+    supervised = bool(os.environ.get("AKATSUKI_SUPERVISED")) if supervised is None else supervised
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             log.debug(fmt, *args)
@@ -170,6 +224,10 @@ def handler(pools):
                 return self._reply(200, {"total": total, "rows": rows})
             if url.path == "/api/state":
                 return self._reply(200, pools.state())
+            if url.path == "/api/info":
+                return self._reply(200, {"supervised": supervised, "saves": saves is not None})
+            if url.path == "/api/saves" and saves:
+                return self._reply(200, {"saves": saves.list()})
             if url.path.startswith("/cover/"):
                 name = unquote(url.path[len("/cover/"):])
                 data = _read(os.path.join(pools.covers_dir, name)) if name in {it["cover"] for it in pools.items() if it["cover"]} else None
@@ -182,28 +240,42 @@ def handler(pools):
                 return
             kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             origin = urlparse(self.headers.get("Origin") or "").hostname
-            if urlparse(self.path).path != "/api/active" or kind != "application/json" or self.headers.get("Sec-Fetch-Site") == "cross-site" or origin not in (None, *LOCAL):
-                return self._reply(400, {"error": "只收本机页面发的 POST /api/active（JSON）"})
+            path = urlparse(self.path).path
+            if path not in POSTS or kind != "application/json" or self.headers.get("Sec-Fetch-Site") == "cross-site" or origin not in (None, *LOCAL):
+                return self._reply(400, {"error": "只收本机页面发的 JSON POST（%s）" % "、".join(POSTS)})
             size = self.headers.get("Content-Length") or ""
             if not size.isdecimal() or int(size) > MAX_BODY:
                 return self._reply(400, {"error": "请求体长度不对"})
             try:
                 body = json.loads(self.rfile.read(int(size)) or b"null")
-                pools.save(body.get("active") if isinstance(body, dict) else None)
+                body = body if isinstance(body, dict) else {}
+                if path == "/api/active":
+                    pools.save(body.get("active"))
+                    return self._reply(200, pools.state())
+                if saves is None:
+                    raise ValueError("没有存档路径")
+                if path == "/api/saves/backup":
+                    return self._reply(200, {"name": saves.backup(), "saves": saves.list()})
+                if path == "/api/saves/restore":
+                    saves.restore(body.get("name"))
+                if not supervised:
+                    raise ValueError("服务器不是由 run_servers.py 启动的，不能自己重启：请手动重启游戏服（回档已经完成，重启后生效）" if path == "/api/saves/restore" else
+                                     "服务器不是由 run_servers.py 启动的，不能自己重启：请手动重启游戏服")
+                restart()
+                return self._reply(200, {"restarting": True})
             except ValueError as e:
                 return self._reply(400, {"error": str(e)})
-            self._reply(200, pools.state())
 
     return Handler
 
 
-def start(cfg, design):
-    """起管理页（后台线程）。admin_port 为 0 不起。返回 HTTP 服务器或 None。"""
+def start(cfg, design, save_path=None):
+    """起管理页（后台线程）。admin_port 为 0 不起。save_path 给了才有存档备份 / 回档。返回 HTTP 服务器或 None。"""
     port = cfg.get("admin_port") or 0
     if not port:
         return None
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", port), handler(Pools(design)))
+        server = ThreadingHTTPServer(("127.0.0.1", port), handler(Pools(design), Saves(save_path, os.path.join(DATA, "backups")) if save_path else None))
     except OSError as e:                                   # 可选功能，不能拖垮游戏服
         log.error("管理页起不来（端口 %d：%s），游戏服照常；要用就在 config/server.json 改 admin_port", port, e)
         return None

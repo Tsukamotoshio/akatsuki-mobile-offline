@@ -69,6 +69,12 @@
       <div class="bar"><button id="add">开放这个池</button><span id="count" class="meta"></span></div>
     </div>
   </section>
+  <section id="server-box" hidden>
+    <h2>存档和服务器</h2>
+    <p class="meta">备份只含已经落盘的存档；回档会先把现在的存档另存成 before_restore_*，再覆盖并重启游戏服（在线的客户端会掉线，重新登录即可）。</p>
+    <div class="bar"><button id="backup">备份当前存档</button><button id="restart" class="plain">重启游戏服</button><span id="smsg"></span></div>
+    <div id="saves" class="chips" style="margin-top:10px"></div>
+  </section>
 </main>
 <script>
 const ELEM = {0:'-',1:'地',2:'水',3:'火',4:'风',5:'时',6:'空',7:'幻'};
@@ -138,6 +144,47 @@ $('save').onclick = async () => {
   $('msg').textContent = '已保存，客户端重新登录后生效'; $('msg').className = 'ok'; load();
 };
 loadState().then(load);
+
+async function post(path, body) {
+  const res = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || '失败');
+  return data;
+}
+function say(text, cls) { $('smsg').textContent = text; $('smsg').className = cls || ''; }
+function drawSaves(list) {
+  $('saves').innerHTML = list.length ? list.map(x => '<div class="chip"><div class="t"><b>' + esc(x.name) + '</b> <span class="meta">' + Math.round(x.size / 1024) + ' KB</span></div><button class="plain" data-restore="' + esc(x.name) + '">回档</button></div>').join('') : '<span class="meta">还没有备份</span>';
+}
+async function waitBack() {
+  for (let i = 0; i < 40; i++) {
+    await new Promise(r => setTimeout(r, 1500));
+    try { const r = await fetch('/api/info'); if (r.ok) { say('服务器已重新启动', 'ok'); return; } } catch (e) { /* 还没起来 */ }
+  }
+  say('等了一分钟还没起来，看 logs/supervisor.log', 'err');
+}
+async function restartServer() {
+  const info = await (await fetch('/api/info')).json();
+  say('重启中…');
+  await post('/api/restart');
+  await waitBack();
+}
+async function initServerBox() {
+  const info = await (await fetch('/api/info')).json();
+  if (!info.saves) return;
+  $('server-box').hidden = false;
+  drawSaves((await (await fetch('/api/saves')).json()).saves);
+  $('restart').disabled = !info.supervised;
+  $('restart').title = info.supervised ? '' : '服务器不是由 run_servers.py 启动的，要手动重启';
+}
+$('backup').onclick = async () => { try { const r = await post('/api/saves/backup'); drawSaves(r.saves); say('已备份 ' + r.name, 'ok'); } catch (e) { say(e.message, 'err'); } };
+$('restart').onclick = async () => { if (confirm('重启游戏服？在线的客户端会掉线。')) { try { await restartServer(); } catch (e) { say(e.message, 'err'); } } };
+$('saves').addEventListener('click', async e => {
+  const name = e.target.dataset.restore;
+  if (!name || !confirm('用 ' + name + ' 覆盖现在的存档并重启游戏服？现在的存档会先另存成 before_restore_*。')) return;
+  try { say('回档中…'); await post('/api/saves/restore', {name}); await waitBack(); drawSaves((await (await fetch('/api/saves')).json()).saves); }
+  catch (err) { say(err.message, 'err'); }
+});
+initServerBox();
 </script>
 </body>
 </html>
