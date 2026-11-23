@@ -1,0 +1,187 @@
+"""商城（services/mall 和 modules/mall）：哪些商品现在有效、买一件（扣费 / 免费、限购和重置、放不下不买）、同步和购买的应答形状。不依赖游戏数据，表是假的。"""
+import copy
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from server.core.clock import FixedClock                          # noqa: E402
+from server.core.context import Ctx                                # noqa: E402
+from server.core.dispatch import Router                            # noqa: E402
+from server.ids import C_BACKPACK, C_CURRENCY, C_MALL, S_MALL     # noqa: E402
+from server.modules import mall as N                               # noqa: E402
+from server.modules import role as R                               # noqa: E402
+from server.net.rpc import Rpc                                     # noqa: E402
+from server.services import bag as B                               # noqa: E402
+from server.services import mall as M                              # noqa: E402
+from server.services.bag import Rules                             # noqa: E402
+from server.services.rewards import Rewards                        # noqa: E402
+from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, role, state  # noqa: E402
+
+JST = timezone(timedelta(hours=9))
+NOW = datetime(2026, 11, 20, 12, 0, tzinfo=JST)                     # 周五的中午
+DAY = NOW.date()
+POTION = 700
+TABLES = copy.deepcopy(BASE_TABLES)
+TABLES["item"].update({POTION: {"_class": 2, "_setting": 14, "_storage_stack": 99}})
+TABLES["role"][66] = role(66, 66)
+TABLES["giftbox"] = {301: {"_typeData": [1, 2], "_pidData": [16, POTION], "_amountData": [1000, 2], "_id": 301},
+                     302: {"_typeData": [3], "_pidData": [66], "_amountData": [1], "_id": 302}}
+TABLES["itemdrop"] = {}
+ITEMS_OFF = {"_cItem%d%s" % (n, k): 0 for n in (1, 2, 3) for k in ("Id", "Cmp", "Val", "Backpack")}
+TABLES["trigger"] = {900: {**ITEMS_OFF, "_cItemEnabled": True, "_cItem1Id": POTION, "_cItem1Cmp": 1, "_cItem1Val": 1, "_id": 900},
+                     901: {**ITEMS_OFF, "_cPlatformEnabled": True, "_id": 901}}
+
+
+def goods(rid, **kw):
+    row = {"_id": rid, "_tab": 2, "_sort": 1, "_time_zone": 9, "_start_time": "", "_end_time": "", "_times_limited": 0, "_reset_type": 0, "_name": "g",
+           "_goods_box": 301, "_currency_type": 1, "_price": 50, "_registration_id": "x", "_bonus_mail_id": 0, "_trigger_id": 0, "_holding_time": 0}
+    row.update(kw)
+    return row
+
+
+TABLES["mall"] = {r["_id"]: r for r in (
+    goods(1),                                                                           # BC 标价、不限购
+    goods(2, _currency_type=2, _price=360, _times_limited=1, _reset_type=100),          # 有偿 BC：免费，每日限 1
+    goods(3, _currency_type=16, _price=100),                                            # 米拉标价
+    goods(4, _start_time="202306130000", _end_time="202306132359", _currency_type=0),   # 早就过期
+    goods(5, _start_time="202601010000"),                                               # 开始了、没有结束
+    goods(6, _start_time="203001010000"),                                               # 还没开始
+    goods(7, _trigger_id=900, _currency_type=0),                                        # 要持有药
+    goods(8, _trigger_id=901, _currency_type=0),                                        # 条件里有服务器没有的状态
+    goods(9, _currency_type=0, _times_limited=2, _reset_type=301, _goods_box=302),      # 每周限 2、给角色
+    goods(10, _currency_type=0, _holding_time=120, _goods_box=0),
+)}
+
+
+class Design(Base):
+    def table(self, name):
+        return TABLES.get(name, {})
+
+    def row(self, name, rid):
+        return TABLES[name].get(rid) if name in ("mall", "trigger", "giftbox") else super().row(name, rid)
+
+
+R_ = Rewards(TABLES["giftbox"], TABLES["itemdrop"])
+
+
+def setup(**extra):
+    s = state(roles_owned=[201], items={}, item_slot_next=1, currencies={"1": [500, 0], "16": [0, 0]}, quests={"1": {"status": 2}})
+    s.update(extra)
+    return s
+
+
+def test_valid_goods_follow_time_window_and_trigger_and_record_the_first_time_seen():
+    s = setup()
+    data = M.valid_goods(Design(), s, NOW.timestamp(), DAY)["goods_dic"]
+    assert sorted(int(k) for k in data) == [1, 2, 3, 5, 9, 10]                          # 过期、未开始、没持有药、条件无法判断的不出现
+    assert data["10"]["time_limit_starting_time"] == int(NOW.timestamp()) and data["1"]["time_limit_starting_time"] == 0
+    later = M.valid_goods(Design(), s, NOW.timestamp() + 5000, DAY)["goods_dic"]
+    assert later["10"]["time_limit_starting_time"] == int(NOW.timestamp())              # 开始时间只记第一次
+    B.grant(s, Rules(Design()), POTION, 1, False, None, ())                             # 拿到药：触发器的条件满足了
+    assert "7" in M.valid_goods(Design(), s, NOW.timestamp(), DAY)["goods_dic"]
+
+
+def test_window_end_minute_counts_and_time_zone_is_applied():
+    row = goods(0, _start_time="202611200000", _end_time="202611201200", _time_zone=9)
+    assert M.in_window(row, NOW.timestamp() + 30) and not M.in_window(row, NOW.timestamp() + 61)
+    assert M.in_window(goods(0, _start_time="202611200300", _time_zone=0), NOW.timestamp())        # UTC 03:00 = JST 12:00
+
+
+def test_bc_goods_charge_bc_paid_bc_goods_are_free_and_mira_goods_charge_mira():
+    s = setup()
+    r = M.buy(Design(), s, 1, 1, NOW.timestamp(), DAY, R_)
+    assert s["currencies"]["1"][0] == 450 and s["currencies"]["16"][0] == 1000 and r["updates"]
+    assert sum(x["a"] for x in s["items"].values()) == 2
+    s = setup()
+    M.buy(Design(), s, 2, 1, NOW.timestamp(), DAY, R_)
+    assert s["currencies"]["1"][0] == 500                                               # 有偿 BC 标价：不扣
+    s = setup(currencies={"1": [0, 0], "16": [100, 0]})
+    M.buy(Design(), s, 3, 1, NOW.timestamp(), DAY, R_)
+    assert s["currencies"]["16"][0] == 1000                                             # 付 100 米拉得 1000 米拉
+
+
+def test_refusals_change_nothing():
+    s = setup(currencies={"1": [10, 0], "16": [0, 0]})
+    base = copy.deepcopy(s)
+    cases = ((1, 1, M.CURRENCY_INSUFFICIENT), (99, 1, M.ILLEGAL_GOODS), (4, 1, M.ILLEGAL_PERIOD), (6, 1, M.ILLEGAL_PERIOD), (7, 1, M.ILLEGAL_PERIOD),
+             (8, 1, M.ILLEGAL_PERIOD), (2, 0, M.ILLEGAL_TIMES), (2, 2, M.ILLEGAL_TIMES))
+    for rid, times, errno in cases:
+        with pytest.raises(M.Refused) as e:
+            M.buy(Design(), s, rid, times, NOW.timestamp(), DAY, R_)
+        assert e.value.errno == errno and s == base
+
+
+def test_limits_count_per_period_and_reset_daily_and_weekly():
+    s = setup()
+    M.buy(Design(), s, 2, 1, NOW.timestamp(), DAY, R_)
+    with pytest.raises(M.Refused) as e:
+        M.buy(Design(), s, 2, 1, NOW.timestamp(), DAY, R_)
+    assert e.value.errno == M.ILLEGAL_TIMES
+    assert M.valid_goods(Design(), s, NOW.timestamp(), DAY)["goods_dic"]["2"]["buy_times"] == 1
+    tomorrow = DAY + timedelta(days=1)
+    assert M.valid_goods(Design(), s, NOW.timestamp(), tomorrow)["goods_dic"]["2"]["buy_times"] == 0       # 业务日变了：重置
+    M.buy(Design(), s, 2, 1, NOW.timestamp(), tomorrow, R_)
+    s = setup(roles_owned=[201, 66])
+    M.buy(Design(), s, 9, 2, NOW.timestamp(), DAY, R_)                                                    # 本周买满 2 份（给的是複製体）
+    with pytest.raises(M.Refused):
+        M.buy(Design(), s, 9, 1, NOW.timestamp(), DAY + timedelta(days=3), R_)                            # 下周一还在同一周（周四换周）
+    M.buy(Design(), s, 9, 1, NOW.timestamp(), DAY + timedelta(days=7), R_)                                # 下周五是新的一周
+
+
+def test_weekly_period_rolls_over_on_thursday():
+    row = TABLES["mall"][9]
+    wed, thu = datetime(2026, 11, 18, tzinfo=JST).date(), datetime(2026, 11, 19, tzinfo=JST).date()
+    assert M.period(row, wed) != M.period(row, thu)
+    assert M.period(row, thu) == M.period(row, thu + timedelta(days=6)) != M.period(row, thu + timedelta(days=7))
+
+
+def test_role_goods_need_room_and_give_the_role():
+    s = setup()
+    r = M.buy(Design(), s, 9, 1, NOW.timestamp(), DAY, R_)
+    assert 66 in s["roles_owned"] and r["roles"] == [66] and r["gave_roles"]
+    s = setup(roles_owned=list(range(1, 50)) + [201])
+    base = copy.deepcopy(s)
+    with pytest.raises(M.Refused):
+        M.buy(Design(), s, 9, 1, NOW.timestamp(), DAY, R_)
+    assert s == base
+
+
+def call(session, cmd, ints=()):
+    router = Router()
+    N.register(router)
+    providers = Legacy().providers()
+    providers.update(roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY),
+                     roles_sync=lambda teams: R.sync_messages(Design(), session, providers, teams)[1], roles_got=lambda rids: None)
+    ctx = Ctx(FixedClock(NOW), session, design=Design(), legacy=providers)
+    return router.dispatch(ctx, Rpc.make(S_MALL, s32=[[cmd], list(ints)], strs=[[]]))
+
+
+def mall_out(out):
+    return [o for o in out if o.index == C_MALL]
+
+
+def test_sync_reply_lists_the_valid_goods_in_the_client_json():
+    s = setup()
+    out = call(s, N.SYNC)
+    assert [(o.index, o.s32[0]) for o in out] == [(C_MALL, (257,))]
+    data = json.loads(out[0].strs[0][0])["goods_dic"]
+    assert sorted(int(k) for k in data) == [1, 2, 3, 5, 9, 10]
+    assert data["1"] == {"id": 1, "buy_times": 0, "handle_order": 0, "time_limit_starting_time": 0}
+    assert s["mall_start"]["10"] == int(NOW.timestamp())                                  # 第一次出现的时间进了存档
+    assert [o.s32[0] for o in call(s, N.RECORD, [3])] == [(257,)]
+
+
+def test_buy_pushes_changes_then_the_grant_reply_then_a_fresh_sync_and_errors_carry_the_row():
+    s = setup()
+    out = call(s, N.BUY, [1, 1, 50, 1])
+    assert any(o.index == C_BACKPACK for o in out) and any(o.index == C_CURRENCY for o in out)
+    tail = mall_out(out)
+    assert [o.s32[0] for o in tail] == [(259,), (257,)] and tail[0].s32[1] == (1,)
+    assert json.loads(tail[1].strs[0][0])["goods_dic"]["1"]["buy_times"] == 1 and s["currencies"]["1"][0] == 450
+    out = call(setup(currencies={"1": [10, 0]}), N.BUY, [1, 1, 50, 1])
+    assert [(o.index, o.s32) for o in out] == [(C_MALL, ((65535,), (M.CURRENCY_INSUFFICIENT, 1)))]
+    assert call(setup(), N.BUY, [])[0].s32[1][0] == M.ILLEGAL_GOODS

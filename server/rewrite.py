@@ -35,7 +35,6 @@ HEARTBEAT_REQ, HEARTBEAT_REPLY = 16, 17
 # 手游独有模块的 RPC 哈希（上行 = 手游→服，下行 = 服→手游；PC 的 rpc_ids.py 里没有）。
 # 上行来自 ServerRpc 反汇编，下行来自 ClientRpc.lookup；同一模块两者数值相近，按此配对
 S_LIMITED_REWARD, C_LIMITED_REWARD = -974898706, -1001671048
-S_MALL, C_MALL = -485628283, -492672749
 S_PROGRESSIVE, C_PROGRESSIVE = 1400804080, 1389436262
 S_OFFLINE_REWARD, C_OFFLINE_REWARD = 2056985402, 2067043500
 
@@ -53,7 +52,6 @@ STUBS = {
     (S_LIMITED_REWARD, 1): (C_LIMITED_REWARD, "u", 17, [0], ["{}"]),                  # Sync：ReceivedTime 字典
     (S_PROGRESSIVE, 1): (C_PROGRESSIVE, "c", 99, [], ["{}"]),                          # Sync：Dictionary<int, ProgressiveData>
     (S_OFFLINE_REWARD, 1): (C_OFFLINE_REWARD, "i", 17, [0], [OFFLINE_REWARD_SYNC]),     # Sync
-    (S_MALL, 1): (C_MALL, "s", 257, [1025], ['{"goods_dic":{}}']),                     # mall_sync：1025 = Success；JSON 字段名 goods_dic（JsonProperty 改了名）
 }
 
 

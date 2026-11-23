@@ -25,7 +25,7 @@ STORY, NORMAL, FRIEND = 1, 2, 3
 BOX, PROBABILITY = 0, 1
 
 
-class _QuestView:
+class QuestView:
     """条件只有「任务已完成」；别的条件列了说明表变了，抛异常别悄悄给假。"""
 
     def __init__(self, s):
@@ -44,7 +44,7 @@ class _QuestView:
 
 
 def unlocked(design, s, trigger_id):
-    return not trigger_id or TR.check(design, trigger_id, _QuestView(s))
+    return not trigger_id or TR.check(design, trigger_id, QuestView(s))
 
 
 def is_limited(box):
