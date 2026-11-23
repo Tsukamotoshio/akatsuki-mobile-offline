@@ -53,7 +53,10 @@ TABLES["mall"] = {r["_id"]: r for r in (
     goods(7, _trigger_id=900, _currency_type=0),                                        # 要持有药
     goods(8, _trigger_id=901, _currency_type=0),                                        # 条件里有服务器没有的状态
     goods(9, _currency_type=0, _times_limited=2, _reset_type=301, _goods_box=302),      # 每周限 2、给角色
-    goods(10, _currency_type=0, _holding_time=120, _goods_box=0),
+    goods(10, _currency_type=0, _holding_time=120),
+    goods(11, _goods_box=0, _price=1),                                                            # 没有内容的 BC 商品
+    goods(12, _currency_type=32, _price=1),                                                       # 表里没有的货币标价
+    goods(13, _goods_box=302, _price=10),                                               # BC 标价的角色商品
 )}
 
 
@@ -77,8 +80,9 @@ def setup(**extra):
 def test_valid_goods_follow_time_window_and_trigger_and_record_the_first_time_seen():
     s = setup()
     data = M.valid_goods(Design(), s, NOW.timestamp(), DAY)["goods_dic"]
-    assert sorted(int(k) for k in data) == [1, 2, 3, 5, 9, 10]                          # 过期、未开始、没持有药、条件无法判断的不出现
+    assert sorted(int(k) for k in data) == [1, 2, 3, 5, 9, 10, 11, 12, 13]              # 过期、未开始、没持有药、条件无法判断的不出现
     assert data["10"]["time_limit_starting_time"] == int(NOW.timestamp()) and data["1"]["time_limit_starting_time"] == 0
+    assert list(s["mall_start"]) == ["10"]                                              # 只记有 _holding_time 的
     later = M.valid_goods(Design(), s, NOW.timestamp() + 5000, DAY)["goods_dic"]
     assert later["10"]["time_limit_starting_time"] == int(NOW.timestamp())              # 开始时间只记第一次
     B.grant(s, Rules(Design()), POTION, 1, False, None, ())                             # 拿到药：触发器的条件满足了
@@ -88,7 +92,8 @@ def test_valid_goods_follow_time_window_and_trigger_and_record_the_first_time_se
 def test_window_end_minute_counts_and_time_zone_is_applied():
     row = goods(0, _start_time="202611200000", _end_time="202611201200", _time_zone=9)
     assert M.in_window(row, NOW.timestamp() + 30) and not M.in_window(row, NOW.timestamp() + 61)
-    assert M.in_window(goods(0, _start_time="202611200300", _time_zone=0), NOW.timestamp())        # UTC 03:00 = JST 12:00
+    utc = goods(0, _start_time="202611200300", _time_zone=0)                                        # UTC 03:00 = JST 12:00
+    assert M.in_window(utc, NOW.timestamp()) and not M.in_window(utc, NOW.timestamp() - 60)         # 差一分钟还没开始（时区被忽略的话这里会过）
 
 
 def test_bc_goods_charge_bc_paid_bc_goods_are_free_and_mira_goods_charge_mira():
@@ -108,7 +113,7 @@ def test_refusals_change_nothing():
     s = setup(currencies={"1": [10, 0], "16": [0, 0]})
     base = copy.deepcopy(s)
     cases = ((1, 1, M.CURRENCY_INSUFFICIENT), (99, 1, M.ILLEGAL_GOODS), (4, 1, M.ILLEGAL_PERIOD), (6, 1, M.ILLEGAL_PERIOD), (7, 1, M.ILLEGAL_PERIOD),
-             (8, 1, M.ILLEGAL_PERIOD), (2, 0, M.ILLEGAL_TIMES), (2, 2, M.ILLEGAL_TIMES))
+             (8, 1, M.ILLEGAL_PERIOD), (2, 0, M.ILLEGAL_TIMES), (2, 2, M.ILLEGAL_TIMES), (11, 1, M.ILLEGAL_GOODS), (12, 1, M.ILLEGAL_GOODS))
     for rid, times, errno in cases:
         with pytest.raises(M.Refused) as e:
             M.buy(Design(), s, rid, times, NOW.timestamp(), DAY, R_)
@@ -169,7 +174,7 @@ def test_sync_reply_lists_the_valid_goods_in_the_client_json():
     out = call(s, N.SYNC)
     assert [(o.index, o.s32[0]) for o in out] == [(C_MALL, (257,))]
     data = json.loads(out[0].strs[0][0])["goods_dic"]
-    assert sorted(int(k) for k in data) == [1, 2, 3, 5, 9, 10]
+    assert sorted(int(k) for k in data) == [1, 2, 3, 5, 9, 10, 11, 12, 13]
     assert data["1"] == {"id": 1, "buy_times": 0, "handle_order": 0, "time_limit_starting_time": 0}
     assert s["mall_start"]["10"] == int(NOW.timestamp())                                  # 第一次出现的时间进了存档
     assert [o.s32[0] for o in call(s, N.RECORD, [3])] == [(257,)]
@@ -185,3 +190,18 @@ def test_buy_pushes_changes_then_the_grant_reply_then_a_fresh_sync_and_errors_ca
     out = call(setup(currencies={"1": [10, 0]}), N.BUY, [1, 1, 50, 1])
     assert [(o.index, o.s32) for o in out] == [(C_MALL, ((65535,), (M.CURRENCY_INSUFFICIENT, 1)))]
     assert call(setup(), N.BUY, [])[0].s32[1][0] == M.ILLEGAL_GOODS
+
+
+def test_full_roster_refuses_a_bc_priced_role_pack_without_charging():
+    s = setup(roles_owned=list(range(1, 50)) + [201])
+    base = copy.deepcopy(s)
+    with pytest.raises(M.Refused):
+        M.buy(Design(), s, 13, 1, NOW.timestamp(), DAY, R_)
+    assert s == base and s["currencies"]["1"][0] == 500
+
+
+def test_buying_a_role_pack_through_the_module_syncs_roles_after_the_changes():
+    s = setup()
+    out = call(s, N.BUY, [13, 0, 10, 1])
+    assert 66 in s["roles_owned"] and s["currencies"]["1"][0] == 490 and s["_orbment_dirty"] is True
+    assert [o.s32[0] for o in mall_out(out)] == [(259,), (257,)] and any(o.index == C_CURRENCY for o in out)

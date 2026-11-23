@@ -1,4 +1,4 @@
-"""商城（PlayerMall）：有哪些商品现在能买、买一件。纯函数，改的是存档字典 s；校验全过才改（抛 Refused 时 s 没动）。
+"""商城（PlayerMall）：有哪些商品现在能买、买一件。纯函数，改的是存档字典 s；校验全过才改（抛 Refused 时 s 没动，只有货币读取会补 0 的默认项）。
 
 数据：mall 表（+ JAPAN）一行一个商品：_tab 页签、_start_time / _end_time（yyyymmddhhmm，_time_zone 是时区小时数，空 = 没有这一端）、_times_limited 限购次数（0 不限）、
 _reset_type 限购次数的重置周期、_goods_box 内容（giftbox）、_currency_type 付什么（0 现金、1 BC、2 有偿 BC、16 米拉）、_price、_trigger_id 出现条件（触发器）、_holding_time。
@@ -6,7 +6,7 @@ _reset_type 限购次数的重置周期、_goods_box 内容（giftbox）、_curr
 规则：
   - 有效 = 现在在时间窗内（日服最后几期的限时商品早就过期，不出现）+ 触发器条件满足（没有条件就一直有）。条件里用到服务器没有的状态（平台号、能量）当不满足。
   - 付费：现金（0）和有偿 BC（2）标价的商品点一下直接获得，不扣任何东西（用户定，03 文档「付费功能免费」；有偿 BC 本来就不记账）；BC（1）和米拉（16）照扣。
-  - 限购：已买次数按 _reset_type 重置——100 每个业务日、301 每周（周四 06:00）；其余（302、305，限时商品，限购 1）不重置，换一期就是另一行。
+  - 限购：已买次数按 _reset_type 重置——100 每个业务日、301 每周（周四 06:00）；其余（0 一次性限购，302、305 限时商品）不重置。
     重置周期的对应是推断（表里的商品名「日替わり」「週替り」对得上，客户端不读这一列），做的时候没有别的依据。
   - 一次买 times 份（客户端只发 1），不能超过限购剩余；放得下才买（背包容量、角色栏同邮件）。
   - _holding_time（リクルートパック 120）：客户端按 time_limit_starting_time 倒计时，这里记第一次出现的时间（存档键 mall_start），不另外让商品过期（单位没查到）。
@@ -99,18 +99,22 @@ def valid_goods(design, s, now, day):
     for rid, row in sorted(design.table("mall").items()):
         if not is_valid(design, s, row, now):
             continue
-        start.setdefault(str(rid), int(now))
+        if row["_holding_time"]:
+            start.setdefault(str(rid), int(now))
         out[str(rid)] = {"id": rid, "buy_times": bought(s, row, day), "handle_order": 0, "time_limit_starting_time": start[str(rid)] if row["_holding_time"] else 0}
     s["mall_start"] = start
     return {"goods_dic": out}
 
 
 def _cost(row, times):
-    if row["_currency_type"] == BC:
+    kind = row["_currency_type"]
+    if kind == BC:
         return [(CUR.BC, row["_price"] * times)]
-    if row["_currency_type"] == MIRA:
+    if kind == MIRA:
         return [(CUR.MIRA, row["_price"] * times)]
-    return []                                                                         # 现金、有偿 BC：免费获得
+    if kind in (MONEY, BC_REAL):
+        return []                                                                     # 现金、有偿 BC：免费获得
+    raise Refused(ILLEGAL_GOODS)                                                      # 别的货币标价：表里没有，不悄悄送
 
 
 def buy(design, s, row_id, times, now, day, rewards):
@@ -118,7 +122,7 @@ def buy(design, s, row_id, times, now, day, rewards):
     row = design.row("mall", row_id)
     if row is None:
         raise Refused(ILLEGAL_GOODS)
-    if not in_window(row, now) or not is_valid(design, s, row, now):
+    if not is_valid(design, s, row, now):
         raise Refused(ILLEGAL_PERIOD)
     limit = row["_times_limited"]
     if times < 1 or (limit and bought(s, row, day) + times > limit):
@@ -131,6 +135,8 @@ def buy(design, s, row_id, times, now, day, rewards):
     for kind in got:
         for k, v in ((part or {}).get(kind) or {}).items():
             got[kind][k] = v * times
+    if not any(got.values()):
+        raise Refused(ILLEGAL_GOODS)                                                  # 没有内容的商品不卖（不能扣了费什么都不给）
     if sum(got["roles"].values()) > slots_left(s):
         raise Refused(ILLEGAL_GOODS)
     equipped = B.equipped_slots(s.get("orbments"))
@@ -138,7 +144,10 @@ def buy(design, s, row_id, times, now, day, rewards):
         raise Refused(ILLEGAL_GOODS)
     rules, changes, updates, new, gave = Rules(design), [], [], [], False
     if costs:
-        updates += CUR.spend(s, costs)[1]
+        ok, spent = CUR.spend(s, costs)
+        if not ok:
+            raise Refused(CURRENCY_INSUFFICIENT)
+        updates += spent
     for t, n in sorted(got["currency"].items()):
         updates += CUR.grant(s, t, n)[1]
     for iid, n in sorted(got["items"].items()):

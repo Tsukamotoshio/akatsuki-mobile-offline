@@ -1,7 +1,7 @@
 """商城（PlayerMall）：同步、购买、记录。规则和存档见 services/mall。
 
 上行 PlayerMallServerCmd(int cmd, List<int>, List<string>)，命令和整数都在 sint32 桶（没有请求 id）：
-  1 同步 → 257 [月充值额 0] + [{"goods_dic": {行 id: {id, buy_times, handle_order, time_limit_starting_time}}}]（客户端按这个和本地 mall 表建商品列表）
+  1 同步 → 257 [0]（第一个整数客户端存进 MonthlyCharge，没读实现确认过含义；旧桥发的是 1025 也不影响面板，这里给 0） + [{"goods_dic": {行 id: {id, buy_times, handle_order, time_limit_starting_time}}}]（客户端按这个和本地 mall 表建商品列表）
   2 购买 [行 id, 客户端当前的已买次数, 价格, 货币种类]（每次买一份，后三个数只作参考，价格和货币以服务器的表为准）→ 成功推 259 [行 id]（客户端弹「获得 xx」）再推 257 刷新次数；失败 65535 [错误码, 行 id]
   3 记录 [数量]（客户端 RequestRecord，没有对应的下行命令）→ 回一份 257 同步
 原版的购买是：客户端发 2 → 服务器回 258 → 客户端调 SDK 付款 → 付款成功后服务器推 259。离线版没有付款，服务器直接发货推 259，不回 258
@@ -13,20 +13,17 @@ import logging
 
 from ..core.clock import business_day
 from ..ids import C_BACKPACK, C_MALL, S_MALL
-from ..proto import MODULES
 from ..services import bag as B
 from ..services import currency as CUR
 from ..services import mall as ML
 from ..services.rewards import Rewards
+from ..services.role_instances import GRANT_KEYS
 
-M = MODULES["mall"]
 log = logging.getLogger(__name__)
 SYNC, BUY, RECORD = 1, 2, 3
 SYNC_REPLY, BUY_REPLY, GRANT_REPLY, ERROR = 257, 258, 259, 65535
 SAVE_KEYS = ML.SAVE_KEYS
-KEYS = (*SAVE_KEYS, "roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus",
-        "role_luck", "role_locked", "orbments", "equip_items", "items", "item_slot_next", "role_max_extra", "role_book", "equip_lv", "equip_ovr",
-        "star_plates", "kizuna", "currencies", "backpack_buys", "deploy", "team_sub", "_orbment_dirty")
+KEYS = (*SAVE_KEYS, *GRANT_KEYS)
 READ = ("quests", "player_lv")                  # 触发器条件要读，不写回
 
 
