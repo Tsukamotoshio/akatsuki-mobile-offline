@@ -55,7 +55,7 @@ TABLES["mall"] = {r["_id"]: r for r in (
     goods(9, _currency_type=0, _times_limited=2, _reset_type=301, _goods_box=302),      # 每周限 2、给角色
     goods(10, _currency_type=0, _holding_time=120),
     goods(11, _goods_box=0, _price=1),                                                            # 没有内容的 BC 商品
-    goods(12, _currency_type=32, _price=1),                                                       # 表里没有的货币标价
+    goods(12, _currency_type=32, _price=3),                                                       # 七曜石标价
     goods(13, _goods_box=302, _price=10),                                               # BC 标价的角色商品
 )}
 
@@ -110,10 +110,10 @@ def test_bc_goods_charge_bc_paid_bc_goods_are_free_and_mira_goods_charge_mira():
 
 
 def test_refusals_change_nothing():
-    s = setup(currencies={"1": [10, 0], "16": [0, 0]})
+    s = setup(currencies={"1": [10, 0], "16": [0, 0], "32": [0, 0]})
     base = copy.deepcopy(s)
     cases = ((1, 1, M.CURRENCY_INSUFFICIENT), (99, 1, M.ILLEGAL_GOODS), (4, 1, M.ILLEGAL_PERIOD), (6, 1, M.ILLEGAL_PERIOD), (7, 1, M.ILLEGAL_PERIOD),
-             (8, 1, M.ILLEGAL_PERIOD), (2, 0, M.ILLEGAL_TIMES), (2, 2, M.ILLEGAL_TIMES), (11, 1, M.ILLEGAL_GOODS), (12, 1, M.ILLEGAL_GOODS))
+             (8, 1, M.ILLEGAL_PERIOD), (2, 0, M.ILLEGAL_TIMES), (2, 2, M.ILLEGAL_TIMES), (11, 1, M.ILLEGAL_GOODS), (12, 1, M.CURRENCY_INSUFFICIENT))
     for rid, times, errno in cases:
         with pytest.raises(M.Refused) as e:
             M.buy(Design(), s, rid, times, NOW.timestamp(), DAY, R_)
@@ -205,3 +205,9 @@ def test_buying_a_role_pack_through_the_module_syncs_roles_after_the_changes():
     out = call(s, N.BUY, [13, 0, 10, 1])
     assert 66 in s["roles_owned"] and s["currencies"]["1"][0] == 490 and s["_orbment_dirty"] is True
     assert [o.s32[0] for o in mall_out(out)] == [(259,), (257,)] and any(o.index == C_CURRENCY for o in out)
+
+
+def test_other_game_currencies_are_charged_like_bc_and_mira():
+    s = setup(currencies={"1": [500, 0], "16": [0, 0], "32": [5, 0]})
+    M.buy(Design(), s, 12, 1, NOW.timestamp(), DAY, R_)
+    assert s["currencies"]["32"][0] == 2 and s["currencies"]["1"][0] == 500                             # 七曜石标价：扣七曜石，不碰 BC

@@ -1,11 +1,11 @@
 """商城（PlayerMall）：有哪些商品现在能买、买一件。纯函数，改的是存档字典 s；校验全过才改（抛 Refused 时 s 没动，只有货币读取会补 0 的默认项）。
 
 数据：mall 表（+ JAPAN）一行一个商品：_tab 页签、_start_time / _end_time（yyyymmddhhmm，_time_zone 是时区小时数，空 = 没有这一端）、_times_limited 限购次数（0 不限）、
-_reset_type 限购次数的重置周期、_goods_box 内容（giftbox）、_currency_type 付什么（0 现金、1 BC、2 有偿 BC、16 米拉）、_price、_trigger_id 出现条件（触发器）、_holding_time。
+_reset_type 限购次数的重置周期、_goods_box 内容（giftbox）、_currency_type 付什么（0 现金、1 BC、2 有偿 BC、16 米拉；别的种类按货币表）、_price、_trigger_id 出现条件（触发器）、_holding_time。
 客户端自己有这张表，服务器只告诉它「哪些商品现在有、已经买了几次」（同步 257：{"goods_dic": {行 id: {id, buy_times, handle_order, time_limit_starting_time}}}）。
 规则：
   - 有效 = 现在在时间窗内（日服最后几期的限时商品早就过期，不出现）+ 触发器条件满足（没有条件就一直有）。条件里用到服务器没有的状态（平台号、能量）当不满足。
-  - 付费：现金（0）和有偿 BC（2）标价的商品点一下直接获得，不扣任何东西（用户定，03 文档「付费功能免费」；有偿 BC 本来就不记账）；BC（1）和米拉（16）照扣。
+  - 付费：现金（0）和有偿 BC（2）标价的商品点一下直接获得，不扣任何东西（用户定，03 文档「付费功能免费」；有偿 BC 本来就不记账）；其余货币（BC、米拉、七曜石、友情点……）都是玩出来的，照扣（现有数据只有 1、2、16）。
   - 限购：已买次数按 _reset_type 重置——100 每个业务日、301 每周（周四 06:00）；其余（0 一次性限购，302、305 限时商品）不重置。
     重置周期的对应是推断（表里的商品名「日替わり」「週替り」对得上，客户端不读这一列），做的时候没有别的依据。
   - 一次买 times 份（客户端只发 1），不能超过限购剩余；放得下才买（背包容量、角色栏同邮件）。
@@ -25,7 +25,7 @@ from .role_instances import add_dupes, grant, slots_left
 from . import trigger as TR
 
 SUCCESS, SYNC_ERROR, ILLEGAL_PERIOD, ILLEGAL_TIMES, ILLEGAL_GOODS, CURRENCY_INSUFFICIENT, UNKNOWN = 1025, 1026, 1027, 1028, 1029, 1030, 65535
-MONEY, BC, BC_REAL, MIRA = 0, 1, 2, 16
+MONEY, BC_REAL = 0, 2
 RESET_DAILY, RESET_WEEKLY = 100, 301
 SAVE_KEYS = ("mall_bought", "mall_start")
 
@@ -107,14 +107,11 @@ def valid_goods(design, s, now, day):
 
 
 def _cost(row, times):
+    """要付的 [(货币种类, 数量)]。现金（0）和有偿 BC（2）免费获得；其余都是游戏里玩出来的货币（BC、米拉、七曜石、友情点……），照扣。"""
     kind = row["_currency_type"]
-    if kind == BC:
-        return [(CUR.BC, row["_price"] * times)]
-    if kind == MIRA:
-        return [(CUR.MIRA, row["_price"] * times)]
     if kind in (MONEY, BC_REAL):
-        return []                                                                     # 现金、有偿 BC：免费获得
-    raise Refused(ILLEGAL_GOODS)                                                      # 别的货币标价：表里没有，不悄悄送
+        return []
+    return [(kind, row["_price"] * times)]
 
 
 def buy(design, s, row_id, times, now, day, rewards):
