@@ -3,7 +3,8 @@
 上行 PlayerRoleShopServerCmd(uint cmd, List<uint>, List<string>)；下行 Invoke：
   272 兑换 [角色 id, 当前页签, 个数]（客户端 RequestServerExchange）→ 528 [角色 id]（客户端弹「ゲット！」并刷新列表）
       失败 65535 [错误码]（角色栏放不下还要弹文本 83）
-  273 有效 id → 529，strs ["[role_shop 行 id, …]"]（客户端 HandleValidIds 按这些行建列表）
+  273 有效 id → 529，strs ['{"ids": [role_shop 行 id, …]}']（客户端 HandleValidIds 按 RoleShopIdList 解析，JSON 键 ids；
+      发成裸数组客户端报 decode role shop id list json error，列表建不出来）
 规则：
   - 只能换 role_shop 表里的角色（原版数据，一个角色一行；旧实现为「全角色开放」另加了行，这里不带）。
   - 兑换 n 个要 _itemCount × n 个该角色的推薦状（_itemID）；不够的部分用免换券补：_notify 带标志 4（CanUseCommon）的用「誰でも推薦状」
@@ -115,4 +116,4 @@ def register(router):
 
     @router.route(S_ROLE_SHOP, VALID_IDS)
     def valid_ids_req(ctx, rpc):
-        ctx.send(C_ROLE_SHOP, u32=[[VALID_IDS_REPLY], []], strs=[[json.dumps(valid_ids(ctx.design), separators=(",", ":"))]])
+        ctx.send(C_ROLE_SHOP, u32=[[VALID_IDS_REPLY], []], strs=[[json.dumps({"ids": valid_ids(ctx.design)}, separators=(",", ":"))]])

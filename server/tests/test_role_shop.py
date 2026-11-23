@@ -93,4 +93,4 @@ def test_route_replies_after_syncing_and_failures_reply_65535_and_the_full_roste
 
 def test_valid_ids_lists_every_row():
     out = call(setup(), N.VALID_IDS)
-    assert cmds(out) == [(C_ROLE_SHOP, 529)] and json.loads(out[0].strs[0][0]) == [113, 118]
+    assert cmds(out) == [(C_ROLE_SHOP, 529)] and json.loads(out[0].strs[0][0]) == {"ids": [113, 118]}      # 客户端要 {"ids": […]}，裸数组解析失败
