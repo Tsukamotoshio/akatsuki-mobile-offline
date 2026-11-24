@@ -94,7 +94,7 @@ def start(design, skip_tutorials=False):
     install_notification()
     install_achievement(design)
     install_monster_book(design)
-    install_training()
+    install_training(design)
     install_battle_start()
     install_leveling(design)
     install_gacha(design)
@@ -731,31 +731,59 @@ def install_battle_start():
     original = B.push_start_battle
 
     def push_start_battle(conn):
+        # 放弃的训练关（退出 / 战败后没再打）留下的 quickbattle：别的战斗开场就清掉，免得它的胜利被当成那一关通关（见 install_training）。
+        # 训练关自己开战前会先标一个 quickbattle_armed（training_run），这里认出来、保留。
+        if not conn.state.pop("quickbattle_armed", False):
+            conn.state.pop("quickbattle", None)
         conn.push(R.C_BATTLE, uint32=[[SHOW_LOADING], []], sint32=[[1]], strings=[[]])
         return original(conn)
 
     B.push_start_battle = push_start_battle
 
 
-def install_training():
-    """旧实现的战斗训练胜利收尾（training.after_battle，匹配上进行中的那一关才有返回）之后，把这一关记进「已通关」（services/training_event）并落盘。
-    客户端判没有任务的关卡是否通关、下一关的前置，都看同步里的 reward。
-    触发器为 0 的关不记：旧函数拿 0 去配「刚打完的战斗的触发器」，任何没触发器的战斗都会配上（手游表里 3021 个战斗关没有触发器，怎么开战是 T2 要查的）。"""
+def install_training(design):
+    """旧实现的战斗训练胜利收尾（training.after_battle，匹配上进行中的那一关才有返回）之后：
+    - 把这一关记进「已通关」（services/training_event）并落盘：客户端判没有任务的关卡是否通关、下一关的前置，都看同步里的 reward；
+    - 没有任务的关，第一次通关发 _clearGift（クリア奖励）：有任务的关由任务的报酬触发器发，没有任务的没人发。_rushGift（每次通关的奖励）旧收尾本来就发。
+    旧函数拿 quickbattle.trigger 去配刚打完的战斗的 trigger_id，没有触发器的关两边都是 0，任何没触发器的战斗都配得上
+    （手游表里 3021 个战斗关没有触发器）；所以 push_start_battle 里别的战斗开场会清掉没被训练关标记过的 quickbattle（install_battle_start）。"""
     import quests as Q
+    import rewards as RW
     import training as T
     from .services import training_event as TE
-    original = T.after_battle
+    from .services.rewards import Rewards
+    rewards = Rewards(design.table("giftbox"), design.table("itemdrop"))    # 旧实现的礼盒表是 PC 版的，手游的关卡奖励礼盒（3xxxx / 4xxxx）它查不到
+    original, original_rush, original_stage = T.after_battle, T._grant_stage_rewards, T.stage
 
     def after_battle(conn, battle_tid):
-        running = conn.state.get("quickbattle") or {}                              # 旧函数会把它清掉，先取
-        stage, trigger = int(running.get("te") or 0), int(running.get("trigger") or 0)
+        stage = int((conn.state.get("quickbattle") or {}).get("te") or 0)          # 旧函数会把它清掉，先取
+        row = design.row("training_event", stage) if stage else None
+        first = bool(row) and not row["_quest"] and str(stage) not in (conn.state.get("training_cleared") or {})
         done = original(conn, battle_tid)
-        if done and stage and trigger:
-            TE.mark_cleared(conn.state, stage)
+        if done and stage:
+            TE.mark_cleared(conn.state, stage)                                   # 先记通关再发奖：发奖中途出错或停服，重打也不会再发一遍初回奖励
+            if first and row["_clearGift"]:
+                try:
+                    RW.grant_result(conn, rewards.resolve(row["_clearGift"], force=1), tag="训练初回通关")
+                except Exception:
+                    log.exception("训练关 %s 的初回奖励 %s 发放失败", stage, row["_clearGift"])
             Q.persist(conn)
         return done
 
+    def grant_stage_rewards(conn, srow):
+        res = rewards.resolve(srow.get("_rushGift") or 0, force=1) if srow.get("_rushGift") else None
+        if res and any(res.values()):
+            RW.grant_result(conn, res, tag="训练礼盒%s" % srow["_rushGift"])
+            T._log("> [训练] 关卡礼盒 %s 发放：%s" % (srow["_rushGift"], RW.result_summary(res)))
+            return
+        original_rush(conn, srow)
+
+    def stage_row(tid):
+        return design.row("training_event", int(tid)) or original_stage(tid)      # 旧关卡表是 PC 版的：手游新增的关（4xxx 等）它查不到，同号的关礼盒号也可能不同；设计表优先
+
     T.after_battle = after_battle
+    T._grant_stage_rewards = grant_stage_rewards
+    T.stage = stage_row
 
 
 def install_orbment(design):
@@ -946,7 +974,11 @@ class LegacyConn(GS.Conn):
                 group = T.royale_mob_group(int(row["_chapter"]), int(row["_sort"]), group)
             if row["_book"] == 1:
                 scene = T._recollection_scene(te) or scene
-            B.start_trigger_battle(self, group, scene, trigger_id=trigger)
+            self.state["quickbattle_armed"] = True                          # 告诉 push_start_battle：这场是这一关自己的，别清 quickbattle
+            try:
+                B.start_trigger_battle(self, group, scene, trigger_id=trigger)
+            finally:
+                self.state.pop("quickbattle_armed", None)
             return
         lesson = T._lesson_trigger(quest, Q.done(self, quest))
         if lesson:

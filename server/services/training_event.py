@@ -7,7 +7,7 @@
   purchase  BC 买次数的购买记录 {购买组: 次数}（旧实现 qb_purchase，购买还没做，一直是空的）。
   hidden    被「激活」的关卡。只有 _closeType 不为 0 的关卡才看它，reset 同理看 _extraResetType；现有数据 4273 关这两列全是 0，
             所以这两个字典永远是空的；Activate 22 / Inactivate 23 推送是改 hidden 用的，也不会发。
-存档键 training_cleared：{关卡号字符串: 1}，战斗训练胜利时由桥记下（旧实现 training.after_battle 是胜利的收尾钩子）。
+存档键 training_cleared：{关卡号字符串: 1}，战斗训练胜利时由桥记下（旧实现 training.after_battle 是胜利的收尾钩子），宝箱关开箱时由 open_chest 记。
 entrance（qb_entrance）、purchase（qb_purchase）沿用旧实现的键，Execute 由这里记账，每天复位还在旧代码（training._rollover_daily）。
 
 客户端的「现在」（反汇编 PlayerTrainingEvent）：Sync 应答的第二个整数是服务器时间（秒），客户端用 1970-01-01 加它再加上本机经过的时间；
@@ -23,11 +23,12 @@ from . import bag as B
 from . import currency as CUR
 from . import energy as EN
 from . import trigger as TR
+from .mail import bag_fits
 from .gacha_pools import QuestView
 
 SAVE_KEYS = ("training_cleared", "qb_entrance", "qb_purchase")
-KEYS = (*SAVE_KEYS, *EN.KEYS, "items", "item_slot_next")
-READ = ("quests", "player_lv", "orbments", "currencies", "backpack_buys")             # backpack_buys：背包变化推送里算容量要读
+KEYS = (*SAVE_KEYS, *EN.KEYS, "items", "item_slot_next", "currencies")
+READ = ("quests", "player_lv", "orbments", "backpack_buys")             # backpack_buys：背包变化推送里算容量要读
 JST_HOURS, RESET_HOURS = 9, 6
 
 
@@ -139,6 +140,30 @@ def enter(design, s, rules, row, te, now_ts):
     entrance[str(int(te))] = int(entrance.get(str(int(te))) or 0) + 1
     s["qb_entrance"] = entrance
     return {"ap_updates": ap_updates, "changes": changes}
+
+
+def open_chest(design, s, te, rewards):
+    """宝箱关（_type 2）：不战斗，Execute 就开。每次给 _rushGift，第一次再给 _clearGift（和战斗关一样：_rushGift 是每次通关的奖励，_clearGift 是第一次通关的奖励）；
+    放不下就不开（抛 Refused，s 没动）。开了就记通关。返回 {"changes": 背包变化, "updates": 货币更新, "got": 得到的东西}。
+    宝箱的礼盒里只有货币和物品（全表核对过：没有角色）。"""
+    row = stage(design, te)
+    first = str(int(te)) not in (s.get("training_cleared") or {})
+    got = {"currency": {}, "items": {}}
+    for gid in (row["_rushGift"], row["_clearGift"] if first else 0):
+        part = (rewards.resolve(gid, force=1) or {}) if gid else {}
+        for kind in got:
+            for k, v in (part.get(kind) or {}).items():
+                got[kind][k] = got[kind].get(k, 0) + v
+    equipped = B.equipped_slots(s.get("orbments"))
+    if not bag_fits(design, s, got["items"], equipped):
+        raise Refused("背包放不下")
+    rules, changes, updates = B.Rules(design), [], []
+    for t, n in sorted(got["currency"].items()):
+        updates += CUR.grant(s, t, n)[1]
+    for iid, n in sorted(got["items"].items()):
+        changes += B.grant(s, rules, iid, n, False, None, equipped)
+    mark_cleared(s, te)
+    return {"changes": changes, "updates": updates, "got": got}
 
 
 def _ints(table):

@@ -225,51 +225,152 @@ def test_execute_failure_replies_the_error_changes_nothing_and_starts_nothing():
     assert [o.u32 for o in execute(stage_state(), 11)] == [((18,), (18,))]      # AP 不够
 
 
-def test_bridge_hook_marks_the_stage_cleared_only_when_the_old_finish_matched(monkeypatch):
+def fake_modules(monkeypatch, original):
     import types
-    from server import legacy_bridge as LB
-
-    class Conn:
-        state = {"quickbattle": {"te": 1006, "trigger": 99}}
-
-    def original(conn, tid):
-        stage = conn.state.get("quickbattle")
-        if not stage or tid != 99:
-            return []                                               # 旧函数：不是这一关的战斗，什么都不做
-        conn.state.pop("quickbattle")                               # 匹配了会把进行中的那一关清掉
-        return [(1, 2)]
-    fake = types.SimpleNamespace(after_battle=original)
+    gifts = []
     persisted = []
-    monkeypatch.setitem(sys.modules, "training", fake)
+    logs, old_rush = [], []
+    monkeypatch.setitem(sys.modules, "training", types.SimpleNamespace(
+        after_battle=original, _grant_stage_rewards=lambda conn, srow: old_rush.append(srow["_id"]), _log=logs.append,
+        stage=lambda tid: {"_id": int(tid), "old": 1} if int(tid) in (1003, 35) else None))
     monkeypatch.setitem(sys.modules, "quests", types.SimpleNamespace(persist=lambda conn: persisted.append(1)))
-    LB.install_training()
-    conn = Conn()
-    assert fake.after_battle(conn, 5) == [] and "training_cleared" not in conn.state     # 别的战斗：不记
-    assert fake.after_battle(conn, 99) == [(1, 2)] and conn.state["training_cleared"] == {"1006": 1}
-    assert persisted == [1]                                                              # 记完就落盘
-    assert fake.after_battle(conn, 99) == []                                             # 已经结算过：不重复记
-    free = Conn()
-    free.state = {"quickbattle": {"te": 7, "trigger": 0}}                                # 没有触发器的关：旧函数会被任何没触发器的战斗配上，不记
-    assert fake.after_battle(free, 99) == [(1, 2)] and "training_cleared" not in free.state and persisted == [1]
+    monkeypatch.setitem(sys.modules, "rewards", types.SimpleNamespace(
+        result_summary=lambda res: "摘要", grant_result=lambda conn, res, tag="": gifts.append((res, tag))))
+    return gifts, persisted, old_rush
 
 
-def test_every_battle_start_is_preceded_by_the_show_loading_push_that_makes_us_the_room_master(monkeypatch):
+class Conn:
+    def __init__(self, state):
+        self.state = state
+
+
+def finish(conn, tid):
+    """旧收尾：匹配上进行中的那一关才有返回，匹配上会把 quickbattle 清掉。"""
+    qb = conn.state.get("quickbattle")
+    if not qb or int(qb.get("trigger") or 0) != tid:
+        return []
+    conn.state.pop("quickbattle")
+    return [(1, 2)]
+
+
+def test_bridge_hook_marks_the_stage_cleared_when_the_old_finish_matched_and_gives_the_first_clear_gift_only_to_quest_less_stages(monkeypatch):
+    from server import legacy_bridge as LB
+    TABLES["training_event"][21] = row(21, _clearGift=3001)                          # 没有任务、没有触发器的战斗关
+    TABLES["training_event"][22] = row(22, _quest=10, _clearGift=3002)               # 有任务的关：初回奖励归任务的报酬触发器
+    TABLES["giftbox"] = {3001: {"_typeData": [1], "_pidData": [16], "_amountData": [7], "_id": 3001}}     # 手游的关卡礼盒只在设计表里
+    TABLES["itemdrop"] = {}
+    gifts, persisted, _ = fake_modules(monkeypatch, finish)
+    LB.install_training(D)
+    import training
+    conn = Conn({"quickbattle": {"te": 21, "trigger": 0}})
+    assert training.after_battle(conn, 5) == [] and "training_cleared" not in conn.state     # 别的战斗：不记
+    assert training.after_battle(conn, 0) == [(1, 2)] and conn.state["training_cleared"] == {"21": 1}
+    assert [(g[0]["currency"], g[1]) for g in gifts] == [({16: 7}, "训练初回通关")] and persisted == [1]                   # 触发器是 0 也记；第一次发初回奖励
+    conn.state["quickbattle"] = {"te": 21, "trigger": 0}
+    training.after_battle(conn, 0)
+    assert len(gifts) == 1                                                                   # 打第二次：已通关，不再发初回奖励
+    conn2 = Conn({"quickbattle": {"te": 22, "trigger": 0}})
+    training.after_battle(conn2, 0)
+    assert len(gifts) == 1 and conn2.state["training_cleared"] == {"22": 1}                  # 有任务的关不在这里发
+
+
+def test_a_failing_first_clear_gift_still_marks_the_stage_cleared_so_a_replay_cannot_give_it_twice(monkeypatch):
+    from server import legacy_bridge as LB
+    TABLES["training_event"][36] = row(36, _clearGift=3001)
+    TABLES["giftbox"] = {3001: {"_typeData": [1], "_pidData": [16], "_amountData": [7], "_id": 3001}}
+    TABLES["itemdrop"] = {}
+    _, persisted, _ = fake_modules(monkeypatch, finish)
+
+    def broken(conn, res, tag=""):
+        raise RuntimeError("发奖出错")
+    sys.modules["rewards"].grant_result = broken
+    LB.install_training(D)
+    import training
+    conn = Conn({"quickbattle": {"te": 36, "trigger": 0}})
+    assert training.after_battle(conn, 0) == [(1, 2)]                                        # 异常不外冒（外层会静默吞掉，后面的结算就没了）
+    assert conn.state["training_cleared"] == {"36": 1} and persisted == [1]
+
+
+def test_bridge_grants_the_rush_gift_from_the_design_table_and_falls_back_to_the_old_one(monkeypatch):
+    from server import legacy_bridge as LB
+    TABLES["giftbox"] = {3003: {"_typeData": [1], "_pidData": [16], "_amountData": [9], "_id": 3003}}
+    TABLES["itemdrop"] = {}
+    gifts, _, old_rush = fake_modules(monkeypatch, finish)
+    LB.install_training(D)
+    import training
+    training._grant_stage_rewards(Conn({}), {"_id": 31, "_rushGift": 3003})
+    assert [(g[0]["currency"], g[1]) for g in gifts] == [({16: 9}, "训练礼盒3003")] and old_rush == []
+    training._grant_stage_rewards(Conn({}), {"_id": 32, "_rushGift": 9999})                  # 设计表里没有：交给旧实现（它还有 _rewardType 数组可退）
+    training._grant_stage_rewards(Conn({}), {"_id": 33, "_rushGift": 0})
+    assert len(gifts) == 1 and old_rush == [32, 33]
+
+
+def test_bridge_falls_back_to_the_design_table_for_stages_the_old_table_lacks(monkeypatch):
+    from server import legacy_bridge as LB
+    TABLES["training_event"][34] = row(34, _rewardExp=100)
+    fake_modules(monkeypatch, finish)
+    LB.install_training(D)
+    import training
+    TABLES["training_event"][35] = row(35, _rewardExp=7)
+    assert training.stage(1003) == {"_id": 1003, "old": 1}                                   # 设计表没有、旧表有：用旧表
+    assert training.stage("34")["_rewardExp"] == 100 and training.stage(99999) is None       # 旧表没有：用设计表；都没有还是 None
+    assert training.stage(35)["_rewardExp"] == 7 and "old" not in training.stage(35)         # 两边都有：设计表优先（旧表是 PC 版的，同号可能不同）
+
+
+def test_a_battle_starting_without_the_stage_marker_throws_the_abandoned_stage_away(monkeypatch):
     import types
     from server import legacy_bridge as LB
     import rpc_ids as R
     pushes = []
 
-    class Conn:
+    class C:
+        state = {"quickbattle": {"te": 21, "trigger": 0}}
+
         def push(self, index, **kw):
             pushes.append((index, kw))
-    start = types.SimpleNamespace(calls=0)
-
-    def original(conn):
-        start.calls += 1
-        pushes.append("201 StartBattle")                           # 原来的开场推送
-        return "done"
-    fake_battle = types.SimpleNamespace(push_start_battle=original)
+    fake_battle = types.SimpleNamespace(push_start_battle=lambda conn: pushes.append("201 StartBattle") or "done")
     monkeypatch.setitem(sys.modules, "battle", fake_battle)
     LB.install_battle_start()
-    assert fake_battle.push_start_battle(Conn()) == "done" and start.calls == 1
+    conn = C()
+    assert fake_battle.push_start_battle(conn) == "done"                                     # 别的战斗（没标记）：丢掉放弃的那一关
     assert pushes == [(R.C_BATTLE, {"uint32": [[229], []], "sint32": [[1]], "strings": [[]]}), "201 StartBattle"]      # 229 [1] 在前：_isRoomMaker = 真
+    assert "quickbattle" not in conn.state
+    conn.state.update({"quickbattle": {"te": 21, "trigger": 0}, "quickbattle_armed": True})
+    fake_battle.push_start_battle(conn)                                                      # 这一关自己的战斗（有标记）：保留
+    assert conn.state["quickbattle"] == {"te": 21, "trigger": 0} and "quickbattle_armed" not in conn.state
+
+
+def test_chest_stage_gives_rush_gift_each_time_and_clear_gift_the_first_time_and_marks_cleared():
+    from server.services.rewards import Rewards
+    TABLES["giftbox"] = {5001: {"_typeData": [1, 2], "_pidData": [16, KEY], "_amountData": [100, 1], "_id": 5001},
+                         5002: {"_typeData": [2], "_pidData": [KEY], "_amountData": [2], "_id": 5002}}
+    TABLES["itemdrop"] = {}
+    TABLES["training_event"][23] = row(23, _type=2, _ap=0, _rushGift=5001, _clearGift=5002)
+    rw = Rewards(TABLES["giftbox"], TABLES["itemdrop"])
+    s = stage_state()
+    r = TE.open_chest(D, s, 23, rw)
+    assert r["got"] == {"currency": {16: 100}, "items": {KEY: 3}} and s["training_cleared"] == {"23": 1} and r["updates"] and r["changes"]
+    r = TE.open_chest(D, s, 23, rw)
+    assert r["got"] == {"currency": {16: 100}, "items": {KEY: 1}}                            # 第二次只有 _rushGift
+    TABLES["training_event"][24] = row(24, _type=2, _ap=0, _rushGift=0, _clearGift=0)
+    assert TE.open_chest(D, stage_state(), 24, rw)["got"] == {"currency": {}, "items": {}}   # 没有奖励的宝箱也算通关
+
+
+def test_execute_on_a_chest_stage_that_has_a_quest_goes_through_the_old_code_like_a_battle_stage():
+    TABLES["training_event"][26] = row(26, _type=2, _quest=10, _ap=0)
+    s = stage_state()
+    calls = []
+    out = execute(s, 26, calls)
+    assert out[-1].u32 == ((18,), (0, 26, 1, 0))                                             # 通关标记 0：任务由旧代码接、完成
+    assert calls == ["enter", ("prepare", 26), ("run", 26)] and "training_cleared" not in s
+
+
+def test_execute_on_a_chest_stage_replies_cleared_and_never_starts_the_old_battle_code():
+    TABLES["giftbox"] = {5003: {"_typeData": [1], "_pidData": [16], "_amountData": [50], "_id": 5003}}
+    TABLES["itemdrop"] = {}
+    TABLES["training_event"][25] = row(25, _type=2, _ap=0, _rushGift=5003, _clearGift=0)
+    s = stage_state()
+    calls = []
+    out = execute(s, 25, calls)
+    assert [o.u32[0] for o in out] == [(513,), (18,)] and out[-1].u32 == ((18,), (0, 25, 1, 1))      # 货币更新、应答 [0, 关卡, 次数, 通关标记 1]
+    assert calls == ["enter"] and s["training_cleared"] == {"25": 1} and s["currencies"]["16"] == [50, 0]
