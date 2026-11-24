@@ -35,7 +35,8 @@ _cache = {"path": None, "mtime": None, "data": DEFAULTS}
 def config():
     """当前配置（只读，别改返回的列表）。文件没有就是默认值；文件坏了记日志、沿用上一次读到的。"""
     try:
-        mtime = os.path.getmtime(CONFIG_PATH)
+        st = os.stat(CONFIG_PATH)
+        mtime = (st.st_mtime_ns, st.st_size)                   # 修改时间精度粗的文件系统上，同一刻内改两次只看时间会读到旧的：再加上大小
     except OSError:
         return DEFAULTS
     if (_cache["path"], _cache["mtime"]) != (CONFIG_PATH, mtime):
