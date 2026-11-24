@@ -99,13 +99,13 @@ def test_window_end_minute_counts_and_time_zone_is_applied():
 
 
 def test_bc_goods_charge_free_bc_first_paid_bc_goods_only_paid_bc_and_mira_goods_charge_mira():
-    s = setup(currencies={"1": [500, 100], "16": [0, 0]})
+    s = setup(currencies={"1": [400, 100], "16": [0, 0]})
     r = M.buy(Design(), s, 1, 1, NOW.timestamp(), DAY, R_)                              # 50 BC：先花无偿
-    assert s["currencies"]["1"] == [450, 100] and s["currencies"]["16"][0] == 1000 and r["updates"]
+    assert s["currencies"]["1"] == [350, 100] and s["currencies"]["16"][0] == 1000 and r["updates"]
     assert sum(x["a"] for x in s["items"].values()) == 2
-    s = setup(currencies={"1": [500, 400], "16": [0, 0]})
+    s = setup(currencies={"1": [100, 400], "16": [0, 0]})
     M.buy(Design(), s, 2, 1, NOW.timestamp(), DAY, R_)                                  # 有偿 BC 标价 360：只花有偿部分
-    assert s["currencies"]["1"] == [140, 40]
+    assert s["currencies"]["1"] == [100, 40]
     s = setup(currencies={"1": [500, 359], "16": [0, 0]})
     with pytest.raises(M.Refused) as e:
         M.buy(Design(), s, 2, 1, NOW.timestamp(), DAY, R_)                              # 有偿不够：无偿再多也不能付
@@ -222,12 +222,18 @@ def test_other_game_currencies_are_charged_like_bc_and_mira():
 def test_charge_row_adds_paid_principal_and_free_bonus_without_a_goods_box_or_a_price():
     s = setup(currencies={"1": [10, 0], "16": [0, 0]})
     r = M.buy(Design(), s, 14, 1, NOW.timestamp(), DAY, R_)
-    assert s["currencies"]["1"] == [520, 480] and r["got"]["currency"] == {1: 510} and r["updates"]
+    assert s["currencies"]["1"] == [40, 480] and r["got"]["currency"] == {1: 510} and r["updates"]
     assert s["mall_bought"]["14"][1] == 1
     assert M.charge_of(TABLES["mall"][14]) == (480, 30) and M.charge_of(TABLES["mall"][15]) is None and M.charge_of(TABLES["mall"][1]) is None
     M.buy(Design(), s, 14, 1, NOW.timestamp(), DAY, R_)                                               # 不限购：再点再得
-    assert s["currencies"]["1"] == [1030, 960]
+    assert s["currencies"]["1"] == [70, 960]
     s = setup(currencies={"1": [0, 0], "16": [0, 0]})
     M.buy(Design(), s, 14, 1, NOW.timestamp(), DAY, R_)
     M.buy(Design(), s, 2, 1, NOW.timestamp(), DAY, R_)                                                # 充值得到的有偿 BC 能付有偿 BC 标价的礼包（360）
-    assert s["currencies"]["1"] == [150, 120]
+    assert s["currencies"]["1"] == [30, 120]
+
+
+def test_charge_row_reports_what_was_actually_added_at_the_holding_cap():
+    s = setup(currencies={"1": [99999999 - 100, 0], "16": [0, 0]})
+    r = M.buy(Design(), s, 14, 1, NOW.timestamp(), DAY, R_)
+    assert r["got"]["currency"] == {1: 100} and s["currencies"]["1"] == [99999999 - 100, 100]

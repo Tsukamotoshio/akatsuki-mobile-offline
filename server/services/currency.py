@@ -5,11 +5,12 @@
 同步发的种类和旧实现一样：BC、米拉、七曜石 7 种、友情，加上存档里出现过的。
 其他货币留接口（2026-11-03 用户定）：公会点数（64）、竞技场点数（86）等，下面的函数本来就支持任意种类，做到公会 / 竞技场商店时加进同步。
 
-BC 分有偿和无偿（2026-11-24 用户定，恢复；规则来自游戏内文本）：amount_v 是全部 BC，amount_r 是其中有偿的部分，无偿 = amount_v − amount_r。
-  - 花 BC 先花无偿，不够再花有偿（文本 200010705「アイテム購入時は無償BCから消費されます」）：花完之后有偿部分不超过余额。
+BC 分有偿和无偿（2026-11-24 用户定，恢复；规则来自游戏内文本和客户端 Currency 类）：存档里 currencies[类型] = [无偿数量 amount_v, 有偿数量 amount_r]，
+两个数相加才是持有的总数（客户端 Currency.Balance = AmountCash + AmountFree，实机看到的就是和）；旧档只有无偿（有偿是 0 或没有）。
+  - 花 BC 先花无偿，不够再花有偿（文本 200010705「アイテム購入時は無償BCから消費されます」）。
   - 通过游戏玩出来的、充值时附送的（おまけ）都算无偿；只有充值的本金是有偿。
   - 标「有偿 BC」的价格（商城 _currency_type 2、抽法 _priceType −4）只花有偿部分；有偿不够就买不了（文本 200010710 的提示「有償ブレイサーコイン：{0}」）。
-    成本里用 BC_REAL（2）表示，它不是一种单独存的货币，读它得到的是 BC 的有偿部分。
+    成本里用 BC_REAL（2）表示，它不是一种单独存的货币，读它得到的是有偿数量。
   - BC 的持有上限是 99999999，有偿无偿合计（文本 200010205）。
 DMM 版点数（10）、充值点数兑换抽卡货币不实现。
 
@@ -33,35 +34,42 @@ def _raw(s, t):
     return s.setdefault("currencies", {}).get(str(t))
 
 
+def _pair(s, t):
+    """(无偿, 有偿)。没有这个种类给 (0, 0)，不建条目。"""
+    v = _raw(s, t)
+    if isinstance(v, list):
+        return int(v[0]), (int(v[1]) if len(v) > 1 else 0)
+    return (int(v), 0) if v is not None else (0, 0)
+
+
 def get(s, t):
+    """持有的总数（无偿 + 有偿）；BC_REAL 给有偿数量。读一个没有的种类会建一个 0 的条目（新号的货币从 0 开始）。"""
     if t == BC_REAL:
         return paid(s, BC)
-    v = _raw(s, t)
-    if v is None:
-        s["currencies"][str(t)] = v = 0
-    return int(v[0]) if isinstance(v, list) else int(v)
+    if _raw(s, t) is None:
+        s["currencies"][str(t)] = 0
+    return sum(_pair(s, t))
 
 
 def paid(s, t):
-    """有偿部分（客户端 Currency.AmountCash 读 amount_r）。"""
-    v = _raw(s, t)
-    return min(int(v[1]), get(s, t)) if isinstance(v, list) and len(v) > 1 else 0            # 有偿不会超过总额
+    """有偿数量（客户端 Currency.AmountCash 读 amount_r）。"""
+    return _pair(s, t)[1]
 
 
 def _json(s, t):
-    return json.dumps({"type": t, "amount_r": paid(s, t), "amount_v": get(s, t)}, separators=(",", ":"))
+    free, real = _pair(s, t)
+    return json.dumps({"type": t, "amount_r": real, "amount_v": free}, separators=(",", ":"))
 
 
-def _set(s, t, value, paid_part=None):
-    keep = paid(s, t) if paid_part is None else paid_part
-    s["currencies"][str(t)] = [value, min(keep, value)]               # 花掉的先是无偿部分：有偿不会超过余额
+def _put(s, t, free, real):
+    s["currencies"][str(t)] = [free, real]
     return [_json(s, t)]
 
 
 def sync_payload(s):
     types = set(INITIAL) | {int(k) for k in s.setdefault("currencies", {}) if str(k).isdigit()}
-    return json.dumps({"currencies": {str(t): {"type": t, "amount_r": paid(s, t), "amount_v": get(s, t)}
-                                      for t in sorted(types)}}, separators=(",", ":"))
+    pairs = {t: _pair(s, t) for t in sorted(types)}
+    return json.dumps({"currencies": {str(t): {"type": t, "amount_r": real, "amount_v": free} for t, (free, real) in pairs.items()}}, separators=(",", ":"))
 
 
 def _need(costs):
@@ -75,7 +83,7 @@ def _affordable(s, need):
     real, bc = need.get(BC_REAL, 0), need.get(BC, 0)
     if real and paid(s, BC) < real:
         return False
-    if (real or bc) and get(s, BC) < real + bc:
+    if (real or bc) and sum(_pair(s, BC)) < real + bc:
         return False
     return all(get(s, t) >= a for t, a in need.items() if t not in (BC, BC_REAL))
 
@@ -93,35 +101,46 @@ def spend(s, costs):
     real, bc = need.pop(BC_REAL, 0), need.pop(BC, 0)
     updates = []
     if real or bc:
-        updates += _set(s, BC, get(s, BC) - real - bc, paid(s, BC) - real)      # _set 把有偿部分夹到余额里：先花掉的是无偿的
+        free, have = _pair(s, BC)
+        have -= real
+        from_free = min(free, bc)
+        updates += _put(s, BC, free - from_free, have - (bc - from_free))
     for t in sorted(need):
-        updates += _set(s, t, get(s, t) - need[t])
+        updates += _put(s, t, get(s, t) - need[t], 0)
     return True, updates
+
+
+def _room(s, t, amount):
+    """BC 加得上多少（持有上限 BC_CAP，有偿无偿合计）。"""
+    return min(amount, max(0, BC_CAP - sum(_pair(s, t)))) if t == BC else amount
 
 
 def grant(s, t, amount):
     """得到货币（游戏里玩出来的、附送的：BC 算无偿）。BC 到上限为止。"""
-    if t == BC_REAL:
-        return charge(s, amount)                                    # 得到有偿 BC = 充值本金
     if amount <= 0:
         return get(s, t), []
-    value = get(s, t) + amount
-    if t == BC:
-        value = min(value, BC_CAP)
-    return value, _set(s, t, value)
+    if t == BC_REAL:
+        return charge(s, amount)                                    # 得到有偿 BC = 充值本金
+    free, real = _pair(s, t)
+    add = _room(s, t, amount)
+    return free + real + add, _put(s, t, free + add, real)
 
 
 def charge(s, paid_amount, bonus=0):
     """充值：本金是有偿 BC，附送（おまけ）是无偿。到上限为止（有偿优先保留）。"""
-    value = min(get(s, BC) + paid_amount + bonus, BC_CAP)
-    return value, _set(s, BC, value, min(paid(s, BC) + paid_amount, value))
+    free, real = _pair(s, BC)
+    real_add = _room(s, BC, max(0, paid_amount))
+    free_add = min(max(0, bonus), max(0, BC_CAP - free - real - real_add))
+    return free + real + real_add + free_add, _put(s, BC, free + free_add, real + real_add)
 
 
 def set_value(s, t, value):
-    """GM 直接设值。BC_REAL 不是单独存的货币，不能直接设。"""
+    """GM 直接设总数。BC_REAL 不是单独存的货币，不能直接设。设低了先压无偿，再压有偿。"""
     if t == BC_REAL:
         raise ValueError("有偿 BC 是 BC 的一部分，不能单独设值")
-    return value, _set(s, t, value)
+    value = max(0, value)
+    real = min(paid(s, t), value)
+    return value, _put(s, t, value - real, real)
 
 
 def update_rpc(update):

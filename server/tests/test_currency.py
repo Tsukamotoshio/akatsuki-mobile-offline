@@ -15,12 +15,12 @@ from server.net.rpc import Rpc                                     # noqa: E402
 
 
 def test_spend_needs_all_and_keeps_paid_part():
-    s = {"currencies": {"1": [100, 30], "16": 500}}                 # 旧档也可能是单个整数
-    assert N.can_pay(s, [(1, 60), (1, 40)]) and not N.can_pay(s, [(1, 60), (1, 41)])
-    assert N.spend(s, [(1, 60), (16, 600)]) == (False, []) and s["currencies"]["1"] == [100, 30]
+    s = {"currencies": {"1": [70, 30], "16": 500}}                  # BC 无偿 70 + 有偿 30 = 100；旧档的货币也可能是单个整数
+    assert N.get(s, 1) == 100 and N.can_pay(s, [(1, 60), (1, 40)]) and not N.can_pay(s, [(1, 60), (1, 41)])
+    assert N.spend(s, [(1, 60), (16, 600)]) == (False, []) and s["currencies"]["1"] == [70, 30]
     ok, upd = N.spend(s, [(1, 60), (16, 100)])
-    assert ok and s["currencies"] == {"1": [40, 30], "16": [400, 0]}
-    assert [json.loads(u) for u in upd] == [{"type": 1, "amount_r": 30, "amount_v": 40},
+    assert ok and s["currencies"] == {"1": [10, 30], "16": [400, 0]}
+    assert [json.loads(u) for u in upd] == [{"type": 1, "amount_r": 30, "amount_v": 10},
                                             {"type": 16, "amount_r": 0, "amount_v": 400}]
 
 
@@ -54,18 +54,18 @@ def test_server_time_and_incentive_requests_are_answered():
 
 
 def test_bc_is_spent_free_part_first_then_paid_part():
-    s = {"currencies": {"1": [100, 30]}}                            # 无偿 70、有偿 30
+    s = {"currencies": {"1": [70, 30]}}                             # 无偿 70、有偿 30
     N.spend(s, [(1, 60)])
-    assert s["currencies"]["1"] == [40, 30]                         # 只花了无偿
+    assert s["currencies"]["1"] == [10, 30]                         # 只花了无偿
     N.spend(s, [(1, 25)])
-    assert s["currencies"]["1"] == [15, 15]                         # 无偿 10 花光，再花有偿 15
+    assert s["currencies"]["1"] == [0, 15]                          # 无偿 10 花光，再花有偿 15
 
 
 def test_paid_price_spends_only_the_paid_part_and_needs_enough_of_it():
-    s = {"currencies": {"1": [100, 30]}}
+    s = {"currencies": {"1": [70, 30]}}
     assert N.get(s, N.BC_REAL) == 30 and not N.can_pay(s, [(N.BC_REAL, 31)])
-    assert N.spend(s, [(N.BC_REAL, 31)]) == (False, []) and s["currencies"]["1"] == [100, 30]
-    ok, upd = N.spend(s, [(N.BC_REAL, 20), (1, 80)])                # 有偿 20 + 普通 BC 80（只剩 10 有偿 + 70 无偿，先花无偿 70，再花有偿 10）
+    assert N.spend(s, [(N.BC_REAL, 31)]) == (False, []) and s["currencies"]["1"] == [70, 30]
+    ok, upd = N.spend(s, [(N.BC_REAL, 20), (1, 80)])                # 有偿 20，再普通 BC 80（先花无偿 70，再花剩下有偿 10）
     assert ok and s["currencies"]["1"] == [0, 0]
     assert len(upd) == 1 and json.loads(upd[0]) == {"type": 1, "amount_r": 0, "amount_v": 0}
     assert "2" not in s["currencies"]                               # 有偿 BC 不是单独存的货币
@@ -79,22 +79,41 @@ def test_a_failed_payment_does_not_create_empty_entries():
 def test_charge_adds_paid_principal_and_free_bonus_and_respects_the_cap():
     s = {"currencies": {"1": [10, 0]}}
     value, upd = N.charge(s, 120, 12)
-    assert value == 142 and s["currencies"]["1"] == [142, 120] and json.loads(upd[0])["amount_r"] == 120
+    assert value == 142 and s["currencies"]["1"] == [22, 120] and json.loads(upd[0]) == {"type": 1, "amount_r": 120, "amount_v": 22}
     N.grant(s, 1, 50)                                               # 玩出来的是无偿
-    assert s["currencies"]["1"] == [192, 120]
+    assert s["currencies"]["1"] == [72, 120] and N.get(s, 1) == 192
     big = {"currencies": {"1": [N.BC_CAP - 5, 0]}}
     N.charge(big, 100, 20)
-    assert big["currencies"]["1"] == [N.BC_CAP, 100]
+    assert big["currencies"]["1"] == [N.BC_CAP - 5, 5]              # 到上限为止，有偿本金优先
     N.grant(big, 1, 10)
-    assert big["currencies"]["1"][0] == N.BC_CAP
+    assert N.get(big, 1) == N.BC_CAP
 
 
-def test_paid_part_never_exceeds_the_total_and_granting_paid_bc_is_a_charge():
-    s = {"currencies": {"1": [10, 50]}}                             # 旧档 / GM 可能留下有偿比总额大
-    assert N.paid(s, 1) == 10 and N.get(s, N.BC_REAL) == 10 and not N.can_pay(s, [(N.BC_REAL, 30)])
-    s = {"currencies": {"1": [100, 40]}}
+def test_set_value_sets_the_total_and_squeezes_free_before_paid_and_granting_paid_bc_is_a_charge():
+    s = {"currencies": {"1": 50}}                                   # 旧档：单个整数 = 全是无偿
+    assert N.get(s, 1) == 50 and N.paid(s, 1) == 0
+    s = {"currencies": {"1": [70, 30]}}
+    N.set_value(s, 1, 60)
+    assert s["currencies"]["1"] == [30, 30]
+    N.set_value(s, 1, 20)
+    assert s["currencies"]["1"] == [0, 20]
     value, upd = N.grant(s, N.BC_REAL, 10)
-    assert value == 110 and s["currencies"] == {"1": [110, 50]} and "2" not in s["currencies"]
+    assert value == 30 and s["currencies"] == {"1": [0, 30]} and "2" not in s["currencies"]
     import pytest
     with pytest.raises(ValueError):
         N.set_value(s, N.BC_REAL, 5)
+
+
+def test_sync_payload_puts_the_free_amount_in_amount_v_and_the_paid_amount_in_amount_r():
+    s = {"currencies": {"1": [70, 30], "16": 500}}
+    got = json.loads(N.sync_payload(s))["currencies"]
+    assert got["1"] == {"type": 1, "amount_r": 30, "amount_v": 70} and got["16"] == {"type": 16, "amount_r": 0, "amount_v": 500}
+
+
+def test_non_positive_amounts_change_nothing_and_never_make_a_negative_balance():
+    s = {"currencies": {"1": [70, 30]}}
+    assert N.grant(s, N.BC_REAL, -5)[1] == [] and N.grant(s, 1, 0)[1] == [] and s["currencies"]["1"] == [70, 30]
+    N.charge(s, -5, -1)
+    assert s["currencies"]["1"] == [70, 30]
+    N.set_value(s, 1, -10)
+    assert s["currencies"]["1"] == [0, 0]

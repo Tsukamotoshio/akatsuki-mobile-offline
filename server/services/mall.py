@@ -142,10 +142,11 @@ def buy(design, s, row_id, times, now, day, rewards):
         raise Refused(ILLEGAL_TIMES)
     charge = charge_of(row)
     if charge:                                                                         # 充值：本金记有偿 BC，附送记无偿 BC，不扣任何东西
-        updates = CUR.charge(s, charge[0] * times, charge[1] * times)[1]
+        before = CUR.get(s, CUR.BC)
+        value, updates = CUR.charge(s, charge[0] * times, charge[1] * times)
         _record(s, row_id, row, times, day)
         return {"id": row_id, "changes": [], "updates": updates, "roles": [], "gave_roles": False,
-                "got": {"currency": {CUR.BC: sum(charge) * times}, "items": {}, "roles": {}}}
+                "got": {"currency": {CUR.BC: value - before}, "items": {}, "roles": {}}}                  # 到持有上限时实际入账的可能比标的少
     costs = _cost(row, times)
     if costs and not CUR.can_pay(s, costs):
         raise Refused(CURRENCY_INSUFFICIENT)
