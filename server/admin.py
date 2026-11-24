@@ -1,4 +1,5 @@
-"""本机管理页（J8）：浏览器打开 http://127.0.0.1:<admin_port>/ ，用下拉菜单选哪些历史限定卡池开放，保存就写 config/schedule.json 的 gacha_limited。
+"""本机管理页（J8）：浏览器打开 http://127.0.0.1:<admin_port>/ ，用下拉菜单选哪些历史限定卡池开放，保存就写 config/schedule.json 的 gacha_limited；
+另有「历史活动关卡」一栏选开放哪一期训练活动（写 training_event：活动键 → 开放日，立即保存），大乱闘的当周轮换是自动的。
 
 下拉菜单里是 services/gacha_catalog 的目录：每个组一行，带 UP 角色、属性 / 职业、日期、核对状态、封面图；
 上面一排筛选（UP 名字、属性、职业、池类型、核对状态、组号区间、合并 UP 相同的、隐藏多出来的）。
@@ -17,12 +18,15 @@ import re
 import shutil
 import threading
 import time
+from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
+from .core.clock import business_day
 from .services import gacha_catalog as CATALOG
 from .services import gacha_pools as POOLS
 from .services import schedule
+from .services import training_event as TE
 
 log = logging.getLogger(__name__)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -33,7 +37,7 @@ BACKUP_NAME = re.compile(r"^(save|before_restore)_\d{8}_\d{6}\.json$")
 MAX_ROWS = 600
 MAX_BODY = 64 * 1024
 LOCAL = ("127.0.0.1", "localhost", "::1")
-POSTS = ("/api/active", "/api/saves/backup", "/api/saves/restore", "/api/restart")
+POSTS = ("/api/active", "/api/events/active", "/api/saves/backup", "/api/saves/restore", "/api/restart")
 
 
 def _json_file(name):
@@ -66,7 +70,6 @@ class Pools:
         self.covers_dir = covers_dir or os.path.join(DATA, "covers")
         self._items = None
         self._lock = threading.Lock()
-        self._write = threading.Lock()
 
     def items(self):
         with self._lock:
@@ -125,22 +128,73 @@ class Pools:
         bad = sorted(set(ids) - self.box_ids() - set(self.active()))          # 配置里原来就留着的号（目录里没有的）原样保留，不拒
         if bad:
             raise ValueError("不是可开放的限定卡池：%s" % bad)
-        with self._write:
-            data = {}
-            if os.path.exists(self.config_path):                                  # 读不了的文件不能当空的写回，别的项（campaign 等）会丢
-                try:
-                    with open(self.config_path, encoding="utf-8-sig") as f:
-                        data = json.load(f)
-                except (OSError, ValueError) as e:
-                    raise ValueError("%s 读不了（%s），先修好它再保存" % (self.config_path, e)) from None
-                if not isinstance(data, dict):
-                    raise ValueError("%s 顶层要是对象，先修好它再保存" % self.config_path)
-            data["gacha_limited"] = sorted(set(ids))
-            os.makedirs(os.path.dirname(self.config_path), exist_ok=True)
-            tmp = self.config_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.config_path)
+        write_config(self.config_path, "gacha_limited", sorted(set(ids)))
+
+
+CONFIG_LOCK = threading.Lock()                                  # 卡池和活动两处保存共用：都是读 → 改 → 写同一个文件
+
+
+def write_config(path, key, value):
+    """改 config/schedule.json 的一项，别的项原样保留；文件读不了就拒绝（不能当空的写回，别的项会丢）。"""
+    with CONFIG_LOCK:
+        data = {}
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8-sig") as f:
+                    data = json.load(f)
+            except (OSError, ValueError) as e:
+                raise ValueError("%s 读不了（%s），先修好它再保存" % (path, e)) from None
+            if not isinstance(data, dict):
+                raise ValueError("%s 顶层要是对象，先修好它再保存" % path)
+        data[key] = value
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+
+
+class Events:
+    """历史活动关卡（训练活动里日期窗已过的活动）的开放：每一期一个「书-章」键，开放日写进 schedule.json 的 training_event。
+    大乱闘当周的内容是自动轮换的（services/training_event.open_rows），不在这里选。"""
+
+    def __init__(self, design, config_path=None):
+        self.design = design
+        self.config_path = config_path or schedule.CONFIG_PATH
+
+    def _name(self, text_id):
+        for table in ("text_jp", "text"):
+            row = self.design.row(table, text_id)
+            if row and row["_text"] and not row["_text"].startswith("字符串编号错误"):
+                return row["_text"]
+        return None
+
+    def items(self):
+        out = []
+        for key, a in TE.catalog(self.design).activities.items():
+            name = self._name(a["name"]) or "（没有名字）"
+            out.append({"key": key, "book": a["book"], "chapter": a["chapter"], "name": name, "start": a["start"], "end": a["end"],
+                        "stages": len(a["rows"]), "days": max(a["rows"].values())})
+        return sorted(out, key=lambda it: (it["start"], it["key"]))
+
+    def state(self):
+        active = schedule.config()["training_event"]
+        today = business_day(datetime.now(timezone.utc))                      # 游戏里的「今天」（日本时间 06:00 换日），开放日要和它比
+        return {"active": dict(active), "items": self.items(), "brawl_week": TE.brawl_week(today) + 1, "today": today.isoformat()}
+
+    def save(self, active):
+        known = TE.catalog(self.design).activities
+        if not isinstance(active, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in active.items()):
+            raise ValueError("要 {活动键: 开放日} 的对象")
+        bad = sorted(set(active) - set(known) - set(schedule.config()["training_event"]))      # 配置里原来就留着的键原样保留，不拒
+        if bad:
+            raise ValueError("不是可开放的活动：%s" % bad)
+        for v in active.values():
+            try:
+                date.fromisoformat(v)
+            except ValueError:
+                raise ValueError("开放日要是 YYYY-MM-DD：%s" % v) from None
+        write_config(self.config_path, "training_event", dict(sorted(active.items())))
 
 
 class Saves:
@@ -192,6 +246,10 @@ def default_restart():
 
 def handler(pools, saves=None, restart=default_restart, supervised=None):
     supervised = bool(os.environ.get("AKATSUKI_SUPERVISED")) if supervised is None else supervised
+
+    def events():
+        return Events(pools.design, pools.config_path)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             log.debug(fmt, *args)
@@ -224,6 +282,8 @@ def handler(pools, saves=None, restart=default_restart, supervised=None):
                 return self._reply(200, {"total": total, "rows": rows})
             if url.path == "/api/state":
                 return self._reply(200, pools.state())
+            if url.path == "/api/events":
+                return self._reply(200, events().state())
             if url.path == "/api/info":
                 return self._reply(200, {"supervised": supervised, "saves": saves is not None})
             if url.path == "/api/saves" and saves:
@@ -252,6 +312,9 @@ def handler(pools, saves=None, restart=default_restart, supervised=None):
                 if path == "/api/active":
                     pools.save(body.get("active"))
                     return self._reply(200, pools.state())
+                if path == "/api/events/active":
+                    events().save(body.get("active"))
+                    return self._reply(200, events().state())
                 if saves is None:
                     raise ValueError("没有存档路径")
                 if path == "/api/saves/backup":

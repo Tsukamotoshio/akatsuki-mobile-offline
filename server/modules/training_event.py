@@ -31,7 +31,27 @@ from ..services import training_event as TE
 M = MODULES["training_event"]
 REWARD_STAGE = 2                                                          # TrainingEventStageType.Reward：宝箱
 SAVE_KEYS = TE.SAVE_KEYS
+SENT_KEY = "_te_hidden"                                                   # 只在会话里（不落盘）：这个会话告诉过客户端的 hidden 关卡号
 log = logging.getLogger(__name__)
+
+
+def subscribe(events):
+    events.on("new_day", new_day)
+
+
+def new_day(ctx, day, previous):
+    """换日（大乱闘换周、逐日放关、管理页改了的配置）：和这个会话上次告诉客户端的 hidden 比，多出来的推 Activate 22，没了的推 Inactivate 23。
+    这个会话还没同步过（登录时 new_day 在 Sync 之前）就什么都不推，Sync 会发全量。"""
+    sent = ctx.state(SENT_KEY)
+    if sent is None or ctx.design is None:
+        return
+    now = ctx.clock.now().timestamp()
+    want = TE.hidden_data(ctx.design, now)
+    for rid in sorted(set(want) - set(sent)):
+        ctx.send(C_TRAINING_EVENT, u32=[[M.down["Activate"]], [0, rid, want[rid]]], u64=[[0]], strs=[[]])
+    for rid in sorted(set(sent) - set(want)):
+        ctx.send(C_TRAINING_EVENT, u32=[[M.down["Inactivate"]], [0, rid]], u64=[[0]], strs=[[]])
+    ctx.put(SENT_KEY, sorted(want))
 
 
 def register(router):
@@ -40,8 +60,11 @@ def register(router):
         rid = rpc.u64[0][0] if rpc.u64 and rpc.u64[0] else 0
         ctx.legacy["training_enter"]()                                      # 旧代码直接改会话状态，先做完再取副本
         work = ctx.work(SAVE_KEYS, read=TE.READ)
-        ctx.send(C_TRAINING_EVENT, u32=[[M.down["Sync"]], [0, TE.panel_seconds(ctx.clock.now().timestamp())]], u64=[[rid]],
-                 strs=[[json.dumps(TE.sync_data(work), separators=(",", ":"))]])
+        now = ctx.clock.now().timestamp()
+        hidden = TE.hidden_data(ctx.design, now)
+        ctx.put(SENT_KEY, sorted(hidden))
+        ctx.send(C_TRAINING_EVENT, u32=[[M.down["Sync"]], [0, TE.panel_seconds(now)]], u64=[[rid]],
+                 strs=[[json.dumps(TE.sync_data(work, hidden), separators=(",", ":"))]])
 
         def tutorial():
             ctx.legacy["training_tutorial"]()

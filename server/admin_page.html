@@ -69,6 +69,17 @@
       <div class="bar"><button id="add">开放这个池</button><span id="count" class="meta"></span></div>
     </div>
   </section>
+  <section>
+    <h2>历史活动关卡</h2>
+    <p class="meta" style="margin:0 0 8px">挑战 → 活动里过去的期间限定关卡。开放后一直开到你关掉；逐日放关的几期从开放日起按原来的间隔一天放一关。大乱闘每周四自动换到下一周的内容（现在是第 <span id="brawl">-</span> 周 / 共 5 周），不用在这里选。保存后在线的玩家下次换日（06:00）、重新登录的玩家马上看到。</p>
+    <div id="ev-active" class="chips"></div>
+    <div class="filters" style="margin-top:10px">
+      <label>活动<select id="ev-pick"></select></label>
+      <label>开放日（游戏里的今天，日本时间 06:00 换日）<input id="ev-date" type="date"></label>
+    </div>
+    <div class="bar"><button id="ev-add">开放这一期</button><span id="ev-msg" class="meta"></span></div>
+  </section>
+
   <section id="server-box" hidden>
     <h2>存档和服务器</h2>
     <p class="meta">备份只含已经落盘的存档；回档会先把现在的存档另存成 before_restore_*，再覆盖并重启游戏服（在线的客户端会掉线，重新登录即可）。</p>
@@ -185,6 +196,23 @@ $('saves').addEventListener('click', async e => {
   catch (err) { say(err.message, 'err'); }
 });
 initServerBox();
+
+let evState = {active: {}, items: []};
+function evLabel(it) { return (it.book === 2 ? '[大乱闘] ' : '') + it.name + ' · ' + it.start + ' – ' + it.end + ' · ' + it.stages + ' 关' + (it.days ? '（逐日放 ' + it.days + ' 天）' : '') + ' · ' + it.key; }
+function drawEvents() {
+  const names = Object.fromEntries(evState.items.map(it => [it.key, it]));
+  const keys = Object.keys(evState.active);
+  $('ev-active').innerHTML = keys.length ? keys.map(k => '<div class="chip"><div class="t"><b>' + esc(names[k] ? names[k].name : k) + '</b> <span class="meta">' + esc(k) + ' · 从 ' + esc(evState.active[k]) + ' 开放</span></div><button class="plain" data-evdel="' + esc(k) + '">关闭</button></div>').join('') : '<span class="meta">没有开放的历史活动关卡</span>';
+  $('ev-pick').innerHTML = evState.items.map(it => '<option value="' + esc(it.key) + '">' + esc(evLabel(it)) + (evState.active[it.key] ? '  ✓ 已开放' : '') + '</option>').join('');
+  $('brawl').textContent = evState.brawl_week;
+}
+async function saveEvents(active) {
+  try { evState = await post('/api/events/active', {active}); drawEvents(); $('ev-msg').textContent = '已保存'; $('ev-msg').className = 'meta st-full'; }
+  catch (e) { $('ev-msg').textContent = e.message; $('ev-msg').className = 'meta st-none'; }
+}
+$('ev-add').onclick = () => { const k = $('ev-pick').value; if (k && $('ev-date').value) saveEvents(Object.assign({}, evState.active, {[k]: $('ev-date').value})); else $('ev-msg').textContent = '先选活动和开放日'; };
+$('ev-active').addEventListener('click', e => { const k = e.target.dataset.evdel; if (k) { const a = Object.assign({}, evState.active); delete a[k]; saveEvents(a); } });
+fetch('/api/events').then(r => r.json()).then(s => { evState = s; $('ev-date').value = s.today; drawEvents(); });
 </script>
 </body>
 </html>

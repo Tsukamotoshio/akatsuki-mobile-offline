@@ -5,8 +5,10 @@
             只判有没有这个键，值不读（这里写 1）。下一关的前置（_cStage）、「已通关」标记都靠它。
   entrance  今天已经进过几次（每天 JST 06:00 清零，旧实现 qb_entrance；客户端用 _dailyTimes 减它算剩余次数）。
   purchase  BC 买次数的购买记录 {购买组: 次数}（旧实现 qb_purchase，购买还没做，一直是空的）。
-  hidden    被「激活」的关卡。只有 _closeType 不为 0 的关卡才看它，reset 同理看 _extraResetType；现有数据 4273 关这两列全是 0，
-            所以这两个字典永远是空的；Activate 22 / Inactivate 23 推送是改 hidden 用的，也不会发。
+  hidden    被「激活」的关卡 {关卡号: 一个时刻（UTC 秒）}。_closeType 为 1 的关卡要它里面有这一关、并且 设备的现在 > 值 + _closeParam × 60 才显示（反汇编 IsStageBrowsable，
+            现在 ≤ 这个时刻就不显示）；reset 同理看 _extraResetType（全表为 0，空）。
+            客户端的 _closeType 现有表里全是 0，设计包补丁（design/training_event_open.py）把日期窗已过的历史关卡（historic）改成 1、_closeParam 0，值给 HIDDEN_AT（一个早已过去的时刻），
+            开不开由排期定：大乱闘当周、管理页选中的活动（见 open_rows）。Sync 发全量，换日时推 Activate 22 / Inactivate 23（modules/training_event.new_day）。
 存档键 training_cleared：{关卡号字符串: 1}，战斗训练胜利时由桥记下（旧实现 training.after_battle 是胜利的收尾钩子），宝箱关开箱时由 open_chest 记。
 entrance（qb_entrance）、purchase（qb_purchase）沿用旧实现的键，Execute 由这里记账，每天复位还在旧代码（training._rollover_daily）。
 
@@ -15,14 +17,16 @@ entrance（qb_entrance）、purchase（qb_purchase）沿用旧实现的键，Exe
 表里的日期窗和 6 点换日都是日本时间，所以客户端这套算术只在服务器发的是「日本时间的墙上时间」（UTC + 9 小时）时才对得上，这里按这个发（推断，依据是上面的算术和
 表里 _dateTimeZone 是 9、日期窗写成 06:00–05:59）。以前一直发 0，客户端当现在是 1970 年，有日期窗的关卡永远显示没开放。
 Execute 的校验照客户端 IsStageStartable / IsStageBrowsable：关卡有任务时任务状态要不是不可接、任务的浏览条件满足；前置关卡（_cStage）通关；_cTrigger 的条件满足；
-开放星期和日期窗；每日次数（_dailyTimes，−1 不限）没用完。_closeType 不为 0 的关卡现有数据里没有，不处理。
+开放星期和日期窗（历史关卡不看日期窗，看 open_rows）；每日次数（_dailyTimes，−1 不限）没用完。
 """
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
+from ..core.clock import business_day
 from . import bag as B
 from . import currency as CUR
 from . import energy as EN
 from . import trigger as TR
+from . import schedule
 from .mail import bag_fits
 from .gacha_pools import QuestView
 
@@ -31,6 +35,10 @@ KEYS = (*SAVE_KEYS, *EN.KEYS, "items", "item_slot_next", "currencies")
 READ = ("quests", "player_lv", "orbments", "backpack_buys", "achievements")             # backpack_buys：背包变化推送里算容量要读；achievements：扫荡要看评价星达成了没有
 RUSH_ITEM, RUSH_MAX = 98, 10                                              # TrainingEventRushDefine：自動訓練チケット（物品 98）每回 1 张，一次 1 – 10 回
 JST_HOURS, RESET_HOURS = 9, 6
+HISTORIC_BEFORE = "203001010000"                                           # 日期窗在这之前结束的关卡是「历史关卡」：设计包里改成靠 hidden 开关（design/training_event_open.py），由排期决定开不开
+BRAWL_START, BRAWL_WEEKS = date(2023, 6, 1), 5                             # 大乱闘表里只有 2023-06-01（周四）起 5 周的内容，每周四换，5 周一循环
+HIDDEN_AT = 1                                                             # hidden 的值：早已过去的时刻（_closeParam 0，客户端要 现在 > 值 才显示）
+RUN_GAP_DAYS = 30                                                         # 同一章里相隔超过这么多天的两批关卡算两次活动
 
 
 class Refused(Exception):
@@ -54,6 +62,81 @@ def stage(design, te):
 
 def _stamp(text, tz):
     return datetime.strptime(str(text), "%Y%m%d%H%M").replace(tzinfo=timezone(timedelta(hours=tz))).timestamp()
+
+
+def historic(row):
+    return bool(row["_dateEnd"]) and row["_dateEnd"] < HISTORIC_BEFORE
+
+
+def _day(text):
+    return date(int(text[:4]), int(text[4:6]), int(text[6:8]))
+
+
+class Catalog:
+    """历史关卡（historic）的分组，每份设计表算一次。
+    brawl：{第几周: [关卡号]}，大乱闘（书 2）里开始日落在 BRAWL_START 起 5 周内的关；
+    activities：{键: {"book", "chapter", "run", "name": 章名的文本号, "start" / "end": 原来的开始 / 结束日, "rows": {关卡号: 比首关晚几天开}}}，其余的历史关按「书-章」分，同一章里隔了 RUN_GAP_DAYS 天以上的算另一次，
+    键是「书-章」，第二次起是「书-章#次」。一次活动里各关的 _dateStart 不同时（逐日放关），开放日 + 这个天数差就是这关的开放日。"""
+
+    def __init__(self, design):
+        self.brawl = {w: [] for w in range(BRAWL_WEEKS)}
+        self.activities = {}
+        chapters = {}
+        for row in design.table("training_event").values():
+            if not historic(row):
+                continue
+            start = _day(row["_dateStart"])
+            week = (start - BRAWL_START).days // 7
+            if row["_book"] == 2 and 0 <= week < BRAWL_WEEKS:
+                self.brawl[week].append(row["_id"])
+            else:
+                chapters.setdefault((row["_book"], row["_chapter"]), []).append((start, row["_id"], row))
+        for (book, chapter), found in sorted(chapters.items()):
+            found.sort()
+            runs, last = [], None
+            for start, rid, row in found:
+                if last is None or (start - last).days > RUN_GAP_DAYS:
+                    runs.append([])
+                runs[-1].append((start, rid, row))
+                last = start
+            for n, run in enumerate(runs, 1):
+                key = "%d-%d" % (book, chapter) + ("#%d" % n if n > 1 else "")
+                self.activities[key] = {"book": book, "chapter": chapter, "run": n, "name": run[0][2]["_chapterStr"],
+                                        "start": run[0][0].isoformat(), "end": _day(max(r["_dateEnd"] for _, _, r in run)).isoformat(),
+                                        "rows": {rid: (start - run[0][0]).days for start, rid, _ in run}}
+
+
+def catalog(design):
+    cat = getattr(design, "_te_catalog", None)
+    if cat is None:
+        cat = Catalog(design)
+        design._te_catalog = cat
+    return cat
+
+
+def brawl_week(day):
+    return ((day - BRAWL_START).days // 7) % BRAWL_WEEKS
+
+
+def open_rows(design, day, config=None):
+    """这个业务日开着的历史关卡（关卡号集合）：大乱闘当周的所有章，加上配置里选中的活动里已经到开放日的关。"""
+    cat = catalog(design)
+    out = set(cat.brawl[brawl_week(day)])
+    for key, since in (schedule.config()["training_event"] if config is None else config).items():
+        act = cat.activities.get(key)
+        if act:
+            start = date.fromisoformat(since)
+            out |= {rid for rid, off in act["rows"].items() if start + timedelta(off) <= day}
+    return out
+
+
+def today(now_ts):
+    return business_day(datetime.fromtimestamp(now_ts, timezone.utc))
+
+
+def hidden_data(design, now_ts):
+    """Sync 的 hidden / Activate 的值：{关卡号: HIDDEN_AT}。"""
+    return {rid: HIDDEN_AT for rid in open_rows(design, today(now_ts))}
 
 
 def weekday_open(row, now_ts):
@@ -110,7 +193,12 @@ def startable(design, s, te, now_ts):
     """这一关现在能不能进（客户端 IsStageStartable + IsStageBrowsable 里和服务器有关的部分）；不行抛 Refused。"""
     row = stage(design, te)
     view = View(s)
-    if row is None or not weekday_open(row, now_ts) or not in_window(row, now_ts):
+    if row is None or not weekday_open(row, now_ts):
+        raise Refused("不在开放时间")
+    if historic(row):
+        if te not in open_rows(design, today(now_ts)):
+            raise Refused("这一期活动没开放")
+    elif not in_window(row, now_ts):
         raise Refused("不在开放时间")
     if row["_quest"]:
         qrow = design.row("quest", row["_quest"])
@@ -213,6 +301,6 @@ def _ints(table):
     return {str(int(k)): int(v) for k, v in (table or {}).items()}
 
 
-def sync_data(s):
-    return {"hidden": {}, "reward": _ints(s.get("training_cleared")), "reset": {},
+def sync_data(s, hidden=None):
+    return {"hidden": _ints(hidden), "reward": _ints(s.get("training_cleared")), "reset": {},
             "entrance": _ints(s.get("qb_entrance")), "purchase": _ints(s.get("qb_purchase"))}

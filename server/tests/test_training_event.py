@@ -23,7 +23,7 @@ KEY = 8018
 
 
 def row(te, **kw):
-    r = {"_id": te, "_book": 1, "_type": 1, "_quest": 0, "_trigger": 0, "_action": 5001, "_ap": 5, "_dailyTimes": -1, "_cStage": 0, "_cTrigger": 0, "_weekday": "",
+    r = {"_id": te, "_book": 1, "_chapter": 1, "_chapterStr": 0, "_type": 1, "_quest": 0, "_trigger": 0, "_action": 5001, "_ap": 5, "_dailyTimes": -1, "_cStage": 0, "_cTrigger": 0, "_weekday": "",
          "_dateStart": "", "_dateEnd": "", "_dateTimeZone": 9, "_consumItem": 0, "_closeRush": False, "_stageAchv": [0, 0, 0], "_rushGift": 0, "_rewardExp": 0}
     r.update(kw)
     return r
@@ -69,10 +69,16 @@ def test_mark_cleared_is_idempotent_and_keeps_the_old_ones():
     assert s["training_cleared"] == {"1": 1, "2": 1, "3": 1}
 
 
+@pytest.fixture(autouse=True)
+def no_historic(monkeypatch):
+    """假表里的 2026 年日期窗是测试用的普通日期窗，不当历史关卡（真表按 2030 年分，历史关卡的测试自己设）。"""
+    monkeypatch.setattr(TE, "HISTORIC_BEFORE", "000101010000")
+
+
 def call(session, rid=7, enter=lambda: None, tutorial=lambda: None):
     router = Router()
     N.register(router)
-    ctx = Ctx(FixedClock(NOW), session, design=None, legacy={"training_enter": enter, "training_tutorial": tutorial})
+    ctx = Ctx(FixedClock(NOW), session, design=D, legacy={"training_enter": enter, "training_tutorial": tutorial})
     return router.dispatch(ctx, Rpc.make(S_TRAINING_EVENT, u32=[[1]], u64=[[rid]]))
 
 
@@ -460,3 +466,130 @@ def test_rush_route_replies_the_error_and_changes_nothing_when_refused():
     out = rush_route(s, 40, 1, calls)
     assert [o.u32 for o in out] == [((20,), (20,))] and out[0].u64 == ((9,),)
     assert calls == ["enter"] and s["qb_entrance"] == {"40": 1} and s["items"][str(TE.RUSH_ITEM)]["a"] == 5
+
+
+# ---- T5：历史关卡（日期窗已过的活动关卡、大乱闘）靠 hidden 开关 ----
+
+class FakeDesign:
+    def __init__(self, rows):
+        self.rows = {r["_id"]: r for r in rows}
+
+    def table(self, name):
+        return self.rows if name == "training_event" else {}
+
+    def row(self, name, rid):
+        return self.table(name).get(int(rid))
+
+
+def hist(te, book, chapter, start, end, **kw):
+    return row(te, _book=book, _chapter=chapter, _dateStart=start, _dateEnd=end, _weekday="1,2,3,4,5,6,7", **kw)
+
+
+HIST_ROWS = [
+    hist(10, 3, 5, "202008131100", "202009031100"), hist(11, 3, 5, "202008141500", "202009031100"), hist(12, 3, 5, "202008161500", "202009031100"),   # 逐日放关：+0、+1、+3 天
+    hist(20, 3, 9, "202012241100", "202012242359"), hist(21, 3, 9, "202104151100", "202104302359"),                                                    # 同一章隔了四个月：两次活动
+    hist(30, 2, 1, "202306011100", "202306020559"), hist(31, 2, 2, "202306020600", "202306030559"),                                                     # 大乱闘第 0 周
+    hist(32, 2, 11, "202306081100", "202306090559"),                                                                                                    # 第 1 周
+    hist(33, 2, 113, "202204010000", "202204020559"),                                                                                                   # 周数落在范围外的单日章节：当活动
+    row(40, _dateStart="201901010600", _dateEnd="203012310600"),                                                                                         # 2030 年才结束：不算历史
+    row(41),
+]
+OPEN = {"3-5": "2026-11-10"}
+
+
+@pytest.fixture
+def historic(monkeypatch):
+    from server.services import schedule
+    monkeypatch.setattr(TE, "HISTORIC_BEFORE", "203001010000")
+    OPEN.clear()
+    OPEN["3-5"] = "2026-11-10"
+    monkeypatch.setattr(schedule, "config", lambda: {"training_event": dict(OPEN)})
+    return FakeDesign(HIST_ROWS)
+
+
+def test_the_historic_cutoff_is_the_same_in_the_design_patch_and_the_server():
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "..", "design", "training_event_open.py")
+    spec = importlib.util.spec_from_file_location("te_open", path)
+    patch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(patch)
+    assert patch.HISTORIC_BEFORE == "203001010000"
+    assert patch.convert([hist(1, 3, 1, "202008131100", "202009031100"), row(2, _dateStart="201901010600", _dateEnd="203012310600")]) == 1
+
+
+def test_catalog_splits_history_into_brawl_weeks_and_activity_runs(historic):
+    cat = TE.catalog(historic)
+    assert {w: sorted(ids) for w, ids in cat.brawl.items()} == {0: [30, 31], 1: [32], 2: [], 3: [], 4: []}
+    assert sorted(cat.activities) == ["2-113", "3-5", "3-9", "3-9#2"]
+    assert cat.activities["3-5"]["rows"] == {10: 0, 11: 1, 12: 3}
+    assert cat.activities["3-9"]["rows"] == {20: 0} and cat.activities["3-9#2"]["rows"] == {21: 0}
+    assert (cat.activities["3-5"]["start"], cat.activities["3-5"]["end"]) == ("2020-08-13", "2020-09-03")
+    assert TE.catalog(historic) is cat                                               # 每份设计表只算一次
+
+
+def test_brawl_week_turns_over_every_thursday_and_cycles_through_five_weeks():
+    from datetime import date
+    assert [TE.brawl_week(date(2023, 6, d)) for d in (1, 7, 8, 14, 15)] == [0, 0, 1, 1, 2]
+    assert TE.brawl_week(date(2023, 7, 6)) == 0
+    assert TE.brawl_week(date(2023, 5, 31)) == 4                                     # 开始日之前往回数也一样循环
+
+
+def test_open_rows_has_this_weeks_brawl_and_the_chosen_activities_from_their_open_day(historic):
+    from datetime import date
+    assert TE.open_rows(historic, date(2023, 6, 1), {}) == {30, 31}
+    assert TE.open_rows(historic, date(2023, 6, 8), {}) == {32}
+    chosen = {"3-5": "2026-11-25", "3-9#2": "2026-11-20", "nope": "2026-11-25"}
+    assert TE.open_rows(historic, date(2026, 11, 24), chosen) == {21} | set(TE.catalog(historic).brawl[TE.brawl_week(date(2026, 11, 24))])
+    assert {10, 21} <= TE.open_rows(historic, date(2026, 11, 25), chosen) and 11 not in TE.open_rows(historic, date(2026, 11, 25), chosen)
+    assert 11 in TE.open_rows(historic, date(2026, 11, 26), chosen) and 12 not in TE.open_rows(historic, date(2026, 11, 27), chosen)
+    assert 12 in TE.open_rows(historic, date(2026, 11, 28), chosen)
+
+
+def refused_on(design, te, s=None, now=NOW_TS):
+    try:
+        TE.startable(design, s or stage_state(), te, now)
+    except TE.Refused:
+        return True
+    return False
+
+
+def test_a_historic_stage_is_startable_only_while_it_is_open_and_ignores_its_old_window(historic):
+    assert not refused_on(historic, 10) and refused_on(historic, 20)               # 选了的活动能进，没选的不能
+    assert refused_on(historic, 30)                                                  # 不是当周的大乱闘（2026-11-20 是第几周由日期定，这里的假表只有第 0、1 周）
+    assert not refused_on(historic, 41) and not refused_on(historic, 40)            # 非历史关卡照旧
+
+
+def test_hidden_data_gives_every_open_stage_a_past_instant_and_sync_data_sends_it(historic):
+    hidden = TE.hidden_data(historic, NOW_TS)
+    assert {10, 11, 12} <= set(hidden) and set(hidden.values()) == {TE.HIDDEN_AT}
+    assert TE.sync_data({}, {10: 5})["hidden"] == {"10": 5}
+
+
+def test_sync_remembers_what_it_sent_and_new_day_pushes_only_the_difference(historic):
+    from server.core.events import Events
+    router = Router()
+    N.register(router)
+    ctx = Ctx(FixedClock(NOW), {}, design=historic, legacy={"training_enter": lambda: None, "training_tutorial": lambda: None})
+    [reply] = router.dispatch(ctx, Rpc.make(S_TRAINING_EVENT, u32=[[1]], u64=[[7]]))
+    assert {"10", "11", "12"} <= set(json.loads(reply.strs[0][0])["hidden"])
+    ctx.commit()
+    assert {10, 11, 12} <= set(ctx.session["_te_hidden"])
+    events = Events()
+    N.subscribe(events)
+    OPEN.clear()
+    OPEN["3-9#2"] = "2026-11-20"                                                      # 管理页关了第一期、开了另一期（fixture 在测试后恢复）
+    ctx2 = Ctx(FixedClock(NOW), ctx.session, design=historic, events=events)
+    ctx2.emit("new_day", day="2026-11-20", previous="2026-11-19")
+    pushed = [(o.u32[0][0], tuple(o.u32[1])) for o in ctx2.out]
+    assert (22, (0, 21, TE.HIDDEN_AT)) in pushed and (23, (0, 10)) in pushed and (23, (0, 11)) in pushed and (23, (0, 12)) in pushed
+    ctx2.emit("new_day", day="2026-11-20", previous="2026-11-19")
+    assert len(ctx2.out) == len(pushed)                                               # 已经推过的不再推（工作副本里记着）
+
+
+def test_new_day_before_the_session_has_synced_pushes_nothing(historic):
+    from server.core.events import Events
+    events = Events()
+    N.subscribe(events)
+    ctx = Ctx(FixedClock(NOW), {}, design=historic, events=events)
+    ctx.emit("new_day", day="2026-11-20", previous=None)
+    assert ctx.out == []

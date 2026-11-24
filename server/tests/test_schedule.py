@@ -69,12 +69,22 @@ def test_bad_config_keeps_the_last_good_one(tmp_path, monkeypatch, caplog):
     path.write_text(json.dumps({"gacha_limited": [7]}), encoding="utf-8")
     assert schedule.config()["gacha_limited"] == [7]
     bads = ('{"gacha_limited": [8', '{"gacha": [8]}', '{"gacha_limited": 8}', '[]', 'null', '{"gacha_limited": ["8"]}',
-            '{"campaign": [8]}')
+            '{"campaign": [8]}', '{"training_event": ["3-5"]}', '{"training_event": {"3-5": 7}}', '{"training_event": {"3-5": "2026-13-01"}}')
     for n, bad in enumerate(bads):
         path.write_text(bad, encoding="utf-8")
         os.utime(path, (1000 + n, 1000 + n))                       # 保证修改时间变了
         assert schedule.config()["gacha_limited"] == [7]
     assert len([r for r in caplog.records if "排期配置" in r.getMessage()]) == len(bads)    # 每次改坏只报一次
+
+
+def test_training_event_config_maps_activity_keys_to_open_days(tmp_path, monkeypatch):
+    path = tmp_path / "schedule.json"
+    monkeypatch.setattr(schedule, "CONFIG_PATH", str(path))
+    assert schedule.config()["training_event"] == {}
+    path.write_text(json.dumps({"gacha_limited": [7], "training_event": []}), encoding="utf-8")       # 旧格式的空列表当 {}，别的项照读
+    assert schedule.config()["training_event"] == {} and schedule.config()["gacha_limited"] == [7]
+    path.write_text(json.dumps({"training_event": {"3-5": "2026-11-20"}}), encoding="utf-8")
+    assert schedule.config()["training_event"] == {"3-5": "2026-11-20"}
 
 
 def test_crossed_weekly_reset():

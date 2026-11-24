@@ -200,3 +200,56 @@ def test_http_saves_and_restart_need_a_supervisor(tmp_path):
         assert call(managed, "/api/saves/restore", {"name": "nope.json"})[0] == 400 and calls == [1]       # 回档失败不重启
     finally:
         managed.shutdown()
+
+
+class EventsDesign:
+    ROWS = {1: {"_id": 1, "_book": 3, "_chapter": 5, "_chapterStr": 100, "_dateStart": "202008131100", "_dateEnd": "202009031100"},
+            2: {"_id": 2, "_book": 3, "_chapter": 5, "_chapterStr": 100, "_dateStart": "202008151100", "_dateEnd": "202009031100"},
+            3: {"_id": 3, "_book": 3, "_chapter": 6, "_chapterStr": 101, "_dateStart": "202009151100", "_dateEnd": "202009301100"}}
+    TEXT = {100: {"_id": 100, "_text": "桜まつり"}, 101: {"_id": 101, "_text": "字符串编号错误。我是来自字符串表的错误讯息"}}
+
+    def table(self, name):
+        return self.ROWS if name == "training_event" else {}
+
+    def row(self, name, rid):
+        return self.TEXT.get(rid) if name == "text_jp" else None
+
+
+def test_events_lists_activities_with_names_and_saves_open_days_keeping_other_keys():
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = os.path.join(tmp, "schedule.json")
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"gacha_limited": [7]}, f)
+        events = admin.Events(EventsDesign(), cfg)
+        with isolated(cfg):
+            items = events.items()
+            assert [(it["key"], it["name"], it["stages"], it["days"]) for it in items] == [("3-5", "桜まつり", 2, 2), ("3-6", "（没有名字）", 1, 0)]
+            events.save({"3-5": "2026-11-20"})
+            assert json.load(open(cfg, encoding="utf-8")) == {"gacha_limited": [7], "training_event": {"3-5": "2026-11-20"}}
+            assert events.state()["active"] == {"3-5": "2026-11-20"} and 1 <= events.state()["brawl_week"] <= 5 and len(events.state()["today"]) == 10
+            for bad in ({"9-9": "2026-11-20"}, {"3-5": "2026-13-01"}, {"3-5": 5}, [], None):
+                with pytest.raises(ValueError):
+                    events.save(bad)
+            events.save({})
+            assert json.load(open(cfg, encoding="utf-8"))["training_event"] == {}
+
+
+def test_events_http_get_and_post_are_local_json_only():
+    with tempfile.TemporaryDirectory() as tmp:
+        pools, cfg = make(tmp)
+        pools.design = EventsDesign()
+        with isolated(cfg):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), admin.handler(pools, supervised=False))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = "http://127.0.0.1:%d" % server.server_address[1]
+            try:
+                state = json.load(urllib.request.urlopen(base + "/api/events"))
+                assert [it["key"] for it in state["items"]] == ["3-5", "3-6"]
+                req = urllib.request.Request(base + "/api/events/active", json.dumps({"active": {"3-6": "2026-11-25"}}).encode(), {"Content-Type": "application/json"})
+                assert json.load(urllib.request.urlopen(req))["active"] == {"3-6": "2026-11-25"}
+                bad = urllib.request.Request(base + "/api/events/active", json.dumps({"active": {"x": "2026-11-25"}}).encode(), {"Content-Type": "application/json"})
+                with pytest.raises(urllib.error.HTTPError) as e:
+                    urllib.request.urlopen(bad)
+                assert e.value.code == 400
+            finally:
+                server.shutdown()

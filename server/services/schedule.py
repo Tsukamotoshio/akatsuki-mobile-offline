@@ -24,7 +24,7 @@ CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.pa
 DEFAULTS = {
     "gacha_limited": [30471],     # 激活的限定卡池（gacha_box 的 id）；默认是停服前最后一期
     "event_dungeon": [],          # 激活的一次性活动副本（event_dungeon 的 id）；按星期轮换的秘境不用选
-    "training_event": [],         # 激活的限时训练活动
+    "training_event": {},          # 开放的历史活动关卡 {"书-章[#第几次]": "开放日 YYYY-MM-DD"}（services/training_event.catalog 的键）
     "campaign": [],               # 生效的每周活动加成（名字由用到它的模块定，见手册 F.3）
 }
 ACT_WEEKLY, ACT_DUNGEON, ACT_TOWER_OPEN, ACT_TOWER_CLOSE = 1, 3, 4, 5
@@ -46,12 +46,26 @@ def config():
             if not isinstance(data, dict) or set(data) - set(DEFAULTS):
                 raise ValueError("顶层要是对象，可用的项：%s" % "、".join(DEFAULTS))
             for k, v in data.items():
+                if k == "training_event":
+                    if v == []:                                   # 旧格式的空列表（改成字典之前的默认值）
+                        data[k] = v = {}
+                    if not isinstance(v, dict) or any(not isinstance(a, str) or not isinstance(b, str) or not _iso(b) for a, b in v.items()):
+                        raise ValueError("training_event 要是 {活动键: 开放日 YYYY-MM-DD}")
+                    continue
                 if not isinstance(v, list) or any(isinstance(x, bool) or not isinstance(x, (str if k == "campaign" else int)) for x in v):
                     raise ValueError("%s 要是%s的列表" % (k, "名字" if k == "campaign" else "整数 id"))
             _cache["data"] = {**DEFAULTS, **data}
         except (OSError, ValueError) as e:
             log.error("排期配置 %s 读不了（%s），沿用之前的", CONFIG_PATH, e)
     return _cache["data"]
+
+
+def _iso(text):
+    try:
+        date.fromisoformat(text)
+        return True
+    except ValueError:
+        return False
 
 
 def weekday(day: date) -> int:
