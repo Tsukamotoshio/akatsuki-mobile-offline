@@ -94,6 +94,7 @@ def start(design, skip_tutorials=False):
     install_notification()
     install_achievement(design)
     install_monster_book(design)
+    install_training()
     install_leveling(design)
     install_gacha(design)
     install_backpack(design)
@@ -716,6 +717,27 @@ def install_monster_book(design):
     BS.record_payload = lambda conn: N.record(BS.stats(conn))
 
 
+def install_training():
+    """旧实现的战斗训练胜利收尾（training.after_battle，匹配上进行中的那一关才有返回）之后，把这一关记进「已通关」（services/training_event）并落盘。
+    客户端判没有任务的关卡是否通关、下一关的前置，都看同步里的 reward。
+    触发器为 0 的关不记：旧函数拿 0 去配「刚打完的战斗的触发器」，任何没触发器的战斗都会配上（手游表里 3021 个战斗关没有触发器，怎么开战是 T2 要查的）。"""
+    import quests as Q
+    import training as T
+    from .services import training_event as TE
+    original = T.after_battle
+
+    def after_battle(conn, battle_tid):
+        running = conn.state.get("quickbattle") or {}                              # 旧函数会把它清掉，先取
+        stage, trigger = int(running.get("te") or 0), int(running.get("trigger") or 0)
+        done = original(conn, battle_tid)
+        if done and stage and trigger:
+            TE.mark_cleared(conn.state, stage)
+            Q.persist(conn)
+        return done
+
+    T.after_battle = after_battle
+
+
 def install_orbment(design):
     """导力器由新模块管（modules/orbment.py）。旧代码里拼导力器同步的函数（角色有增减后补发用）换成新的拼法。"""
     import handlers as H
@@ -856,9 +878,24 @@ class LegacyConn(GS.Conn):
             "advanced": self._advanced,
             "disbanded": self._disbanded,
             "after_sync": self._push_star_plates,
+            "training_enter": self._training_enter,
+            "training_tutorial": self._training_tutorial,
             "quartz_upgraded": lambda: self._achv(("bump", "cum_quartz"), ("on_daily", "d_quartz")),
             "slot_unlocked": lambda: self._achv(("bump", "cum_slot_open"),),
         }
+
+    def _training_enter(self):
+        """打开训练活动面板（同步）时旧实现先做的事：结算上一场战斗挂起的奖励和任务、每日次数复位（落盘）。"""
+        import quests as Q
+        import training as T
+        T._flush_pending(self)
+        if T._rollover_daily(self):
+            Q.persist(self)
+
+    def _training_tutorial(self):
+        """面板打开后战斗训练教学（9021 选关）的点火；幂等，条件没到自己跳过。"""
+        import quests as Q
+        Q.quickbattle_tutorial_open(self)
 
     def _behavior(self, uid, rid):
         """角色实例现在的 RoleBehavior id（0 = 空闲；编成 2 / 3、舱室 11、生产 12、遠征 15）。"""
