@@ -95,6 +95,7 @@ def start(design, skip_tutorials=False):
     install_achievement(design)
     install_monster_book(design)
     install_training()
+    install_battle_start()
     install_leveling(design)
     install_gacha(design)
     install_backpack(design)
@@ -715,6 +716,25 @@ def install_monster_book(design):
     BS.battle_win = lambda conn: push(conn, N.count(BS.stats(conn), {"victory": 1}))
     BS.watch_role = watch_role
     BS.record_payload = lambda conn: N.record(BS.stats(conn))
+
+
+SHOW_LOADING = 229          # BattleRpcClientCmd.ShowLoading
+
+
+def install_battle_start():
+    """手游的战斗开场多一条下行 229 ShowLoading [是不是房主]：客户端收到它才把「房主」标记置位（PlayerBattle._isRoomMaker），
+    而轮到谁行动的判断（IsMyTurn）对没有 owner 的角色就看这个标记；PC 版没有这条，旧实现不发，单人战斗里标记是假，
+    客户端当成「别人的回合」进了联合战斗的旁观状态（Joint Watch State），再也不发行动请求，卡在第一回合。
+    每场战斗的开场推送都经过 battle.push_start_battle（run_auto_battle 和任务 151 的重推都调它），在它前面推一条 229 [1]（单人战斗自己就是房主）。"""
+    import battle as B
+    import rpc_ids as R
+    original = B.push_start_battle
+
+    def push_start_battle(conn):
+        conn.push(R.C_BATTLE, uint32=[[SHOW_LOADING], []], sint32=[[1]], strings=[[]])
+        return original(conn)
+
+    B.push_start_battle = push_start_battle
 
 
 def install_training():

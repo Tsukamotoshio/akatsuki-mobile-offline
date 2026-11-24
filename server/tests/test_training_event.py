@@ -251,3 +251,25 @@ def test_bridge_hook_marks_the_stage_cleared_only_when_the_old_finish_matched(mo
     free = Conn()
     free.state = {"quickbattle": {"te": 7, "trigger": 0}}                                # 没有触发器的关：旧函数会被任何没触发器的战斗配上，不记
     assert fake.after_battle(free, 99) == [(1, 2)] and "training_cleared" not in free.state and persisted == [1]
+
+
+def test_every_battle_start_is_preceded_by_the_show_loading_push_that_makes_us_the_room_master(monkeypatch):
+    import types
+    from server import legacy_bridge as LB
+    import rpc_ids as R
+    pushes = []
+
+    class Conn:
+        def push(self, index, **kw):
+            pushes.append((index, kw))
+    start = types.SimpleNamespace(calls=0)
+
+    def original(conn):
+        start.calls += 1
+        pushes.append("201 StartBattle")                           # 原来的开场推送
+        return "done"
+    fake_battle = types.SimpleNamespace(push_start_battle=original)
+    monkeypatch.setitem(sys.modules, "battle", fake_battle)
+    LB.install_battle_start()
+    assert fake_battle.push_start_battle(Conn()) == "done" and start.calls == 1
+    assert pushes == [(R.C_BATTLE, {"uint32": [[229], []], "sint32": [[1]], "strings": [[]]}), "201 StartBattle"]      # 229 [1] 在前：_isRoomMaker = 真
