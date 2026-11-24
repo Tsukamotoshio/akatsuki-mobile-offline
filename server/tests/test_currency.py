@@ -51,3 +51,50 @@ def test_server_time_and_incentive_requests_are_answered():
     assert all(x.index == C_CURRENCY and x.strs == ((),) for cmd in (259, 260, 261) for x in call(cmd))
     assert [(x.u32, x.s32) for cmd in (259, 260, 261) for x in call(cmd)] == [(((515,),), ((0,),)), (((516,),), ((0,),)),
                                                                               (((517,),), ((0,),))]
+
+
+def test_bc_is_spent_free_part_first_then_paid_part():
+    s = {"currencies": {"1": [100, 30]}}                            # 无偿 70、有偿 30
+    N.spend(s, [(1, 60)])
+    assert s["currencies"]["1"] == [40, 30]                         # 只花了无偿
+    N.spend(s, [(1, 25)])
+    assert s["currencies"]["1"] == [15, 15]                         # 无偿 10 花光，再花有偿 15
+
+
+def test_paid_price_spends_only_the_paid_part_and_needs_enough_of_it():
+    s = {"currencies": {"1": [100, 30]}}
+    assert N.get(s, N.BC_REAL) == 30 and not N.can_pay(s, [(N.BC_REAL, 31)])
+    assert N.spend(s, [(N.BC_REAL, 31)]) == (False, []) and s["currencies"]["1"] == [100, 30]
+    ok, upd = N.spend(s, [(N.BC_REAL, 20), (1, 80)])                # 有偿 20 + 普通 BC 80（只剩 10 有偿 + 70 无偿，先花无偿 70，再花有偿 10）
+    assert ok and s["currencies"]["1"] == [0, 0]
+    assert len(upd) == 1 and json.loads(upd[0]) == {"type": 1, "amount_r": 0, "amount_v": 0}
+    assert "2" not in s["currencies"]                               # 有偿 BC 不是单独存的货币
+
+
+def test_a_failed_payment_does_not_create_empty_entries():
+    s = {"currencies": {}}
+    assert N.spend(s, [(N.BC_REAL, 1)]) == (False, []) and s["currencies"] == {}
+
+
+def test_charge_adds_paid_principal_and_free_bonus_and_respects_the_cap():
+    s = {"currencies": {"1": [10, 0]}}
+    value, upd = N.charge(s, 120, 12)
+    assert value == 142 and s["currencies"]["1"] == [142, 120] and json.loads(upd[0])["amount_r"] == 120
+    N.grant(s, 1, 50)                                               # 玩出来的是无偿
+    assert s["currencies"]["1"] == [192, 120]
+    big = {"currencies": {"1": [N.BC_CAP - 5, 0]}}
+    N.charge(big, 100, 20)
+    assert big["currencies"]["1"] == [N.BC_CAP, 100]
+    N.grant(big, 1, 10)
+    assert big["currencies"]["1"][0] == N.BC_CAP
+
+
+def test_paid_part_never_exceeds_the_total_and_granting_paid_bc_is_a_charge():
+    s = {"currencies": {"1": [10, 50]}}                             # 旧档 / GM 可能留下有偿比总额大
+    assert N.paid(s, 1) == 10 and N.get(s, N.BC_REAL) == 10 and not N.can_pay(s, [(N.BC_REAL, 30)])
+    s = {"currencies": {"1": [100, 40]}}
+    value, upd = N.grant(s, N.BC_REAL, 10)
+    assert value == 110 and s["currencies"] == {"1": [110, 50]} and "2" not in s["currencies"]
+    import pytest
+    with pytest.raises(ValueError):
+        N.set_value(s, N.BC_REAL, 5)

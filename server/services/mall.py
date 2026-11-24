@@ -5,12 +5,14 @@ _reset_type 限购次数的重置周期、_goods_box 内容（giftbox）、_curr
 客户端自己有这张表，服务器只告诉它「哪些商品现在有、已经买了几次」（同步 257：{"goods_dic": {行 id: {id, buy_times, handle_order, time_limit_starting_time}}}）。
 规则：
   - 有效 = 现在在时间窗内（日服最后几期的限时商品早就过期，不出现）+ 触发器条件满足（没有条件就一直有）。条件里用到服务器没有的状态（平台号、能量）当不满足。
-  - 付费：现金（0）和有偿 BC（2）标价的商品点一下直接获得，不扣任何东西（用户定，03 文档「付费功能免费」；有偿 BC 本来就不记账）；其余货币（BC、米拉、七曜石、友情点……）都是玩出来的，照扣（现有数据只有 1、2、16）。
+  - 付费：现金（0）标价的商品点一下直接获得，不扣任何东西（用户定，03 文档「付费功能免费」；现有数据里没有这样的行）。其余照扣：BC 先花无偿再花有偿，
+    有偿 BC（2）标价的只花有偿部分（有偿不够就买不了，客户端提示去充值；有偿 BC 靠商城的充值页得到，2026-11-24 用户定恢复有偿 / 无偿分开记账）；米拉、七曜石、友情点……都是玩出来的，照扣。
   - 限购：已买次数按 _reset_type 重置——100 每个业务日、301 每周（周四 06:00）；其余（0 一次性限购，302、305 限时商品）不重置。
     重置周期的对应是推断（表里的商品名「日替わり」「週替り」对得上，客户端不读这一列），做的时候没有别的依据。
   - 一次买 times 份（客户端只发 1），不能超过限购剩余；放得下才买（背包容量、角色栏同邮件）。
   - _holding_time（リクルートパック 120）：客户端按 time_limit_starting_time 倒计时，这里记第一次出现的时间（存档键 mall_start），不另外让商品过期（单位没查到）。
   - _bonus_mail_id 表里全是 0，不处理。
+BC 充值行（现金标价、_registration_id 是 local.bc.…，design/mall_charge.py 补的）：点一下得到有偿 BC（本金）和无偿 BC（附送），不扣钱（用户定）。
 存档键：mall_bought {商品行: [周期号, 已买份数]}、mall_start {商品行: 第一次出现的时间戳}。
 错误码（MallRpcErrno）：1026 同步错、1027 不在时间窗、1028 次数不对、1029 商品不对、1030 钱不够。
 """
@@ -25,7 +27,7 @@ from .role_instances import add_dupes, grant, slots_left
 from . import trigger as TR
 
 SUCCESS, SYNC_ERROR, ILLEGAL_PERIOD, ILLEGAL_TIMES, ILLEGAL_GOODS, CURRENCY_INSUFFICIENT, UNKNOWN = 1025, 1026, 1027, 1028, 1029, 1030, 65535
-MONEY, BC_REAL = 0, 2
+MONEY = 0
 RESET_DAILY, RESET_WEEKLY = 100, 301
 SAVE_KEYS = ("mall_bought", "mall_start")
 
@@ -107,11 +109,25 @@ def valid_goods(design, s, now, day):
 
 
 def _cost(row, times):
-    """要付的 [(货币种类, 数量)]。现金（0）和有偿 BC（2）免费获得；其余都是游戏里玩出来的货币（BC、米拉、七曜石、友情点……），照扣。"""
+    """要付的 [(货币种类, 数量)]。现金（0）免费获得；其余都照扣，有偿 BC（2）由货币服务只花有偿部分。"""
     kind = row["_currency_type"]
-    if kind in (MONEY, BC_REAL):
+    if kind == MONEY:
         return []
     return [(kind, row["_price"] * times)]
+
+
+def charge_of(row):
+    """BC 充值行（design/mall_charge.py 补的）：_registration_id 是 local.bc.<有偿本金>.<附送无偿>，返回 (本金, 附送)；别的行返回 None。"""
+    parts = str(row["_registration_id"]).split(".")
+    if row["_currency_type"] == MONEY and len(parts) == 4 and parts[:2] == ["local", "bc"] and parts[2].isdigit() and parts[3].isdigit():
+        return int(parts[2]), int(parts[3])
+    return None
+
+
+def _record(s, row_id, row, times, day):
+    book = dict(s.get("mall_bought") or {})
+    book[str(row_id)] = [period(row, day), bought(s, row, day) + times]
+    s["mall_bought"] = book
 
 
 def buy(design, s, row_id, times, now, day, rewards):
@@ -124,6 +140,12 @@ def buy(design, s, row_id, times, now, day, rewards):
     limit = row["_times_limited"]
     if times < 1 or (limit and bought(s, row, day) + times > limit):
         raise Refused(ILLEGAL_TIMES)
+    charge = charge_of(row)
+    if charge:                                                                         # 充值：本金记有偿 BC，附送记无偿 BC，不扣任何东西
+        updates = CUR.charge(s, charge[0] * times, charge[1] * times)[1]
+        _record(s, row_id, row, times, day)
+        return {"id": row_id, "changes": [], "updates": updates, "roles": [], "gave_roles": False,
+                "got": {"currency": {CUR.BC: sum(charge) * times}, "items": {}, "roles": {}}}
     costs = _cost(row, times)
     if costs and not CUR.can_pay(s, costs):
         raise Refused(CURRENCY_INSUFFICIENT)
@@ -156,7 +178,5 @@ def buy(design, s, row_id, times, now, day, rewards):
         if n > 0:
             add_dupes(s, rid, n)
         gave = True
-    book = dict(s.get("mall_bought") or {})
-    book[str(row_id)] = [period(row, day), bought(s, row, day) + times]
-    s["mall_bought"] = book
+    _record(s, row_id, row, times, day)
     return {"id": row_id, "changes": changes, "updates": updates, "roles": new, "gave_roles": gave, "got": got}

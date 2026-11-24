@@ -57,6 +57,8 @@ TABLES["mall"] = {r["_id"]: r for r in (
     goods(11, _goods_box=0, _price=1),                                                            # 没有内容的 BC 商品
     goods(12, _currency_type=32, _price=3),                                                       # 七曜石标价
     goods(13, _goods_box=302, _price=10),                                               # BC 标价的角色商品
+    goods(14, _currency_type=0, _price=480, _registration_id="local.bc.480.30", _goods_box=0),        # BC 充值行
+    goods(15, _currency_type=0, _registration_id="com.some.sdk.sku"),                                 # 普通现金行：登记号不是充值格式
 )}
 
 
@@ -80,7 +82,7 @@ def setup(**extra):
 def test_valid_goods_follow_time_window_and_trigger_and_record_the_first_time_seen():
     s = setup()
     data = M.valid_goods(Design(), s, NOW.timestamp(), DAY)["goods_dic"]
-    assert sorted(int(k) for k in data) == [1, 2, 3, 5, 9, 10, 11, 12, 13]              # 过期、未开始、没持有药、条件无法判断的不出现
+    assert sorted(int(k) for k in data) == [1, 2, 3, 5, 9, 10, 11, 12, 13, 14, 15]              # 过期、未开始、没持有药、条件无法判断的不出现
     assert data["10"]["time_limit_starting_time"] == int(NOW.timestamp()) and data["1"]["time_limit_starting_time"] == 0
     assert list(s["mall_start"]) == ["10"]                                              # 只记有 _holding_time 的
     later = M.valid_goods(Design(), s, NOW.timestamp() + 5000, DAY)["goods_dic"]
@@ -96,14 +98,18 @@ def test_window_end_minute_counts_and_time_zone_is_applied():
     assert M.in_window(utc, NOW.timestamp()) and not M.in_window(utc, NOW.timestamp() - 60)         # 差一分钟还没开始（时区被忽略的话这里会过）
 
 
-def test_bc_goods_charge_bc_paid_bc_goods_are_free_and_mira_goods_charge_mira():
-    s = setup()
-    r = M.buy(Design(), s, 1, 1, NOW.timestamp(), DAY, R_)
-    assert s["currencies"]["1"][0] == 450 and s["currencies"]["16"][0] == 1000 and r["updates"]
+def test_bc_goods_charge_free_bc_first_paid_bc_goods_only_paid_bc_and_mira_goods_charge_mira():
+    s = setup(currencies={"1": [500, 100], "16": [0, 0]})
+    r = M.buy(Design(), s, 1, 1, NOW.timestamp(), DAY, R_)                              # 50 BC：先花无偿
+    assert s["currencies"]["1"] == [450, 100] and s["currencies"]["16"][0] == 1000 and r["updates"]
     assert sum(x["a"] for x in s["items"].values()) == 2
-    s = setup()
-    M.buy(Design(), s, 2, 1, NOW.timestamp(), DAY, R_)
-    assert s["currencies"]["1"][0] == 500                                               # 有偿 BC 标价：不扣
+    s = setup(currencies={"1": [500, 400], "16": [0, 0]})
+    M.buy(Design(), s, 2, 1, NOW.timestamp(), DAY, R_)                                  # 有偿 BC 标价 360：只花有偿部分
+    assert s["currencies"]["1"] == [140, 40]
+    s = setup(currencies={"1": [500, 359], "16": [0, 0]})
+    with pytest.raises(M.Refused) as e:
+        M.buy(Design(), s, 2, 1, NOW.timestamp(), DAY, R_)                              # 有偿不够：无偿再多也不能付
+    assert e.value.errno == M.CURRENCY_INSUFFICIENT and s["currencies"]["1"] == [500, 359]
     s = setup(currencies={"1": [0, 0], "16": [100, 0]})
     M.buy(Design(), s, 3, 1, NOW.timestamp(), DAY, R_)
     assert s["currencies"]["16"][0] == 1000                                             # 付 100 米拉得 1000 米拉
@@ -121,7 +127,7 @@ def test_refusals_change_nothing():
 
 
 def test_limits_count_per_period_and_reset_daily_and_weekly():
-    s = setup()
+    s = setup(currencies={"1": [2000, 2000], "16": [0, 0]})
     M.buy(Design(), s, 2, 1, NOW.timestamp(), DAY, R_)
     with pytest.raises(M.Refused) as e:
         M.buy(Design(), s, 2, 1, NOW.timestamp(), DAY, R_)
@@ -174,7 +180,7 @@ def test_sync_reply_lists_the_valid_goods_in_the_client_json():
     out = call(s, N.SYNC)
     assert [(o.index, o.s32[0]) for o in out] == [(C_MALL, (257,))]
     data = json.loads(out[0].strs[0][0])["goods_dic"]
-    assert sorted(int(k) for k in data) == [1, 2, 3, 5, 9, 10, 11, 12, 13]
+    assert sorted(int(k) for k in data) == [1, 2, 3, 5, 9, 10, 11, 12, 13, 14, 15]
     assert data["1"] == {"id": 1, "buy_times": 0, "handle_order": 0, "time_limit_starting_time": 0}
     assert s["mall_start"]["10"] == int(NOW.timestamp())                                  # 第一次出现的时间进了存档
     assert [o.s32[0] for o in call(s, N.RECORD, [3])] == [(257,)]
@@ -211,3 +217,17 @@ def test_other_game_currencies_are_charged_like_bc_and_mira():
     s = setup(currencies={"1": [500, 0], "16": [0, 0], "32": [5, 0]})
     M.buy(Design(), s, 12, 1, NOW.timestamp(), DAY, R_)
     assert s["currencies"]["32"][0] == 2 and s["currencies"]["1"][0] == 500                             # 七曜石标价：扣七曜石，不碰 BC
+
+
+def test_charge_row_adds_paid_principal_and_free_bonus_without_a_goods_box_or_a_price():
+    s = setup(currencies={"1": [10, 0], "16": [0, 0]})
+    r = M.buy(Design(), s, 14, 1, NOW.timestamp(), DAY, R_)
+    assert s["currencies"]["1"] == [520, 480] and r["got"]["currency"] == {1: 510} and r["updates"]
+    assert s["mall_bought"]["14"][1] == 1
+    assert M.charge_of(TABLES["mall"][14]) == (480, 30) and M.charge_of(TABLES["mall"][15]) is None and M.charge_of(TABLES["mall"][1]) is None
+    M.buy(Design(), s, 14, 1, NOW.timestamp(), DAY, R_)                                               # 不限购：再点再得
+    assert s["currencies"]["1"] == [1030, 960]
+    s = setup(currencies={"1": [0, 0], "16": [0, 0]})
+    M.buy(Design(), s, 14, 1, NOW.timestamp(), DAY, R_)
+    M.buy(Design(), s, 2, 1, NOW.timestamp(), DAY, R_)                                                # 充值得到的有偿 BC 能付有偿 BC 标价的礼包（360）
+    assert s["currencies"]["1"] == [150, 120]

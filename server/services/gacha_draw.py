@@ -2,7 +2,7 @@
 概率在 services/gacha（概率池 draw、BOX 池 draw_box）；清单和同步数据在 services/gacha_pools。
 
 请求 u32 = [池, 抽法 A 单抽 / B 十连, 次数, 保底券类型, 自动补购, 引き直し]。
-抽法行（gacha_method）：_priceType 付什么（-1 BC、-2 抽卡券（物品 121）、-4 有偿 BC（离线不区分，同扣 BC）、正数 = 物品 id）、
+抽法行（gacha_method）：_priceType 付什么（-1 BC、-2 抽卡券（物品 121）、-4 有偿 BC（只花有偿部分，services/currency）、正数 = 物品 id）、
 _priceA / _numberA 单抽的价格和每次抽几个、_priceB / _numberB 十连的、_limitedGroupB 十连有限定格。
   - 池有第二个抽法（_gachaMethod2，如 30374 的 186 号券）：付得起就用它，付不起退回第一个（客户端 UpdateLotteryButton 同样选；旧实现实机核对过）。
   - 单抽按次数收（价格 × 次数 / _numberA，次数 1 – 50）；十连固定 _numberB 个、收 _priceB。_numberA 是 0 的池（30347）没有单抽。
@@ -72,15 +72,17 @@ def _method(design, s, box, kind, pulls, equipped):
 
 
 def _price_item(price_type):
-    """价格类型 → (货币, 物品)：-1 / -4 是 BC，-2 是抽卡券，正数是物品。"""
-    if price_type in (-1, -4):
+    """价格类型 → (货币, 物品)：-1 是 BC（先花无偿），-4 是有偿 BC，-2 是抽卡券，正数是物品。"""
+    if price_type == -1:
         return BC, None
+    if price_type == -4:
+        return CUR.BC_REAL, None
     return None, TICKET_ITEM if price_type == -2 else price_type
 
 
 def _affordable(s, price_type, amount, equipped):
     cur, item = _price_item(price_type)
-    return CUR.get(s, cur) >= amount if cur else B.count(s, item, equipped) >= amount
+    return CUR.can_pay(s, [(cur, amount)]) if cur else B.count(s, item, equipped) >= amount
 
 
 def draw(design, s, box_id, kind, number, now, day, rng=random, sp_ticket=0):

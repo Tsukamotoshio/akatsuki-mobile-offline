@@ -1,0 +1,110 @@
+"""BC 充值页：往客户端的商城表里补几行「现金标价、给 BC」的商品，放在「ブレイサーコイン」页签（商城的第一个页签 _tab 0，商店里 BC 旁边的チャージ打开的就是商城；页签里现有的 6 行是用 BC 换米拉）。
+
+为什么要补：日服手游的商城表里没有一行是用现金买 BC 的（现金标价的行一个都没有），原版的 BC 充值档位在客户端从应用商店的商品列表里取，
+设计表和服务器数据里都没有；wiki 也没有列档位。离线版没有应用商店，所以做一个本地的充值页：点一下直接得到 BC，不花钱（2026-11-24 用户定）。
+
+补出来的行（档位、数量、日元标价全部是**自定**，没有原版依据；要改只改下面的 TIERS，重跑本脚本）：
+  - 商城行 9001 起，页签 0、_currency_type 0（现金）、_price 是日元；_registration_id 写成 local.bc.<有偿本金>.<附送无偿>，服务器靠它认出这是充值行
+    （services/mall.charge_of），按本金记有偿 BC、附送记无偿 BC（services/currency.charge；规则来自游戏内文本：购买时的おまけ和游戏里得到的算无偿）；
+  - 礼盒行 9100001 起，内容是 BC 合计数（客户端显示用，服务器不靠它发）。
+写进 mall_JAPAN / giftbox_JAPAN 两张叠加表（客户端和服务器都把基础表和 _JAPAN 叠加表合并着读）。
+用法：python tools/jp_mobile/design/mall_charge.py --bundle <装着设计表的 design_bin_*.unity3d> --out <输出目录>
+  输出目录里得到打了补丁的设计包（放进设备 files/design/，同名替换）和 mall_JAPAN.json、giftbox_JAPAN.json（服务器读，放进 data/design/）。
+  **客户端的设计包和服务器的两个 JSON 必须成对装**：包里有这些行而服务器没有，买的时候服务器回「商品不对」；反过来客户端不认。
+  重复运行结果一样：上一次补的行（按行号段）先去掉再生成，对已经打过补丁的包重跑也一样。输入的包应该是设备上现在在用的那个（带着历史卡池补丁），不要用原版。
+"""
+import argparse
+import glob
+import json
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _sibling(name):
+    """同目录的 export.py / pack.py。不按包导入：tools/jp_mobile/design 这个名字会和旧实现的 design.py 撞（旧实现按顶层 design 找）。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("mall_charge_" + name, os.path.join(HERE, name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+export, pack = _sibling("export"), _sibling("pack")
+TAB = 0                                         # 商城的第一个页签「ブレイサーコイン」（_tab 0；_tab 1 是「ミラ」页）
+FIRST_ROW, FIRST_BOX, SPAN = 9001, 9100001, 99
+SORT_BASE = 1                                   # 页签里现有的行 _sort 是 103 – 108；补的用更小的号，排在前面还是后面要看客户端按哪个方向排（实机确认）
+ICON = 819                                      # 页签里现有行用的图标，没有 BC 专用图标的数据，借用
+REGISTRATION = "local.bc."
+# （日元标价, 有偿 BC 本金, 附送的无偿 BC）——自定
+TIERS = ((120, 120, 0), (480, 480, 30), (1000, 1000, 100), (3000, 3000, 400), (5000, 5000, 750), (10000, 10000, 2000))
+
+
+def mall_rows():
+    rows = []
+    for n, (yen, paid, bonus) in enumerate(TIERS):
+        desc = "有償ブレイサーコイン%d枚が手に入ります。" % paid
+        if bonus:
+            desc += "\nおまけとして無償ブレイサーコイン%d枚が付きます。" % bonus
+        rows.append({"_tab": TAB, "_sort": SORT_BASE + n, "_time_zone": 0, "_start_time": "", "_end_time": "", "_times_limited": 0, "_reset_type": 0,
+                     "_name": "ブレイサーコイン x %d" % (paid + bonus), "_goods_box": FIRST_BOX + n, "_currency_type": 0, "_price": yen,
+                     "_registration_id": "%s%d.%d" % (REGISTRATION, paid, bonus), "_bonus_mail_id": 0, "_tag_text": "おまけ+%d" % bonus if bonus else "",
+                     "_icon": ICON, "_desc": desc, "_banner": "", "_banner_ver": 0, "_trigger_id": 0, "_holding_time": 0, "_id": FIRST_ROW + n})
+    return rows
+
+
+def giftbox_rows(slots=25):
+    rows = []
+    for n, (_, paid, bonus) in enumerate(TIERS):
+        types, pids, amounts = [0] * slots, [0] * slots, [0] * slots
+        types[1], pids[1], amounts[1] = 1, 1, paid + bonus               # 货币 1 = BC
+        rows.append({"_typeData": types, "_pidData": pids, "_amountData": amounts, "_id": FIRST_BOX + n})
+    return rows
+
+
+def _keep(rows, first):
+    return [r for r in rows if not first <= r["_id"] <= first + SPAN]
+
+
+def build(bundle, out_dir):
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(HERE, "schema.json"), encoding="utf-8") as f:
+        schema = json.load(f)
+    import UnityPy
+    tables = {}
+    for o in UnityPy.load(bundle).objects:
+        if o.type.name == "TextAsset":
+            a = o.read()
+            if a.m_Name in ("mall_JAPAN", "giftbox_JAPAN"):
+                raw = a.m_Script.encode("utf-8", "surrogateescape") if isinstance(a.m_Script, str) else bytes(a.m_Script)
+                tables[a.m_Name] = export.read_table(raw, schema[a.m_Name])
+    if set(tables) != {"mall_JAPAN", "giftbox_JAPAN"}:
+        raise FileNotFoundError("%s 里没有 mall_JAPAN 和 giftbox_JAPAN" % bundle)
+    mall = _keep(tables["mall_JAPAN"], FIRST_ROW) + mall_rows()
+    boxes = _keep(tables["giftbox_JAPAN"], FIRST_BOX) + giftbox_rows()
+    pack.patch_bundle(bundle, os.path.join(out_dir, os.path.basename(bundle)), {"mall_JAPAN": mall, "giftbox_JAPAN": boxes})
+    for name, rows in (("mall_JAPAN", mall), ("giftbox_JAPAN", boxes)):
+        with open(os.path.join(out_dir, name + ".json"), "w", encoding="utf-8") as f:
+            json.dump(rows, f, ensure_ascii=False, separators=(",", ":"))
+    return mall
+
+
+def main():
+    ap = argparse.ArgumentParser(description="BC 充值页")
+    ap.add_argument("--bundle", required=True, help="design_bin_*.unity3d，或装着它的目录")
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    bundle = a.bundle
+    if os.path.isdir(bundle):
+        found = sorted(glob.glob(os.path.join(bundle, "design_bin_1_*.unity3d")))
+        if len(found) != 1:
+            raise SystemExit("目录里要有一个 design_bin_1_*.unity3d")
+        bundle = found[0]
+    added = build(bundle, a.out)
+    print("补了 %d 个充值档位 → %s" % (len(TIERS), a.out))
+    for r in added[-len(TIERS):]:
+        print("  ¥%-6d %s" % (r["_price"], r["_name"]))
+
+
+if __name__ == "__main__":
+    main()
