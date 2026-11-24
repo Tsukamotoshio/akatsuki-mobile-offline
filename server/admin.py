@@ -1,5 +1,6 @@
 """本机管理页（J8）：浏览器打开 http://127.0.0.1:<admin_port>/ ，用下拉菜单选哪些历史限定卡池开放，保存就写 config/schedule.json 的 gacha_limited；
-另有「历史活动关卡」一栏选开放哪一期训练活动（写 training_event：活动键 → 开放日，立即保存），大乱闘的当周轮换是自动的。
+另有「历史活动关卡」一栏选开放哪一期训练活动（写 training_event：活动键 → 开放日，立即保存），大乱闘的当周轮换是自动的；
+「活动副本」一栏勾选开放哪些一次性活动副本（写 event_dungeon），按星期轮换的秘境照原版排期表。两栏共用一个按原版档期筛选的日期范围。
 
 下拉菜单里是 services/gacha_catalog 的目录：每个组一行，带 UP 角色、属性 / 职业、日期、核对状态、封面图；
 上面一排筛选（UP 名字、属性、职业、池类型、核对状态、组号区间、合并 UP 相同的、隐藏多出来的）。
@@ -25,6 +26,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from .core.clock import business_day
 from .services import gacha_catalog as CATALOG
 from .services import gacha_pools as POOLS
+from .services import event_dungeon as ED
 from .services import schedule
 from .services import training_event as TE
 
@@ -37,7 +39,7 @@ BACKUP_NAME = re.compile(r"^(save|before_restore)_\d{8}_\d{6}\.json$")
 MAX_ROWS = 600
 MAX_BODY = 64 * 1024
 LOCAL = ("127.0.0.1", "localhost", "::1")
-POSTS = ("/api/active", "/api/events/active", "/api/saves/backup", "/api/saves/restore", "/api/restart")
+POSTS = ("/api/active", "/api/events/active", "/api/dungeons/active", "/api/saves/backup", "/api/saves/restore", "/api/restart")
 
 
 def _json_file(name):
@@ -180,7 +182,24 @@ class Events:
     def state(self):
         active = schedule.config()["training_event"]
         today = business_day(datetime.now(timezone.utc))                      # 游戏里的「今天」（日本时间 06:00 换日），开放日要和它比
-        return {"active": dict(active), "items": self.items(), "brawl_week": TE.brawl_week(today) + 1, "today": today.isoformat()}
+        return {"active": dict(active), "items": self.items(), "brawl_week": TE.brawl_week(today) + 1, "today": today.isoformat(),
+                "dungeons": self.dungeons()}
+
+    def dungeons(self):
+        """活动副本：一次性的候选（管理页勾选），带原版档期（cron 里的日期，没有就空）和开没开。按星期轮换的秘境不在这里。"""
+        dates = ED.original_dates(self.design)
+        active = set(schedule.config()["event_dungeon"])
+        return [{"id": row["_id"], "name": text, "start": dates.get(row["_id"], ("", ""))[0], "end": dates.get(row["_id"], ("", ""))[1],
+                 "active": row["_id"] in active} for row, text in ED.candidates(self.design)]
+
+    def save_dungeons(self, ids):
+        known = {row["_id"] for row, _ in ED.candidates(self.design)}
+        if not isinstance(ids, list) or any(isinstance(i, bool) or not isinstance(i, int) for i in ids):
+            raise ValueError("要整数副本号的列表")
+        bad = sorted(set(ids) - known - set(schedule.config()["event_dungeon"]))
+        if bad:
+            raise ValueError("不是可开放的活动副本：%s" % bad)
+        write_config(self.config_path, "event_dungeon", sorted(set(ids)))
 
     def save(self, active):
         known = TE.catalog(self.design).activities
@@ -312,6 +331,9 @@ def handler(pools, saves=None, restart=default_restart, supervised=None):
                 if path == "/api/active":
                     pools.save(body.get("active"))
                     return self._reply(200, pools.state())
+                if path == "/api/dungeons/active":
+                    events().save_dungeons(body.get("active"))
+                    return self._reply(200, events().state())
                 if path == "/api/events/active":
                     events().save(body.get("active"))
                     return self._reply(200, events().state())

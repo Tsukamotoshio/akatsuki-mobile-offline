@@ -99,7 +99,7 @@ def request(index, cmd, bucket, rng):
 
 
 def main(per_route):
-    design, rng = Design(), random.Random(1)
+    design = Design()
     with open(SAVE, encoding="utf-8") as f:
         save = json.load(f)
     router = Router()
@@ -116,6 +116,7 @@ def main(per_route):
     for index, cmd in sorted(router.routes(), key=lambda r: (names.get(r[0], ""), r[1])):
         name = "%s/%d" % (names.get(index, index), cmd)
         found = {}
+        rng = random.Random(name)                                  # 每条路由自己的随机序列：加了别的路由不影响这条
         for _ in range(per_route):
             session = copy.deepcopy(save)
             rpc = request(index, cmd, buckets.get(index, "u32"), rng)

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>卡池开放管理</title>
+<title>卡池和活动开放管理</title>
 <style>
   :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --mute:#667085; --line:#d9dde5; --accent:#2457d6; --ok:#177245; --warn:#b54708; --bad:#b42318; }
   @media (prefers-color-scheme: dark) { :root { --bg:#14171d; --card:#1d222b; --ink:#e7eaf0; --mute:#98a2b3; --line:#323a47; --accent:#7aa2ff; --ok:#5fd09a; --warn:#f0a35e; --bad:#ff8a80; } }
@@ -37,7 +37,7 @@
 </head>
 <body>
 <main>
-  <h1>卡池开放管理</h1>
+  <h1>卡池和活动开放管理</h1>
   <p class="hint">选哪些历史限定卡池开放。改动保存后，客户端重新登录才会拉到新的卡池清单。常驻池、故事池不在这里选。</p>
 
   <section>
@@ -69,6 +69,22 @@
       <div class="bar"><button id="add">开放这个池</button><span id="count" class="meta"></span></div>
     </div>
   </section>
+  <section>
+    <h2>活动档期筛选</h2>
+    <div class="filters">
+      <label>原版档期从<input id="ev-from" type="month"></label>
+      <label>到<input id="ev-to" type="month"></label>
+    </div>
+    <p class="meta" style="margin:0">只影响下面两栏的候选列表（按活动原来的开始日期），不影响已经开着的。</p>
+  </section>
+
+  <section>
+    <h2>活动副本</h2>
+    <p class="meta" style="margin:0 0 8px">挑战 → イベント探索里的一次性活动副本，勾上的开放。三种みっしぃ(LE)の秘境按原版排期按星期轮换、训练场每天开，不用在这里选。保存后客户端重新打开活动列表就能看到。</p>
+    <div id="dg-list" class="chips"></div>
+    <div class="bar" style="margin-top:10px"><button id="dg-save">保存</button><span id="dg-msg" class="meta"></span></div>
+  </section>
+
   <section>
     <h2>历史活动关卡</h2>
     <p class="meta" style="margin:0 0 8px">挑战 → 活动里过去的期间限定关卡。开放后一直开到你关掉；逐日放关的几期从开放日起按原来的间隔一天放一关。大乱闘每周四自动换到下一周的内容（现在是第 <span id="brawl">-</span> 周 / 共 5 周），不用在这里选。保存后在线的玩家下次换日（06:00）、重新登录的玩家马上看到。</p>
@@ -197,13 +213,22 @@ $('saves').addEventListener('click', async e => {
 });
 initServerBox();
 
-let evState = {active: {}, items: []};
+let evState = {active: {}, items: [], dungeons: []};
 function evLabel(it) { return (it.book === 2 ? '[大乱闘] ' : '') + it.name + ' · ' + it.start + ' – ' + it.end + ' · ' + it.stages + ' 关' + (it.days ? '（逐日放 ' + it.days + ' 天）' : '') + ' · ' + it.key; }
+function inRange(start) {
+  const from = $('ev-from').value, to = $('ev-to').value, m = (start || '').slice(0, 7);
+  return (!from || (m && m >= from)) && (!to || (m && m <= to));
+}
+function drawDungeons() {
+  const shown = evState.dungeons.filter(d => d.active || inRange(d.start));
+  $('dg-list').innerHTML = shown.length ? shown.map(d => '<label class="chip" style="flex-direction:row;color:var(--ink);font-size:14px"><input type="checkbox" data-dg="' + d.id + '"' + (d.active ? ' checked' : '') + '><div class="t"><b>' + esc(d.name) + '</b> <span class="meta">' + d.id + ' · ' + (d.start ? d.start + ' – ' + d.end : '原版档期不明') + '</span></div></label>').join('') : '<span class="meta">这个档期范围里没有活动副本</span>';
+}
 function drawEvents() {
+  drawDungeons();
   const names = Object.fromEntries(evState.items.map(it => [it.key, it]));
   const keys = Object.keys(evState.active);
   $('ev-active').innerHTML = keys.length ? keys.map(k => '<div class="chip"><div class="t"><b>' + esc(names[k] ? names[k].name : k) + '</b> <span class="meta">' + esc(k) + ' · 从 ' + esc(evState.active[k]) + ' 开放</span></div><button class="plain" data-evdel="' + esc(k) + '">关闭</button></div>').join('') : '<span class="meta">没有开放的历史活动关卡</span>';
-  $('ev-pick').innerHTML = evState.items.map(it => '<option value="' + esc(it.key) + '">' + esc(evLabel(it)) + (evState.active[it.key] ? '  ✓ 已开放' : '') + '</option>').join('');
+  $('ev-pick').innerHTML = evState.items.filter(it => inRange(it.start)).map(it => '<option value="' + esc(it.key) + '">' + esc(evLabel(it)) + (evState.active[it.key] ? '  ✓ 已开放' : '') + '</option>').join('');
   $('brawl').textContent = evState.brawl_week;
 }
 async function saveEvents(active) {
@@ -212,6 +237,12 @@ async function saveEvents(active) {
 }
 $('ev-add').onclick = () => { const k = $('ev-pick').value; if (k && $('ev-date').value) saveEvents(Object.assign({}, evState.active, {[k]: $('ev-date').value})); else $('ev-msg').textContent = '先选活动和开放日'; };
 $('ev-active').addEventListener('click', e => { const k = e.target.dataset.evdel; if (k) { const a = Object.assign({}, evState.active); delete a[k]; saveEvents(a); } });
+$('ev-from').addEventListener('input', drawEvents); $('ev-to').addEventListener('input', drawEvents);
+$('dg-save').onclick = async () => {
+  const ids = [...document.querySelectorAll('[data-dg]')].filter(x => x.checked).map(x => +x.dataset.dg);   // 开着的总在列表里（不受筛选影响），所以列表就是全部
+  try { evState = await post('/api/dungeons/active', {active: ids}); drawEvents(); $('dg-msg').textContent = '已保存'; $('dg-msg').className = 'meta st-full'; }
+  catch (e) { $('dg-msg').textContent = e.message; $('dg-msg').className = 'meta st-none'; }
+};
 fetch('/api/events').then(r => r.json()).then(s => { evState = s; $('ev-date').value = s.today; drawEvents(); });
 </script>
 </body>

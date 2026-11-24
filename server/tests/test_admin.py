@@ -208,11 +208,17 @@ class EventsDesign:
             3: {"_id": 3, "_book": 3, "_chapter": 6, "_chapterStr": 101, "_dateStart": "202009151100", "_dateEnd": "202009301100"}}
     TEXT = {100: {"_id": 100, "_text": "桜まつり"}, 101: {"_id": 101, "_text": "字符串编号错误。我是来自字符串表的错误讯息"}}
 
+    DUNGEONS = {1001: {"_id": 1001, "_instanceId": 1001, "_passLimit": "-1", "_bannerSortOrder": 99},
+                1006: {"_id": 1006, "_instanceId": 1006, "_passLimit": "2", "_bannerSortOrder": 99}}
+    CRON = {0: {"_action": 3, "_intargs": [1001, 17, 0, 0], "_wday": "", "_year": "2019", "_month": "10", "_day": "24"}}
+
     def table(self, name):
-        return self.ROWS if name == "training_event" else {}
+        return {"training_event": self.ROWS, "event_dungeon": self.DUNGEONS, "cron": self.CRON}.get(name, {})
 
     def row(self, name, rid):
-        return self.TEXT.get(rid) if name == "text_jp" else None
+        if name == "dgn_instance_info":
+            return {"_instNameId": 200 + rid - 1000}
+        return {**self.TEXT, 201: {"_text": "執行者の栄光"}, 206: {"_text": "白の姫救出大作戦"}}.get(rid) if name == "text_jp" else None
 
 
 def test_events_lists_activities_with_names_and_saves_open_days_keeping_other_keys():
@@ -253,3 +259,20 @@ def test_events_http_get_and_post_are_local_json_only():
                 assert e.value.code == 400
             finally:
                 server.shutdown()
+
+
+def test_dungeons_list_candidates_with_original_dates_and_save_keeps_other_keys():
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = os.path.join(tmp, "schedule.json")
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"gacha_limited": [7], "event_dungeon": [1001]}, f)
+        events = admin.Events(EventsDesign(), cfg)
+        with isolated(cfg):
+            assert events.dungeons() == [{"id": 1001, "name": "執行者の栄光", "start": "2019-10-24", "end": "2019-10-24", "active": True},
+                                         {"id": 1006, "name": "白の姫救出大作戦", "start": "", "end": "", "active": False}]
+            events.save_dungeons([1006])
+            assert json.load(open(cfg, encoding="utf-8")) == {"gacha_limited": [7], "event_dungeon": [1006]}
+            assert [d["active"] for d in events.state()["dungeons"]] == [False, True]
+            for bad in ([9999], ["1001"], [True], None):
+                with pytest.raises(ValueError):
+                    events.save_dungeons(bad)

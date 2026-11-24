@@ -23,7 +23,7 @@ CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.pa
                            "config", "schedule.json")
 DEFAULTS = {
     "gacha_limited": [30471],     # 激活的限定卡池（gacha_box 的 id）；默认是停服前最后一期
-    "event_dungeon": [],          # 激活的一次性活动副本（event_dungeon 的 id）；按星期轮换的秘境不用选
+    "event_dungeon": [],          # 开着的一次性活动副本（event_dungeon 的 id）：默认不开（手册 E.1：wiki 只列了训练场和三种秘境，其余等用户在管理页开）；按星期轮换的不用选
     "training_event": {},          # 开放的历史活动关卡 {"书-章[#第几次]": "开放日 YYYY-MM-DD"}（services/training_event.catalog 的键）
     "campaign": [],               # 生效的每周活动加成（名字由用到它的模块定，见手册 F.3）
 }
@@ -100,7 +100,7 @@ def open_towers(design, day: date):
     return sorted(out)
 
 
-def _weekly_dungeons(design):
+def weekly_dungeons(design):
     """{活动副本 id: 开放的星期集合}：cron 里按星期写了每日重置的那几个（三种秘境、每天开的训练场）。"""
     return {r["_intargs"][0]: _wdays(r) for r in design.table("cron").values()
             if r["_action"] == ACT_DUNGEON and r["_intargs"][1] == OP_DAILY_RESET and r["_wday"]}
@@ -110,7 +110,7 @@ def is_active(design, kind, rid, day: date) -> bool:
     """限时内容开没开。kind：gacha_limited / event_dungeon / training_event。
     活动副本里按星期轮换的照 cron 表，其余都看配置里选没选。"""
     if kind == "event_dungeon":
-        weekly = _weekly_dungeons(design)
+        weekly = weekly_dungeons(design)
         if rid in weekly:
             return weekday(day) in weekly[rid]
     return rid in config()[kind]

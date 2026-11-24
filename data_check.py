@@ -9,6 +9,8 @@
     列出 (类别, 稀有度, 初始回数) 的分布，和 wiki 对（白 −1、绿 3、蓝紫 2、橙 1、饰品 −1）。
   导力器：每个槽的开槽、强化费用行在 cost 表；连线引用的槽号在 1 – 6。
   石英：升级的下一级是存在的石英物品、费用行在 cost 表。
+  活动副本：会出现在列表里的副本（按星期轮换的、可选的一次性活动）都配了难度（services/event_dungeon.SECTIONS），
+    难度个数等于 _passLimit 的个数（客户端按下标同时取两边，少了越界），配的 section 在 dgn_section_info 里。
 
 用法：python tools/jp_mobile/data_check.py      有问题时列出（每类给一个例子）并以 1 退出
 """
@@ -19,6 +21,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from server.data import Design                                   # noqa: E402
+from server.services import event_dungeon as ED                  # noqa: E402
+from server.services import schedule                             # noqa: E402
 from server.services.equipment import Wear                       # noqa: E402
 from server.services.orbment import Orbments                     # noqa: E402
 from server.services.role_data import RoleData                   # noqa: E402
@@ -103,12 +107,29 @@ def check_orbments(d):
     return len(d.table("orbment")), len(quartz_items)
 
 
+def check_event_dungeons(d):
+    by_instance = {row["_instanceId"]: row["_id"] for row in d.table("event_dungeon").values()}
+    shown = (set(schedule.weekly_dungeons(d)) | {row["_id"] for row, _ in ED.candidates(d)} | set(schedule.config()["event_dungeon"])
+             | {by_instance.get(inst, -inst) for inst in ED.SECTIONS})                # 配了难度的也查（教学用的ジオフロント）
+    for eid in sorted(shown):
+        row = d.row("event_dungeon", eid)
+        secs = ED.SECTIONS.get(row["_instanceId"]) if row else None
+        if not secs:
+            problem("会列出的活动副本没有配难度", eid)
+        elif len(secs) != len(ED.limits(row)):
+            problem("活动副本的难度个数和 _passLimit 个数不同", eid)
+        elif any(d.row("dgn_section_info", s) is None for s in secs):
+            problem("活动副本配的 section 不存在", eid)
+    return len(shown)
+
+
 def main():
     d = Design()
+    dungeons = check_event_dungeons(d)
     roles = check_roles(d, random.Random(1))
     gear, spread = check_equipment(d)
     orbs, quartz = check_orbments(d)
-    print("玩家角色 %d、装备物品 %d、导力器 %d、石英 %d" % (roles, gear, orbs, quartz))
+    print("玩家角色 %d、装备物品 %d、导力器 %d、石英 %d、活动副本 %d" % (roles, gear, orbs, quartz, dungeons))
     print("装備回数分布（物品类别, 稀有度, 初始回数）：")
     for key, n in sorted(spread.items()):
         print("  %s × %d" % (key, n))

@@ -54,11 +54,12 @@ def test_is_active_uses_cron_for_rotations_and_config_for_the_rest(tmp_path, mon
     d = Design()
     assert schedule.is_active(d, "event_dungeon", 1003, SUN) and not schedule.is_active(d, "event_dungeon", 1003, TUE)
     assert schedule.is_active(d, "event_dungeon", 101, TUE)
-    assert not schedule.is_active(d, "event_dungeon", 1001, SUN)   # 一次性的：没选就不开
+    assert not schedule.is_active(d, "event_dungeon", 1001, SUN)   # 一次性的：没选就不开（手册 E.1）
     assert schedule.is_active(d, "gacha_limited", 30471, SUN) and not schedule.campaign("材料探索地次数")   # 默认值
 
     (tmp_path / "schedule.json").write_text(json.dumps({"event_dungeon": [1001], "campaign": ["x"]}), encoding="utf-8")
     assert schedule.is_active(d, "event_dungeon", 1001, TUE) and schedule.campaign("x")
+    assert not schedule.is_active(d, "event_dungeon", 1002, TUE)   # 配置里写了就只开写了的
     assert schedule.is_active(d, "gacha_limited", 30471, SUN)      # 文件里没写的项用默认值
     assert not schedule.is_active(d, "event_dungeon", 1003, TUE)   # 轮换的秘境不受配置影响
 
