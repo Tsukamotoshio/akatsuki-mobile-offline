@@ -24,7 +24,7 @@ KEY = 8018
 
 def row(te, **kw):
     r = {"_id": te, "_book": 1, "_type": 1, "_quest": 0, "_trigger": 0, "_action": 5001, "_ap": 5, "_dailyTimes": -1, "_cStage": 0, "_cTrigger": 0, "_weekday": "",
-         "_dateStart": "", "_dateEnd": "", "_dateTimeZone": 9, "_consumItem": 0}
+         "_dateStart": "", "_dateEnd": "", "_dateTimeZone": 9, "_consumItem": 0, "_closeRush": False, "_stageAchv": [0, 0, 0], "_rushGift": 0, "_rewardExp": 0}
     r.update(kw)
     return r
 
@@ -40,7 +40,7 @@ TABLES = {
     "trigger": {900: {**ITEMS_OFF, "_cItemEnabled": True, "_cItem1Id": KEY, "_cItem1Cmp": 1, "_cItem1Val": 1, "_id": 900}},
     "energy": {t: {"_energyDefault": d, "_energyCapDefault": c, "_energyAutoFillType": 0, "_energyAutoFillParam": p}
                for t, (d, c, p) in {1: (40, 40, "360"), 16: (8, 8, "3600"), 17: (3, 3, "3600"), 256: (3, 3, "21600"), 4096: (10, 10, "900")}.items()},
-    "item": {KEY: {"_class": 2, "_setting": 14, "_storage_stack": 99}},
+    "item": {KEY: {"_class": 2, "_setting": 14, "_storage_stack": 99}, TE.RUSH_ITEM: {"_class": 2, "_setting": 14, "_storage_stack": 999}},
 }
 
 
@@ -104,10 +104,10 @@ def test_tutorial_runs_after_the_reply_is_queued():
     assert ran == [1] and len(out) == 1
 
 
-def test_sync_and_execute_are_the_taken_over_routes():
+def test_sync_execute_and_rush_are_the_taken_over_routes():
     router = Router()
     N.register(router)
-    assert sorted(c for i, c in router.routes() if i == S_TRAINING_EVENT) == [1, 2]
+    assert sorted(c for i, c in router.routes() if i == S_TRAINING_EVENT) == [1, 2, 4]      # Purchase 3 客户端不会发（_extraResetType 全是 0），留给旧实现
 
 
 def stage_state(**extra):
@@ -374,3 +374,89 @@ def test_execute_on_a_chest_stage_replies_cleared_and_never_starts_the_old_battl
     out = execute(s, 25, calls)
     assert [o.u32[0] for o in out] == [(513,), (18,)] and out[-1].u32 == ((18,), (0, 25, 1, 1))      # 货币更新、应答 [0, 关卡, 次数, 通关标记 1]
     assert calls == ["enter"] and s["training_cleared"] == {"25": 1} and s["currencies"]["16"] == [50, 0]
+
+
+RUSH_GIFT = 5100
+
+
+def rush_setup(**stage_kw):
+    TABLES["giftbox"] = {RUSH_GIFT: {"_typeData": [1], "_pidData": [16], "_amountData": [100], "_id": RUSH_GIFT}}
+    TABLES["itemdrop"] = {}
+    TABLES["training_event"][40] = row(40, **{"_ap": 5, "_rushGift": RUSH_GIFT, "_stageAchv": [901, 902, 0], "_rewardExp": 50, "_dailyTimes": 5, **stage_kw})
+    return stage_state(items={str(TE.RUSH_ITEM): {"slot": 1, "a": 5}}, training_cleared={"40": 1}, achievements={"901": 1, "902": 1},
+                       qb_entrance={"40": 1})
+
+
+def do_rush(s, times, te=40):
+    from server.services.rewards import Rewards
+    return TE.rush(D, s, EN.Rules(D), Rewards(TABLES["giftbox"], TABLES["itemdrop"]), te, times, NOW_TS)
+
+
+def test_rush_runs_the_stage_several_times_for_tickets_ap_and_one_gift_roll_each():
+    s = rush_setup()
+    r = do_rush(s, 3)
+    assert r["got"] == {"currency": {16: 300}, "items": {}} and r["exp"] == 150 and r["entrance"] == 4 and s["qb_entrance"] == {"40": 4}
+    assert s["items"][str(TE.RUSH_ITEM)]["a"] == 2                                          # 自動訓練チケット 每回 1 张
+    assert EN.get(s, EN.Rules(D), EN.ACTION, NOW_TS) == 25                                  # 40 − 5 × 3
+    assert s["currencies"]["16"] == [300, 0] and r["updates"] and r["changes"] and r["ap_updates"]
+
+
+def test_rush_refuses_what_the_client_would_not_offer_and_changes_nothing_that_matters():
+    for kw, times, mutate, why in [({}, 0, None, "回数"), ({}, 11, None, "回数"), ({"_closeRush": True}, 1, None, "不能扫荡"), ({"_rushGift": 0}, 1, None, "不能扫荡"),
+                                   ({"_type": 2}, 1, None, "不能扫荡"),
+                                   ({}, 5, None, "次数"),                                                # 今天剩 4 次，要 5 回
+                                   ({}, 1, lambda s: s["achievements"].pop("902"), "评价星"),
+                                   ({}, 1, lambda s: s.pop("training_cleared"), "评价星"),               # 没通关过
+                                   ({}, 1, lambda s: s["items"].clear(), "チケット"),                    # 没有自動訓練チケット
+                                   ({}, 3, lambda s: s["items"][str(TE.RUSH_ITEM)].update(a=2), "チケット"),
+                                   ({"_ap": 50}, 1, None, "AP")]:
+        s = rush_setup(**kw)
+        if mutate:
+            mutate(s)
+        with pytest.raises(TE.Refused, match=why):
+            do_rush(s, times)
+
+
+def test_rush_accepts_the_edges_exactly_at_the_daily_limit_and_ten_runs_when_unlimited():
+    s = rush_setup()
+    assert do_rush(s, 4)["entrance"] == 5                                                   # 已进 1 次 + 4 = 限额 5
+    s = rush_setup(_dailyTimes=-1, _ap=0)
+    s["items"][str(TE.RUSH_ITEM)]["a"] = 10
+    r = do_rush(s, 10)
+    assert r["got"]["currency"] == {16: 1000} and r["entrance"] == 11 and str(TE.RUSH_ITEM) not in s["items"]      # 票用光，记录没了
+
+
+def test_rush_with_a_full_bag_replies_the_error_and_leaves_the_whole_save_untouched(monkeypatch):
+    import copy
+    s = rush_setup()
+    monkeypatch.setattr(TE, "bag_fits", lambda *a, **k: False)                              # AP、票这时已经在工作副本里扣了
+    before = copy.deepcopy(s)
+    out = rush_route(s, 40, 2)
+    assert [o.index for o in out] == [C_TRAINING_EVENT] and out[0].u32 == ((20,), (20,))     # 只回错误：没有背包、AP 推送
+    assert s == before
+
+
+def rush_route(session, te, times, calls=None):
+    router = Router()
+    N.register(router)
+    calls = calls if calls is not None else []
+    legacy = {"training_enter": lambda: calls.append("enter"), "training_rushed": lambda *a: calls.append(("rushed",) + a)}
+    ctx = Ctx(FixedClock(NOW), session, design=D, legacy=legacy)
+    return router.dispatch(ctx, Rpc.make(S_TRAINING_EVENT, u32=[[4], [te, times]], u64=[[9]]))
+
+
+def test_rush_route_replies_the_five_ints_and_the_gift_json_then_asks_the_old_code_for_exp_and_counters():
+    s = rush_setup()
+    calls = []
+    out = rush_route(s, 40, 2, calls)
+    assert [o.index for o in out][-1] == C_TRAINING_EVENT and out[-1].u32 == ((20,), (0, 40, 100, 3, 0)) and out[-1].u64 == ((9,),)
+    assert json.loads(out[-1].strs[0][0]) == {"currency": {"16": 200}, "item": {}, "role": {}}      # 三个键都要有，客户端的报告界面不认缺键
+    assert calls == ["enter", ("rushed", 40, 2, 100)] and s["qb_entrance"] == {"40": 3}
+
+
+def test_rush_route_replies_the_error_and_changes_nothing_when_refused():
+    s = rush_setup(_closeRush=True)
+    calls = []
+    out = rush_route(s, 40, 1, calls)
+    assert [o.u32 for o in out] == [((20,), (20,))] and out[0].u64 == ((9,),)
+    assert calls == ["enter"] and s["qb_entrance"] == {"40": 1} and s["items"][str(TE.RUSH_ITEM)]["a"] == 5

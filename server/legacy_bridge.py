@@ -930,6 +930,7 @@ class LegacyConn(GS.Conn):
             "training_tutorial": self._training_tutorial,
             "training_prepare": self._training_prepare,
             "training_run": self._training_run,
+            "training_rushed": self._training_rushed,
             "quartz_upgraded": lambda: self._achv(("bump", "cum_quartz"), ("on_daily", "d_quartz")),
             "slot_unlocked": lambda: self._achv(("bump", "cum_slot_open"),),
         }
@@ -941,6 +942,28 @@ class LegacyConn(GS.Conn):
         T._flush_pending(self)
         if T._rollover_daily(self):
             Q.persist(self)
+
+    def _training_rushed(self, te, times, exp):
+        """扫荡（新模块已经发完奖励、扣完东西）之后旧实现要做的：分队经验和等级推送、通关计数（戦闘訓練 3471 系 / 週間 9212 等，扫荡也算通关，每回一次）。
+        旧实现原来就是这么做的；每一项出错只记日志，不影响别的。"""
+        import achv
+        import leveling
+        import quests as Q
+        import training as T
+        row = T.stage(te) or {}
+        try:
+            if exp:
+                leveling.add_xp(self, exp)
+                leveling.push_update(self)
+        except Exception:
+            log.exception("扫荡 %s 的分队经验发放失败", te)
+        for _ in range(times):
+            try:
+                achv.on_battle_clear(self)
+                achv.on_training_clear(self, row)
+            except Exception:
+                log.exception("扫荡 %s 的成就计数失败", te)
+        Q.persist(self)
 
     def _training_tutorial(self):
         """面板打开后战斗训练教学（9021 选关）的点火；幂等，条件没到自己跳过。"""

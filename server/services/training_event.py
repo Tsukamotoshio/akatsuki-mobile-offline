@@ -28,7 +28,8 @@ from .gacha_pools import QuestView
 
 SAVE_KEYS = ("training_cleared", "qb_entrance", "qb_purchase")
 KEYS = (*SAVE_KEYS, *EN.KEYS, "items", "item_slot_next", "currencies")
-READ = ("quests", "player_lv", "orbments", "backpack_buys")             # backpack_buys：背包变化推送里算容量要读
+READ = ("quests", "player_lv", "orbments", "backpack_buys", "achievements")             # backpack_buys：背包变化推送里算容量要读；achievements：扫荡要看评价星达成了没有
+RUSH_ITEM, RUSH_MAX = 98, 10                                              # TrainingEventRushDefine：自動訓練チケット（物品 98）每回 1 张，一次 1 – 10 回
 JST_HOURS, RESET_HOURS = 9, 6
 
 
@@ -124,22 +125,64 @@ def startable(design, s, te, now_ts):
     return row
 
 
-def enter(design, s, rules, row, te, now_ts):
-    """进关的花费和记账：AP（_ap）、入场道具（_consumItem：客户端挑战按钮要持有数不为 0 才放行，扣几个读不出来，这里扣 1 个，头目波可能是 2 个，没核实）、今天的进入次数 +1。不行抛 Refused，s 可能改了一半，调用方丢弃整份工作副本。
+def enter(design, s, rules, row, te, now_ts, times=1):
+    """进关的花费和记账：AP（_ap）、入场道具（_consumItem：客户端挑战按钮要持有数不为 0 才放行，扣几个读不出来，这里每回扣 1 个，头目波可能是 2 个，没核实）、今天的进入次数加一次
+    （扫荡一次进 times 回，都乘 times）。不行抛 Refused，s 可能改了一半，调用方丢弃整份工作副本。
     返回 {"ap_updates": [AP 更新 JSON], "changes": [背包变化]}。"""
     ap_updates, changes = [], []
     if row["_ap"] > 0:
-        if EN.get(s, rules, EN.ACTION, now_ts) < row["_ap"]:
+        if EN.get(s, rules, EN.ACTION, now_ts) < row["_ap"] * times:
             raise Refused("AP 不够")
-        ap_updates = EN.spend(s, rules, EN.ACTION, row["_ap"], now_ts)[1]
+        ap_updates = EN.spend(s, rules, EN.ACTION, row["_ap"] * times, now_ts)[1]
     if row["_consumItem"]:
-        ok, changes = B.take(s, row["_consumItem"], 1, B.equipped_slots(s.get("orbments")))
+        ok, changes = B.take(s, row["_consumItem"], times, B.equipped_slots(s.get("orbments")))
         if not ok:
             raise Refused("缺少入场道具")
     entrance = dict(s.get("qb_entrance") or {})
-    entrance[str(int(te))] = int(entrance.get(str(int(te))) or 0) + 1
+    entrance[str(int(te))] = int(entrance.get(str(int(te))) or 0) + times
     s["qb_entrance"] = entrance
     return {"ap_updates": ap_updates, "changes": changes}
+
+
+def rush(design, s, rules, rewards, te, times, now_ts):
+    """扫荡（自動訓練）：战斗关通关、评价星全部达成之后，不开战，一次 times 回（1 – 10）直接拿奖励。
+    客户端的按钮只在表里有评价星（_stageAchv）、有 _rushGift、_closeRush 不为真时出现，扣的东西也由它先检查：AP 和入场道具各乘回数，自動訓練チケット 每回 1 张。
+    服务器再核一遍：能进（startable）、今天剩的次数够 times 回、通关过且评价星都拿到（星是旧实现的判法，客户端有没有这条没核对）。
+    每回 _rushGift 抽一次（池子是随机的），分队经验 _rewardExp 每回一份；放不下就拒绝（抛 Refused，s 可能改了一半，调用方丢弃整份工作副本）。
+    旧实现的扫荡还会发奖励编辑器的追加奖励、说明文食材、礼盒缺失时退回 _rewardType，这里都不做：表里可扫荡的 2121 关礼盒都在、都有内容、没有食材关；
+    奖励编辑器是原作者的功能，战斗通关走旧代码还发，扫荡不发（要接的话在桥的 training_rushed 里补）。
+    返回 {"ap_updates", "changes", "updates": 货币更新, "got": 得到的东西, "exp": 总分队经验, "entrance": 现在的进入次数}。"""
+    row = startable(design, s, te, now_ts)
+    if not 1 <= times <= RUSH_MAX:
+        raise Refused("回数不对")
+    if row["_type"] != 1 or row["_closeRush"] or not row["_rushGift"]:
+        raise Refused("这关不能扫荡")
+    if row["_dailyTimes"] > 0 and int((s.get("qb_entrance") or {}).get(str(int(te))) or 0) + times > row["_dailyTimes"]:
+        raise Refused("今天的次数不够")
+    stars = [a for a in row["_stageAchv"] if a]
+    if not cleared(design, s, te) or not all(str(a) in (s.get("achievements") or {}) for a in stars):
+        raise Refused("评价星还没拿齐")
+    spent = enter(design, s, rules, row, te, now_ts, times)
+    equipped = B.equipped_slots(s.get("orbments"))
+    ok, changes = B.take(s, RUSH_ITEM, times, equipped)
+    if not ok:
+        raise Refused("自動訓練チケット不够")
+    got = {"currency": {}, "items": {}}
+    for _ in range(times):
+        part = rewards.resolve(row["_rushGift"], force=1) or {}
+        for kind in got:
+            for k, v in (part.get(kind) or {}).items():
+                got[kind][k] = got[kind].get(k, 0) + v
+    if not bag_fits(design, s, got["items"], equipped):
+        raise Refused("背包放不下")
+    updates = []
+    for t, n in sorted(got["currency"].items()):
+        updates += CUR.grant(s, t, n)[1]
+    bag = B.Rules(design)
+    for iid, n in sorted(got["items"].items()):
+        changes += B.grant(s, bag, iid, n, False, None, equipped)
+    return {"ap_updates": spent["ap_updates"], "changes": spent["changes"] + changes, "updates": updates, "got": got,
+            "exp": row["_rewardExp"] * times, "entrance": int(s["qb_entrance"][str(int(te))])}
 
 
 def open_chest(design, s, te, rewards):
