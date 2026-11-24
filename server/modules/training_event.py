@@ -3,19 +3,27 @@
 上行 PlayerTrainingEventServerCmd(uint cmd, ulong id, List<uint>)：1 Sync、2 Execute [关卡]、3 Purchase [购买组]、4 Rush [关卡, 次数]（手游版的 Execute 只带关卡号，PC 版多一个）。
 下行 17 Sync、18 Execute、19 Purchase、20 Rush、21 BattleEnd、22 Activate、23 Inactivate；第一个整数是错误码（0 成功）。
 
-已接管：Sync 1（T1）。Execute / Purchase / Rush 还在旧实现（T2–T4）：开战、扣 AP、发奖励、结算任务都在旧代码里。
+已接管：Sync 1（T1）、Execute 2（T2）。Purchase / Rush 还在旧实现（T4）；胜利后的奖励、记通关、结算任务还在旧代码（T3）。
+Execute：按客户端的规则校验（services/training_event.startable），再扣 AP / 入场道具、记进入次数，应答 18 [0, 关卡, 今天的进入次数, 通关标记]
+（反汇编 HandleExecuteReplyCmd：第三个整数直接写进客户端的 entrance，第四个不为 0 就把这一关记进 reward；旧实现只回两个，客户端读第三个时越界报「event execution error」。
+战斗关打赢才算通关，所以现在通关标记给 0，不用战斗的关（宝箱）T3 再给）；然后由旧代码接任务、开战
+（provider training_prepare 在拼完应答之后、training_run 在应答之后；这两个都是旧代码直接改状态，所以排在所有可能出错的步骤后面；开战失败只记日志，这时 AP 已经扣了，和旧实现一样没法回退）。失败应答 18 [18]。
 Sync：进面板要先做旧实现一直在这里做的几件事：结算上一场战斗挂起的奖励、每日次数复位（provider training_enter，应答要看到它们改完的状态），
 应答之后点火战斗训练教学（provider training_tutorial，用 ctx.defer：它出错只记日志，不能让同步没有应答、面板转圈）。
 training_cleared 只有这里读，写入的是桥（legacy_bridge.install_training，胜利收尾时记）；路由里不要写它。
 """
 import json
+import logging
 
-from ..ids import C_TRAINING_EVENT, S_TRAINING_EVENT
+from ..ids import C_BACKPACK, C_ENERGY, C_TRAINING_EVENT, S_TRAINING_EVENT
 from ..proto import MODULES
+from ..services import bag as B
+from ..services import energy as EN
 from ..services import training_event as TE
 
 M = MODULES["training_event"]
 SAVE_KEYS = TE.SAVE_KEYS
+log = logging.getLogger(__name__)
 
 
 def register(router):
@@ -24,10 +32,37 @@ def register(router):
         rid = rpc.u64[0][0] if rpc.u64 and rpc.u64[0] else 0
         ctx.legacy["training_enter"]()                                      # 旧代码直接改会话状态，先做完再取副本
         work = ctx.work(SAVE_KEYS, read=TE.READ)
-        ctx.send(C_TRAINING_EVENT, u32=[[M.down["Sync"]], [0, 0]], u64=[[rid]],
+        ctx.send(C_TRAINING_EVENT, u32=[[M.down["Sync"]], [0, TE.panel_seconds(ctx.clock.now().timestamp())]], u64=[[rid]],
                  strs=[[json.dumps(TE.sync_data(work), separators=(",", ":"))]])
 
         def tutorial():
             ctx.legacy["training_tutorial"]()
             return []
         ctx.defer(tutorial)
+
+    @router.route(S_TRAINING_EVENT, M.up["Execute"])
+    def execute(ctx, rpc):
+        rid = rpc.u64[0][0] if rpc.u64 and rpc.u64[0] else 0
+        te = int(rpc.u32[1][0]) if len(rpc.u32) > 1 and rpc.u32[1] else 0
+        ctx.legacy["training_enter"]()                                      # 和 Sync 一样：先结算上一场、复位每日次数
+        work = ctx.work(TE.KEYS, read=TE.READ)
+        now = ctx.clock.now().timestamp()
+        try:
+            row = TE.startable(ctx.design, work, te, now)
+            result = TE.enter(ctx.design, work, EN.Rules(ctx.design), row, te, now)
+        except TE.Refused as e:
+            log.info("训练关 %s 进不去：%s", te, e)
+            return ctx.send(C_TRAINING_EVENT, u32=[[M.down["Execute"]], [M.errno["ExecuteError"]]], u64=[[rid]], strs=[[]])
+        ctx.put_work(work)
+        if result["changes"]:
+            u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
+            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
+        for update in result["ap_updates"]:
+            ctx.send(C_ENERGY, u32=[[EN.UPDATE], []], strs=[[update]])
+        ctx.send(C_TRAINING_EVENT, u32=[[M.down["Execute"]], [0, te, work["qb_entrance"][str(te)], 0]], u64=[[rid]], strs=[[]])
+        ctx.legacy["training_prepare"](te)                                  # 旧代码直接改会话状态、立刻推包：放在所有可能出错的步骤之后，前面出错就什么都没发生
+
+        def run():
+            ctx.legacy["training_run"](te)
+            return []
+        ctx.defer(run)

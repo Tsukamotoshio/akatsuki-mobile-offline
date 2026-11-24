@@ -880,6 +880,8 @@ class LegacyConn(GS.Conn):
             "after_sync": self._push_star_plates,
             "training_enter": self._training_enter,
             "training_tutorial": self._training_tutorial,
+            "training_prepare": self._training_prepare,
+            "training_run": self._training_run,
             "quartz_upgraded": lambda: self._achv(("bump", "cum_quartz"), ("on_daily", "d_quartz")),
             "slot_unlocked": lambda: self._achv(("bump", "cum_slot_open"),),
         }
@@ -896,6 +898,41 @@ class LegacyConn(GS.Conn):
         """面板打开后战斗训练教学（9021 选关）的点火；幂等，条件没到自己跳过。"""
         import quests as Q
         Q.quickbattle_tutorial_open(self)
+
+    def _training_prepare(self, te):
+        """进训练关（Execute）之后旧实现要做的、必须赶在应答之前的：接这一关的任务（客户端要先认识它，之后的完成推送才不会被丢），记下进行中的是哪一关。"""
+        import quests as Q
+        row = self.design.row("training_event", int(te))
+        if row["_quest"]:
+            Q.start(self, row["_quest"])
+        if row["_type"] == 1:
+            self.state["quickbattle"] = {"te": int(te), "quest": int(row["_quest"]), "trigger": int(row["_trigger"])}
+
+    def _training_run(self, te):
+        """应答之后：战斗关开战，教学关（_type 0）放教学剧情或直接完成任务。
+        敌人组：有触发器取触发器的开战动作，没有触发器（手游 4273 关里 3021 个战斗关）取关卡行的 _action（都在 mob_group 里）；战斗背景取触发器的，没有就 0（默认）。
+        回想战斗（书 1、章 > 0）的战斗背景覆盖（旧实现里用户定的 recollection_scenes.json）照旧。"""
+        import battle as B
+        import design as D
+        import quests as Q
+        import training as T
+        row = self.design.row("training_event", int(te))
+        quest, trigger = int(row["_quest"]), int(row["_trigger"])
+        if row["_type"] == 1:
+            action = D.trigger(trigger) or {}
+            group = int(action.get("_aBattleMobGroup") or 0) if trigger else int(row["_action"])
+            scene = int(action.get("_aBattleScene") or 0)
+            if row["_book"] == 2:                                           # 大乱闘：旧实现里 Studio 配的「章 / 位置 → 敌人组」覆盖（没配就还是上面取到的）
+                group = T.royale_mob_group(int(row["_chapter"]), int(row["_sort"]), group)
+            if row["_book"] == 1:
+                scene = T._recollection_scene(te) or scene
+            B.start_trigger_battle(self, group, scene, trigger_id=trigger)
+            return
+        lesson = T._lesson_trigger(quest, Q.done(self, quest))
+        if lesson:
+            D.fire_trigger(self, lesson)
+        elif quest and not Q.done(self, quest):
+            Q.complete(self, quest)
 
     def _behavior(self, uid, rid):
         """角色实例现在的 RoleBehavior id（0 = 空闲；编成 2 / 3、舱室 11、生产 12、遠征 15）。"""

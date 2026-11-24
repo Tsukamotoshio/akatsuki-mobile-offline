@@ -8,16 +8,137 @@
   hidden    被「激活」的关卡。只有 _closeType 不为 0 的关卡才看它，reset 同理看 _extraResetType；现有数据 4273 关这两列全是 0，
             所以这两个字典永远是空的；Activate 22 / Inactivate 23 推送是改 hidden 用的，也不会发。
 存档键 training_cleared：{关卡号字符串: 1}，战斗训练胜利时由桥记下（旧实现 training.after_battle 是胜利的收尾钩子）。
-entrance 的存档键（qb_entrance）归旧实现，这里只读。
+entrance（qb_entrance）、purchase（qb_purchase）沿用旧实现的键，Execute 由这里记账，每天复位还在旧代码（training._rollover_daily）。
+
+客户端的「现在」（反汇编 PlayerTrainingEvent）：Sync 应答的第二个整数是服务器时间（秒），客户端用 1970-01-01 加它再加上本机经过的时间；
+判断关卡开放时：星期 = (现在 − 6 小时) 的星期几（日曜 = 1 … 土曜 = 7，_weekday 列写的就是这个编号，空串 = 每天）、日期窗 = 开始 ≤ 现在 < 结束。
+表里的日期窗和 6 点换日都是日本时间，所以客户端这套算术只在服务器发的是「日本时间的墙上时间」（UTC + 9 小时）时才对得上，这里按这个发（推断，依据是上面的算术和
+表里 _dateTimeZone 是 9、日期窗写成 06:00–05:59）。以前一直发 0，客户端当现在是 1970 年，有日期窗的关卡永远显示没开放。
+Execute 的校验照客户端 IsStageStartable / IsStageBrowsable：关卡有任务时任务状态要不是不可接、任务的浏览条件满足；前置关卡（_cStage）通关；_cTrigger 的条件满足；
+开放星期和日期窗；每日次数（_dailyTimes，−1 不限）没用完。_closeType 不为 0 的关卡现有数据里没有，不处理。
 """
-SAVE_KEYS = ("training_cleared",)
-READ = ("qb_entrance", "qb_purchase")
+from datetime import datetime, timedelta, timezone
+
+from . import bag as B
+from . import currency as CUR
+from . import energy as EN
+from . import trigger as TR
+from .gacha_pools import QuestView
+
+SAVE_KEYS = ("training_cleared", "qb_entrance", "qb_purchase")
+KEYS = (*SAVE_KEYS, *EN.KEYS, "items", "item_slot_next")
+READ = ("quests", "player_lv", "orbments", "currencies", "backpack_buys")             # backpack_buys：背包变化推送里算容量要读
+JST_HOURS, RESET_HOURS = 9, 6
+
+
+class Refused(Exception):
+    pass
 
 
 def mark_cleared(s, stage):
     book = dict(s.get("training_cleared") or {})
     book[str(int(stage))] = 1
     s["training_cleared"] = book
+
+
+def panel_seconds(now_ts):
+    """Sync 应答里给客户端的「服务器时间」：日本时间的墙上时间（见开头）。"""
+    return int(now_ts) + JST_HOURS * 3600
+
+
+def stage(design, te):
+    return design.row("training_event", int(te))
+
+
+def _stamp(text, tz):
+    return datetime.strptime(str(text), "%Y%m%d%H%M").replace(tzinfo=timezone(timedelta(hours=tz))).timestamp()
+
+
+def weekday_open(row, now_ts):
+    days = [int(x) for x in str(row["_weekday"]).split(",") if x.strip()]
+    if not days:
+        return True
+    wall = datetime.fromtimestamp(panel_seconds(now_ts) - RESET_HOURS * 3600, timezone.utc)
+    return (wall.weekday() + 1) % 7 + 1 in days                        # Python 周一 = 0；日曜 = 1
+
+
+def in_window(row, now_ts):
+    tz = row["_dateTimeZone"]
+    start = _stamp(row["_dateStart"], tz) if row["_dateStart"] else None
+    end = _stamp(row["_dateEnd"], tz) if row["_dateEnd"] else None
+    return (start is None or start <= now_ts) and (end is None or now_ts < end)
+
+
+class View(QuestView):
+    """触发器条件用的玩家状态：任务、物品个数、货币、玩家等级、平台（0 = 不限）；别的条件抛 NotImplementedError（当不满足）。"""
+    platform = 0
+
+    def __init__(self, s):
+        super().__init__(s)
+        self.s = s
+
+    def item_count(self, iid, backpack=0):
+        return B.count(self.s, iid)
+
+    def currency(self, t):
+        return CUR.get(self.s, t)
+
+    def level(self, ltype):
+        return (int(self.s.get("player_lv") or 1), 0) if ltype == 1 else None
+
+
+def _holds(design, tid, view):
+    try:
+        return not tid or TR.check(design, tid, view)
+    except NotImplementedError:
+        return False
+
+
+def cleared(design, s, te):
+    """客户端 IsStageCleared：有任务看任务是不是已完成，没有看 training_cleared。"""
+    row = stage(design, te)
+    if row is None:
+        return False
+    if row["_quest"]:
+        return TR.quest_status(design, View(s), row["_quest"]) == TR.COMPLETED
+    return str(int(te)) in (s.get("training_cleared") or {})
+
+
+def startable(design, s, te, now_ts):
+    """这一关现在能不能进（客户端 IsStageStartable + IsStageBrowsable 里和服务器有关的部分）；不行抛 Refused。"""
+    row = stage(design, te)
+    view = View(s)
+    if row is None or not weekday_open(row, now_ts) or not in_window(row, now_ts):
+        raise Refused("不在开放时间")
+    if row["_quest"]:
+        qrow = design.row("quest", row["_quest"])
+        if qrow is None or TR.quest_status(design, view, row["_quest"]) <= TR.UNSTARTABLE or not _holds(design, qrow["_triggerOnBrowse"], view):
+            raise Refused("任务还不能接")
+    if row["_cStage"] and not cleared(design, s, row["_cStage"]):
+        raise Refused("前置关卡没通关")
+    if not _holds(design, row["_cTrigger"], view):
+        raise Refused("前置条件不满足")
+    if row["_dailyTimes"] > 0 and int((s.get("qb_entrance") or {}).get(str(int(te))) or 0) >= row["_dailyTimes"]:
+        raise Refused("今天的次数用完了")
+    return row
+
+
+def enter(design, s, rules, row, te, now_ts):
+    """进关的花费和记账：AP（_ap）、入场道具（_consumItem：客户端挑战按钮要持有数不为 0 才放行，扣几个读不出来，这里扣 1 个，头目波可能是 2 个，没核实）、今天的进入次数 +1。不行抛 Refused，s 可能改了一半，调用方丢弃整份工作副本。
+    返回 {"ap_updates": [AP 更新 JSON], "changes": [背包变化]}。"""
+    ap_updates, changes = [], []
+    if row["_ap"] > 0:
+        if EN.get(s, rules, EN.ACTION, now_ts) < row["_ap"]:
+            raise Refused("AP 不够")
+        ap_updates = EN.spend(s, rules, EN.ACTION, row["_ap"], now_ts)[1]
+    if row["_consumItem"]:
+        ok, changes = B.take(s, row["_consumItem"], 1, B.equipped_slots(s.get("orbments")))
+        if not ok:
+            raise Refused("缺少入场道具")
+    entrance = dict(s.get("qb_entrance") or {})
+    entrance[str(int(te))] = int(entrance.get(str(int(te))) or 0) + 1
+    s["qb_entrance"] = entrance
+    return {"ap_updates": ap_updates, "changes": changes}
 
 
 def _ints(table):
