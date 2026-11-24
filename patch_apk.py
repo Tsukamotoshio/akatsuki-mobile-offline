@@ -10,8 +10,9 @@
   APK 里的补丁服列表本身是空的，由 Web API 的 GetAllLoginServers 下发（见 local_server.py）
 - res/xml/dmm_olgid_network_security_config.xml：加 base-config 放行明文 HTTP
   （原文件只放行 dmm.com / dmm.co.jp，有它在时 usesCleartextTraffic 不起作用）
-- lib/arm64-v8a/libil2cpp.so 三处指令（本地充值页要用，见 design/mall_charge.py；改前先核对原来的字节，版本不对就停）：
-  1. UIMallItem.OnBuyClick：现金标价的商品点击后原本要先走年龄 / 充值额度确认面板。把「版本号不是 3 就直接付款」的条件跳转改成无条件跳转，直接付款。
+- lib/arm64-v8a/libil2cpp.so 四处指令（本地充值页要用，见 design/mall_charge.py；改前先核对原来的字节，版本不对就停）：
+  1. UIMallItem.OnBuyClick：现金标价的商品点击后原本要先走年龄 / 充值额度确认面板。把「版本号不是 3 就直接付款」的条件跳转改成无条件跳转，
+     并把它直接付款的调用（RunPay）换成点图标的处理（OnItemClick，弹带「購入 / キャンセル」的确认窗口），点价格按钮也先确认。
   2. PlayerMall.RequestBuy：发购买请求前，现金标价的商品要求开启 Bili 或 Mars SDK（这个包的 SDK 是「无」，所以请求发不出去、只在日志里写
      「開啟Bili或MarsSDK選項才能購買」）。把「货币种类不是 0 就发」的条件跳转改成无条件跳转。
   3. UIMallItem.SetPrice：现金标价的价格按钮原本是「货币符号 + 数字」，把拼接那一步去掉，只剩货币符号文本（设计表把它改成「無料」）。
@@ -56,6 +57,7 @@ IL2CPP = os.path.join("lib", "arm64-v8a", "libil2cpp.so")
 IL2CPP_PATCHES = (
     ("UIMallItem.OnBuyClick：现金商品直接付款，跳过年龄确认", 0x12C3A94, bytes.fromhex("01140054"), bytes.fromhex("a0000014")),
     ("PlayerMall.RequestBuy：现金商品不再要求开启 Bili / Mars SDK 才发购买请求", 0x15163A8, bytes.fromhex("f4000035"), bytes.fromhex("07000014")),
+    ("UIMallItem.OnBuyClick：现金商品点价格按钮也先弹确认窗口（和点图标一样）", 0x12C3D18, bytes.fromhex("5efbff97"), bytes.fromhex("0dfeff97")),
     ("UIMallItem.SetPrice：现金价格只显示货币符号文本", 0x12C2644, bytes.fromhex("31fd2594"), bytes.fromhex("1f2003d5")),
 )
 
