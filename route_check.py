@@ -61,6 +61,7 @@ NO_REPLY = {
     "star_stone/1": "失败时推的是请求里那颗星石的当前状态；星石不存在就没有可推的（客户端发的都是自己列表里的 uid）",
     "star_stone/2": "同上", "star_stone/3": "同上",
     "star_plate/1": "同上（星盘）", "star_plate/2": "同上（星盘）",
+    "dungeon/22": "BEGIN_TRIGGER 只是告诉服务器楼层建好了，原版没有应答；没有进行中的一局什么都不扣",
 }
 
 

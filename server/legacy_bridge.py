@@ -8,6 +8,7 @@ LegacyConn 继承旧的 Conn，但不开线程、不碰 socket：
 
 登录由会话层做（读档、登录时间），旧实现登录后的存档回填和自愈经 after_login 照做。
 """
+import json
 import logging
 import os
 import sys
@@ -923,6 +924,7 @@ class LegacyConn(GS.Conn):
             "achv_claimed": self._achv_claimed,
             "roles_got": self._roles_got,
             "member_attrs": self._member_attrs,
+            "team_roles": self._team_roles,
             "advanced": self._advanced,
             "disbanded": self._disbanded,
             "after_sync": self._push_star_plates,
@@ -1050,6 +1052,14 @@ class LegacyConn(GS.Conn):
         if not attrs:
             return None
         return {"hp": attrs[2], "str": attrs[6], "def": attrs[7], "ats": attrs[8], "adf": attrs[9], "spd": attrs[10]}
+
+    def _team_roles(self):
+        """旧实现存着的那套编成的战斗用 RoleData 原型（player_data.battle_role_def，带战技列表；试練の道也拿它当战斗单位）：
+        [[先发], [替补]]，空位和认不出的 uid 跳过。"""
+        import player_data as PD
+        index = PD.uid_index(self)
+        rows = json.loads(PD.team_order_json(self))[:2]
+        return [[d for d in (PD.battle_role_def(self, index[uid][0], uid) for uid in row if uid in index) if d] for row in rows]
 
     def _shop_bought(self, items):
         """商店购买之后旧实现管的成就计数：日常「特販ショップで買い物」、新人訓練「工房でクオーツ 2 個を購入」（class 6 的物品件数）。"""

@@ -30,6 +30,8 @@ PC 版每个楼层是一个 JSON 资源包、哪个副本用哪些楼层按命�
     要么把那五步拿掉，要么让它最后调这里，否则这四个文件会被空表盖掉。
   - 旧 dungeon.py 的 STORY_SECTION_FLOORS 把副本 1010 写死成 PC 的一层，排在 explore_runs 前面，要在桥里清掉。
 
+另外写一份新服务器地城模块读的 data/dungeon_floors.json（runtime()：手游自己的 Kind 编号，不换算）。
+
 用法（在仓库根；要 UnityPy，只在这里用）：
   python tools/jp_mobile/legacy_data/floors.py --obb <main.*.obb> [--out 输出目录]
   python tools/jp_mobile/legacy_data/floors.py --txt <已经解出来的文本目录>
@@ -46,6 +48,8 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOBILE = os.path.dirname(HERE)
 DEFAULT_OUT = os.path.join(MOBILE, "data", "legacy_json")
+RUNTIME_OUT = os.path.join(MOBILE, "data", "dungeon_floors.json")     # 新服务器的地城模块读（手游自己的 Kind 编号，不换算），legacy_data/build.py 不会清它
+PLAYER = 5
 BUNDLE = "assets/data/data_dungeon_floor_txt_1_*.unity3d"
 MOB = 1
 # 手游的 Kind → (旧实现用的 PC 编号, Sid 写到哪个键)
@@ -54,6 +58,7 @@ PLACEHOLDER_HP = 10
 
 # 副本 → (普通层, 头目层)
 SECTIONS = {
+    8: (20001, 20002), 101: (20001, 20002),                                # ジオフロント-訓練場【wiki：訓練場-1 宝箱 1 个、-2 宝箱 2 个，和两层的采掘点个数对上】
     1001: (30001, 30002), 1002: (30003, 30004), 1003: (30005, 30006),      # 執行者の栄光 三档【头目名字对上】
     1004: (30007, 30008),                                                  # 宝物庫【对上】
     1005: (30009, 30010), 1006: (30011, 30012), 1007: (30013, 30014),      # 三种みっしぃ秘境（按顺序推断）
@@ -186,6 +191,27 @@ def build(texts, design, names=None):
     return files, problems
 
 
+def runtime(texts):
+    """新服务器地城模块要的楼层数据（services/dungeon）：
+    {"sections": {副本: {"pool": [普通层的变体名], "boss": 头目层名}},
+     "floors": {楼层名: {"born": 出生点 uid（Kind 5，有几个取最小的，没有给 0）, "interacts": [[uid, Kind, Sid, 模型, [参数]]]}}}。
+    Kind 是手游的编号（1 敌人、2 采掘 / 宝箱、3 门、4 出口、5 出生点、6 破坏箱、7 动态锚点）。楼层不全的副本不写。"""
+    out = {"sections": {}, "floors": {}}
+    for sid, (normal, boss) in sorted(SECTIONS.items()):
+        pool, last = variants(texts, normal), variants(texts, boss)
+        if not pool or not last:
+            continue
+        out["sections"][str(sid)] = {"pool": pool, "boss": last[0]}
+        for floor_name in pool + last:
+            if floor_name in out["floors"]:
+                continue
+            found = interacts(parse(texts[floor_name]))
+            born = sorted(it["uid"] for it in found if it["kind"] == PLAYER)
+            out["floors"][floor_name] = {"born": born[0] if born else 0,
+                                         "interacts": [[it["uid"], it["kind"], it["sid"], it["model"], it["params"]] for it in found]}
+    return out
+
+
 def read_bundle(data):
     """资源包的字节 → {楼层名: 文本}。"""
     import UnityPy
@@ -231,6 +257,7 @@ def main():
     src.add_argument("--obb", help="手游的 OBB 文件")
     src.add_argument("--txt", help="已经解出来的楼层文本目录")
     ap.add_argument("--out", default=DEFAULT_OUT)
+    ap.add_argument("--runtime", default=RUNTIME_OUT, help="新服务器地城模块读的 dungeon_floors.json 写到哪")
     a = ap.parse_args()
     sys.path.insert(0, MOBILE)
     from server.data import Design
@@ -242,6 +269,11 @@ def main():
         with open(os.path.join(a.out, name), "w", encoding="utf-8", newline="\n") as f:
             json.dump(content, f, ensure_ascii=False, indent=1)
         print("%s：%d 项" % (name, len(content)))
+    data = runtime(texts)
+    os.makedirs(os.path.dirname(os.path.abspath(a.runtime)), exist_ok=True)
+    with open(a.runtime, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    print("%s：%d 个副本、%d 层" % (a.runtime, len(data["sections"]), len(data["floors"])))
     for p in problems:
         print("!!", p)
     print("写到", a.out)

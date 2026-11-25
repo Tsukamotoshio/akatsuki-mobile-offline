@@ -70,6 +70,18 @@ def test_floor_mobs_picks_the_weakest_enemy_role_with_the_same_model():
     assert missing == [70899]
 
 
+def test_runtime_lists_sections_with_both_floors_and_each_floor_once():
+    texts = {"30001_00002": NORMAL, "30001_00001": NORMAL, "30002_00000": BOSS, "30003_00001": NORMAL,
+             "20001_00001": NORMAL, "20002_00000": BOSS}
+    out = F.runtime(texts)
+    assert out["sections"]["1001"] == {"pool": ["30001_00001", "30001_00002"], "boss": "30002_00000"}
+    assert "1002" not in out["sections"]                                                        # 没有头目层
+    assert out["sections"]["8"] == out["sections"]["101"] == {"pool": ["20001_00001"], "boss": "20002_00000"}   # 共用楼层
+    assert sorted(out["floors"]) == ["20001_00001", "20002_00000", "30001_00001", "30001_00002", "30002_00000"]
+    assert out["floors"]["30001_00001"]["born"] == 10500160 and out["floors"]["30002_00000"]["born"] == 0   # 头目层没有出生点
+    assert [10600114, 6, 1001, "empty", ["0"]] in out["floors"]["30001_00001"]["interacts"]               # 手游自己的 Kind
+
+
 def test_build_writes_only_sections_with_both_floors():
     texts = {"30001_00002": NORMAL, "30001_00001": NORMAL, "30002_00000": BOSS, "30003_00001": NORMAL,
              "30005_00001": NORMAL, "30006_00000": BOSS}                             # 1003 的楼层齐，但表里没有这个副本
@@ -88,10 +100,12 @@ def test_build_writes_only_sections_with_both_floors():
 
 
 def test_every_section_maps_to_its_own_pair_except_the_shared_one():
-    pairs = list(F.SECTIONS.values())
-    assert len(F.SECTIONS) == 42 and len(set(pairs)) == 41 and F.SECTIONS[1020] == F.SECTIONS[1024]
+    events = {s: p for s, p in F.SECTIONS.items() if s > 1000}                     # 活动副本：除了共用的一对，各自一对
+    pairs = list(events.values())
+    assert len(events) == 42 and len(set(pairs)) == 41 and F.SECTIONS[1020] == F.SECTIONS[1024]
     floors = [f for p in set(pairs) for f in p]
     assert len(floors) == len(set(floors)) == 82
+    assert F.SECTIONS[8] == F.SECTIONS[101] == (20001, 20002)                     # ジオフロント-訓練場（两个 section 同一个地方）
     # 有依据的几行钉住，免得手写表抄错
     assert F.SECTIONS[1001] == (30001, 30002) and F.SECTIONS[1004] == (30007, 30008) and F.SECTIONS[1005] == (30009, 30010)
     assert F.SECTIONS[1007] == (30013, 30014) and F.SECTIONS[1008] == (30015, 30016) and F.SECTIONS[1012] == (30031, 30032)
