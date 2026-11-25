@@ -43,8 +43,7 @@
 <body>
 <main>
   <h1>卡池和活动开放管理</h1>
-  <p class="hint">选哪些历史限定卡池开放。改动保存后，客户端重新登录才会拉到新的卡池清单（活动在重新登录或换日后生效）。常驻池、故事池不在这里选。
-    在游戏里点小圆点打开的小窗，点小窗外面或按返回键关掉。</p>
+  <p class="hint">开放历史限定卡池和活动。卡池保存后重新登录生效。</p>
 
   <section>
     <h2>现在开放的限定池</h2>
@@ -61,7 +60,7 @@
       <label>属性<select id="f-element"><option value="">全部</option><option value="1">地</option><option value="2">水</option><option value="3">火</option><option value="4">风</option><option value="5">时</option><option value="6">空</option><option value="7">幻</option></select></label>
       <label>职业<select id="f-klass"><option value="">全部</option><option value="1">职业 1</option><option value="2">职业 2</option><option value="3">职业 3</option><option value="4">职业 4</option><option value="5">职业 5</option><option value="6">职业 6</option></select></label>
       <label>池类型<select id="f-kind"><option value="">全部</option><option value="single_up">单 UP</option><option value="multi_up">多 UP</option><option value="no_up">整池等权重</option><option value="six">带 ★6</option></select></label>
-      <label>核对状态<select id="f-status"><option value="">全部</option><option value="full,partial,event">有记录（全对上 / 对上一半以上 / 活动配的）</option><option value="full">全对上</option><option value="weak,none">只对上一部分 / 没有记录</option><option value="wide,unverifiable">不下结论</option></select></label>
+      <label>核对状态<select id="f-status"><option value="">全部</option><option value="full,partial,event">有记录（全对上 / 对上一半以上 / 活动配的）</option><option value="full">全对上</option><option value="weak,none">只对上一部分 / 没有记录</option><option value="wide,unverifiable">无法核对</option></select></label>
       <label>组号从<input id="f-from" inputmode="numeric" placeholder="30000"></label>
       <label>到<input id="f-to" inputmode="numeric" placeholder="30500"></label>
     </div>
@@ -81,19 +80,19 @@
       <label>原版档期从<input id="ev-from" type="month"></label>
       <label>到<input id="ev-to" type="month"></label>
     </div>
-    <p class="meta" style="margin:0">只影响下面两栏的候选列表（按活动原来的开始日期），不影响已经开着的。</p>
+    <p class="meta" style="margin:0">按活动原来的开始日期筛选下面两栏的候选，已开放的不受影响。</p>
   </section>
 
   <section>
     <h2>活动副本</h2>
-    <p class="meta" style="margin:0 0 8px">挑战 → イベント探索里的一次性活动副本，勾上的开放。三种みっしぃ(LE)の秘境按原版排期按星期轮换、训练场每天开，不用在这里选。保存后客户端重新打开活动列表就能看到。</p>
+    <p class="meta" style="margin:0 0 8px">勾选要开放的一次性活动副本（挑战 → イベント探索）。保存后重新打开活动列表生效。</p>
     <div id="dg-list" class="chips"></div>
     <div class="bar" style="margin-top:10px"><button id="dg-save">保存</button><span id="dg-msg" class="meta"></span></div>
   </section>
 
   <section>
     <h2>历史活动关卡</h2>
-    <p class="meta" style="margin:0 0 8px">挑战 → 活动里过去的期间限定关卡。开放后一直开到你关掉；逐日放关的几期从开放日起按原来的间隔一天放一关。大乱闘每周四自动换到下一周的内容（现在是第 <span id="brawl">-</span> 周 / 共 5 周），不用在这里选。保存后在线的玩家下次换日（06:00）、重新登录的玩家马上看到。</p>
+    <p class="meta" style="margin:0 0 8px">过去的期间限定关卡（挑战 → 活动）。开放后持续到手动关闭；逐日放关的活动从开放日起每天放一关。大乱闘本周：第 <span id="brawl">-</span> / 5 周（每周四轮换）。保存后重新登录或换日（06:00）生效。</p>
     <div id="ev-active" class="chips"></div>
     <div class="filters" style="margin-top:10px">
       <label>活动<select id="ev-pick"></select></label>
@@ -112,7 +111,7 @@
 <script>
 const ELEM = {0:'-',1:'地',2:'水',3:'火',4:'风',5:'时',6:'空',7:'幻'};
 const KIND = {single_up:'单 UP', multi_up:'多 UP', no_up:'整池等权重', six:'带 ★6'};
-const STATUS = {full:'全对上 wiki 同一期', partial:'对上一半以上', weak:'只对上一部分', event:'活动配的池', none:'wiki 里没有这些 UP', wide:'UP 太多，不下结论', unverifiable:'整池等权重，不下结论'};
+const STATUS = {full:'全对上 wiki 同一期', partial:'对上一半以上', weak:'只对上一部分', event:'活动配的池', none:'wiki 里没有这些 UP', wide:'UP 太多，无法核对', unverifiable:'整池等权重，无法核对'};
 const $ = id => document.getElementById(id);
 let active = [], saved = [], rows = [];   // active: 要保存的 [{id, boxes, ...}]（没保存的改动也在里面）；saved：上次保存的卡池号
 
@@ -130,7 +129,7 @@ function detail(r) {
 function drawActive(unknown) {
   $('active').innerHTML = active.length || (unknown || []).length ? active.map((r, i) =>
     '<div class="chip">' + img(r) + '<div class="t"><div><b>' + esc(r.id) + '</b> ' + esc(title(r)) + '</div><div class="meta">' + (r.date || '无日期') + ' · ' + STATUS[r.status] + '</div></div><button class="plain" data-del="' + i + '">关闭</button></div>').join('') +
-    (unknown || []).map((b, i) => '<div class="chip"><div class="t"><b>' + b + '</b> <span class="meta">（不在目录里的卡池号，配置里留着的）</span></div><button class="plain" data-delu="' + i + '">关闭</button></div>').join('') : '<span class="meta">没有开放的限定池</span>';
+    (unknown || []).map((b, i) => '<div class="chip"><div class="t"><b>' + b + '</b> <span class="meta">未知卡池</span></div><button class="plain" data-delu="' + i + '">关闭</button></div>').join('') : '<span class="meta">没有开放的限定池</span>';
   const same = JSON.stringify(active.map(r => r.boxes).flat().sort()) === JSON.stringify(saved.slice().sort());
   $('save').disabled = same; $('msg').textContent = same ? '' : '有没保存的改动'; $('msg').className = '';
 }
@@ -227,7 +226,7 @@ function inRange(start) {
 }
 function drawDungeons() {
   const shown = evState.dungeons.filter(d => d.active || inRange(d.start));
-  $('dg-list').innerHTML = shown.length ? shown.map(d => '<label class="chip" style="flex-direction:row;color:var(--ink);font-size:14px"><input type="checkbox" data-dg="' + d.id + '"' + (d.active ? ' checked' : '') + '><div class="t"><b>' + esc(d.name) + '</b> <span class="meta">' + d.id + ' · ' + (d.start ? d.start + ' – ' + d.end : '原版档期不明') + '</span></div></label>').join('') : '<span class="meta">这个档期范围里没有活动副本</span>';
+  $('dg-list').innerHTML = shown.length ? shown.map(d => '<label class="chip" style="flex-direction:row;color:var(--ink);font-size:14px"><input type="checkbox" data-dg="' + d.id + '"' + (d.active ? ' checked' : '') + '><div class="t"><b>' + esc(d.name) + '</b> <span class="meta">' + d.id + ' · ' + (d.start ? d.start + ' – ' + d.end : '无档期') + '</span></div></label>').join('') : '<span class="meta">这个档期范围里没有活动副本</span>';
 }
 function drawEvents() {
   drawDungeons();

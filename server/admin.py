@@ -10,7 +10,7 @@
 只听 127.0.0.1（和游戏服的 bind 无关）；请求头的 Host 必须是本机或 config/server.json 的 game_host（模拟器经 10.0.2.2 连进来时，到这里还是本机连接，
 只是 Host 头不同：游戏内的小圆点按钮用 WebView 打开这一页，见 patch_apk.py）、POST 的内容类型（分号前的部分）必须是 application/json、带 Origin 的同样只认这些地址
 （浏览器里别的网页发 text/plain 的跨站请求不预检，所以光看类型不够，还要看 Origin / Sec-Fetch-Site）。
-目录要的核对数据（data/gacha_wiki.json、gacha_banners.json）和封面图（data/covers/）是本机才有的，没有也能用，只是核对栏全是「不下结论」、没有缩略图。
+目录要的核对数据（data/gacha_wiki.json、gacha_banners.json）和封面图（data/covers/）是本机才有的，没有也能用，只是核对栏全是「无法核对」、没有缩略图。
 依据见本地 docs/mobile/07-进度与实施手册.md 附录 B.9。
 """
 import json
