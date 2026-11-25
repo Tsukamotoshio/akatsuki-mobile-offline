@@ -134,6 +134,49 @@ def test_http_only_serves_localhost_and_json_posts():
             server.shutdown()
 
 
+def test_the_emulator_address_is_accepted_only_when_configured():
+    with tempfile.TemporaryDirectory() as tmp:
+        pools, cfg = make(tmp)
+        servers = [ThreadingHTTPServer(("127.0.0.1", 0), admin.handler(pools, hosts=h)) for h in (admin.LOCAL, (*admin.LOCAL, "10.0.2.2"))]
+        for server in servers:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            def status(server, path, data=None, headers=None):
+                req = urllib.request.Request("http://127.0.0.1:%d%s" % (server.server_address[1], path), data=data, headers=headers or {})
+                try:
+                    with urllib.request.urlopen(req) as r:
+                        return r.status
+                except urllib.error.HTTPError as e:
+                    return e.code
+            plain, emulator = servers
+            body, kind = json.dumps({"active": [30102]}).encode(), {"Content-Type": "application/json"}
+            with isolated(cfg):
+                assert status(plain, "/", headers={"Host": "10.0.2.2:22711"}) == 403
+                assert status(emulator, "/", headers={"Host": "10.0.2.2:22711"}) == 200                     # 模拟器里的小圆点打开管理页
+                assert status(emulator, "/api/active", body, {**kind, "Host": "10.0.2.2:22711", "Origin": "http://10.0.2.2:22711"}) == 200
+                assert status(emulator, "/api/active", body, {**kind, "Origin": "http://evil.example"}) == 400
+                assert status(emulator, "/", headers={"Host": "evil.example"}) == 403
+        finally:
+            for server in servers:
+                server.shutdown()
+
+
+def test_start_also_accepts_the_configured_game_host():
+    server = admin.start({"admin_port": 0}, Design(TC.ROWS))
+    assert server is None
+    import socket
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = admin.start({"admin_port": port, "game_host": "10.0.2.2"}, Design(TC.ROWS))
+    try:
+        req = urllib.request.Request("http://127.0.0.1:%d/" % port, headers={"Host": "10.0.2.2:%d" % port})
+        with urllib.request.urlopen(req) as r:
+            assert r.status == 200
+    finally:
+        server.shutdown()
+
+
 def test_start_survives_a_taken_port():
     import socket
     with socket.socket() as taken:

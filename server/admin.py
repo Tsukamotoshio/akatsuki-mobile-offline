@@ -7,7 +7,8 @@
 只列有卡池行的、限定的池（没有卡池行的开不了；常驻池不用选）。每个组的卡池号：补出来的池 = 组号，现有的限定池可能不同（按 gacha_box 的 _gachaGroupId 找）。
 改动对客户端在重新登录后生效（客户端登录时拉有效池清单）；服务器每次用到时按文件修改时间重读，不用重启。
 
-只听 127.0.0.1（和游戏服的 bind 无关）；请求头的 Host 必须是本机、POST 的内容类型（分号前的部分）必须是 application/json、带 Origin 的必须是本机
+只听 127.0.0.1（和游戏服的 bind 无关）；请求头的 Host 必须是本机或 config/server.json 的 game_host（模拟器经 10.0.2.2 连进来时，到这里还是本机连接，
+只是 Host 头不同：游戏内的小圆点按钮用 WebView 打开这一页，见 patch_apk.py）、POST 的内容类型（分号前的部分）必须是 application/json、带 Origin 的同样只认这些地址
 （浏览器里别的网页发 text/plain 的跨站请求不预检，所以光看类型不够，还要看 Origin / Sec-Fetch-Site）。
 目录要的核对数据（data/gacha_wiki.json、gacha_banners.json）和封面图（data/covers/）是本机才有的，没有也能用，只是核对栏全是「不下结论」、没有缩略图。
 依据见本地 docs/mobile/07-进度与实施手册.md 附录 B.9。
@@ -263,7 +264,8 @@ def default_restart():
     threading.Timer(0.5, os._exit, [RESTART_CODE]).start()                   # 不走正常退出：不会把内存里的旧状态写回刚回档的存档
 
 
-def handler(pools, saves=None, restart=default_restart, supervised=None):
+def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=LOCAL):
+    """hosts：Host / Origin 可以是哪些地址（本机，加上模拟器里看到的电脑地址：游戏内的小圆点用 WebView 从模拟器里打开这一页）。"""
     supervised = bool(os.environ.get("AKATSUKI_SUPERVISED")) if supervised is None else supervised
 
     def events():
@@ -284,7 +286,7 @@ def handler(pools, saves=None, restart=default_restart, supervised=None):
 
         def _local(self):
             host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
-            if host not in LOCAL:
+            if host not in hosts:
                 self._reply(403, {"error": "只接受本机访问"})
                 return False
             return True
@@ -320,7 +322,7 @@ def handler(pools, saves=None, restart=default_restart, supervised=None):
             kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             origin = urlparse(self.headers.get("Origin") or "").hostname
             path = urlparse(self.path).path
-            if path not in POSTS or kind != "application/json" or self.headers.get("Sec-Fetch-Site") == "cross-site" or origin not in (None, *LOCAL):
+            if path not in POSTS or kind != "application/json" or self.headers.get("Sec-Fetch-Site") == "cross-site" or origin not in (None, *hosts):
                 return self._reply(400, {"error": "只收本机页面发的 JSON POST（%s）" % "、".join(POSTS)})
             size = self.headers.get("Content-Length") or ""
             if not size.isdecimal() or int(size) > MAX_BODY:
@@ -360,7 +362,9 @@ def start(cfg, design, save_path=None):
     if not port:
         return None
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", port), handler(Pools(design), Saves(save_path, os.path.join(DATA, "backups")) if save_path else None))
+        saves = Saves(save_path, os.path.join(DATA, "backups")) if save_path else None
+        hosts = (*LOCAL, cfg["game_host"]) if cfg.get("game_host") else LOCAL
+        server = ThreadingHTTPServer(("127.0.0.1", port), handler(Pools(design), saves, hosts=hosts))
     except OSError as e:                                   # 可选功能，不能拖垮游戏服
         log.error("管理页起不来（端口 %d：%s），游戏服照常；要用就在 config/server.json 改 admin_port", port, e)
         return None

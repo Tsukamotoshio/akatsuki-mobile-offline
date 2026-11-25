@@ -18,6 +18,11 @@
   3. UIMallItem.SetPrice：现金标价的价格按钮原本是「货币符号 + 数字」，把拼接那一步去掉，只剩货币符号文本（设计表把它改成「無料」）。
   只改 arm64-v8a；armeabi-v7a 的包没有改（32 位手机上现金标价的商品照旧点不了）。
 
+- 游戏内的管理页入口（apk_inject/ 下手写的 smali）：画面上一个可拖动的小圆点，点一下弹出小窗（WebView）打开管理页
+  http://<host>:<admin-port>/（server/admin.py；管理页要认这个地址，所以 config/server.json 的 game_host 要和 --host 一样）。
+  放进新的 classesN.dex，在清单里登记成 ContentProvider（应用启动时系统先建它，它再挂 Activity 生命周期回调），游戏自己的代码不动。
+  --admin-port 0 不加。现在只在模拟器里能用：管理页只听电脑的 127.0.0.1，真机经局域网连不到（手机内运行 K7 时地址换成 127.0.0.1）。
+
 包名不变，OBB 仍放在 Android/obb/com.userjoy.brcmjp/。签名换成调试密钥，装之前要先卸载原版。
 
 用法：
@@ -53,6 +58,8 @@ NSC = os.path.join("res", "xml", "dmm_olgid_network_security_config.xml")
 SDK_NONE = 0x40000000
 SDK_UJMARS = 0x10
 IL2CPP = os.path.join("lib", "arm64-v8a", "libil2cpp.so")
+INJECT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "apk_inject")
+PROVIDER = '<provider android:authorities="com.userjoy.brcmjp.orpheus.admindot" android:exported="false" android:name="orpheus.AdminDot"/>'
 # (说明, 文件偏移（和虚拟地址相同）, 原来的 4 字节, 改成的 4 字节)：b.ne 0x12c3d14 → b 0x12c3d14；cbnz w20 → b；bl String.Concat → nop
 IL2CPP_PATCHES = (
     ("UIMallItem.OnBuyClick：现金商品直接付款，跳过年龄确认", 0x12C3A94, bytes.fromhex("01140054"), bytes.fromhex("a0000014")),
@@ -210,6 +217,33 @@ def patch_il2cpp(work):
         f.write(so)
 
 
+def inject_admin_dot(work, url):
+    """apk_inject/ 的 smali 放进下一个 smali_classesN（URL 填进去），清单里登记 provider。"""
+    manifest = os.path.join(work, "AndroidManifest.xml")
+    text = open(manifest, encoding="utf-8").read()
+    if "orpheus.AdminDot" in text:
+        raise SystemExit("清单里已经有 orpheus.AdminDot：这个 APK 改过了，请用原版")
+    if text.count("</application>") != 1:
+        raise SystemExit("AndroidManifest.xml 的格式和预期不符")
+    names = os.listdir(work)
+    taken = [int(n[len("classes"):-len(".dex")] or 1) for n in names if n.startswith("classes") and n.endswith(".dex")]
+    taken += [int(n[len("smali_classes"):]) for n in names if n.startswith("smali_classes")] + [1] * ("smali" in names)
+    target = os.path.join(work, "smali_classes%d" % (max(taken, default=1) + 1))
+    for root, _, files in os.walk(INJECT):
+        for name in files:
+            if name.endswith(".smali"):
+                src = os.path.join(root, name)
+                dst = os.path.join(target, os.path.relpath(src, INJECT))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                with open(src, encoding="utf-8") as f:
+                    code = f.read().replace("@ADMIN_URL@", url)
+                with open(dst, "w", encoding="utf-8") as f:
+                    f.write(code)
+    with open(manifest, "w", encoding="utf-8") as f:
+        f.write(text.replace("</application>", "    " + PROVIDER + "\n    </application>"))
+    print("管理页小圆点：%s → %s，打开 %s" % (INJECT, os.path.basename(target), url))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("apk", help="原版 APK（com.userjoy.brcmjp-1.1.52.360.apk）")
@@ -218,6 +252,8 @@ def main():
                     help="服务器地址（从手机 / 模拟器看到的电脑地址，如 MuMu 里是 10.0.2.2）")
     ap.add_argument("--web-port", type=int, default=8081, help="游戏 Web API 端口（默认 8081）")
     ap.add_argument("--patch-port", type=int, default=8082, help="补丁服端口（默认 8082）")
+    ap.add_argument("--admin-port", type=int, default=22711,
+                    help="管理页端口（默认 22711，和 config/server.json 的 admin_port 一致）；0 = 不加游戏内的小圆点（只在模拟器里能用）")
     ap.add_argument("--java", default=shutil.which("java") or "java", help="java 可执行文件")
     ap.add_argument("--tools-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".tools"),
                     help="apktool / uber-apk-signer 存放目录")
@@ -238,6 +274,8 @@ def main():
         patch_nsc(work)
         patch_shared(os.path.join(work, DATA_DIR), web_url, patch_url)
         patch_il2cpp(work)
+        if a.admin_port:
+            inject_admin_dot(work, "http://%s:%d/" % (a.host, a.admin_port))
         unsigned = os.path.join(tmp, "unsigned.apk")
         run([a.java, "-jar", apktool, "b", "-o", unsigned, work])
         signed_dir = os.path.join(tmp, "signed")

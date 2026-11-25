@@ -33,12 +33,18 @@
   .bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
   #msg { color:var(--mute); } #msg.err { color:var(--bad); } #msg.ok { color:var(--ok); }
   @media (max-width:560px) { .detail { flex-direction:column; } .detail img, .detail .noimg, .chip img, .chip .noimg { width:100%; max-width:210px; } }
+  /* 游戏里的小圆点打开的小窗（横屏手机 / 模拟器里的 WebView）：排得紧一点，手指点的地方放大 */
+  @media (max-width:900px), (max-height:500px) { main { padding:8px; } section { padding:10px 12px; margin-bottom:10px; } h1 { font-size:18px; margin-top:2px; }
+    p.hint { margin-bottom:10px; } .filters { grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); } }
+  @media (pointer:coarse) { input, select, button { min-height:40px; font-size:16px; } input[type=checkbox] { width:22px; height:22px; min-height:0; }
+    .checks { gap:12px 20px; } .checks label { min-height:36px; } }
 </style>
 </head>
 <body>
 <main>
   <h1>卡池和活动开放管理</h1>
-  <p class="hint">选哪些历史限定卡池开放。改动保存后，客户端重新登录才会拉到新的卡池清单。常驻池、故事池不在这里选。</p>
+  <p class="hint">选哪些历史限定卡池开放。改动保存后，客户端重新登录才会拉到新的卡池清单（活动在重新登录或换日后生效）。常驻池、故事池不在这里选。
+    在游戏里点小圆点打开的小窗，点小窗外面或按返回键关掉。</p>
 
   <section>
     <h2>现在开放的限定池</h2>
