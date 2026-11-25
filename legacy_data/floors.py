@@ -191,12 +191,14 @@ def build(texts, design, names=None):
     return files, problems
 
 
-def runtime(texts):
+def runtime(texts, design=None):
     """新服务器地城模块要的楼层数据（services/dungeon）：
     {"sections": {副本: {"pool": [普通层的变体名], "boss": 头目层名}},
-     "floors": {楼层名: {"born": 出生点 uid（Kind 5，有几个取最小的，没有给 0）, "interacts": [[uid, Kind, Sid, 模型, [参数]]]}}}。
-    Kind 是手游的编号（1 敌人、2 采掘 / 宝箱、3 门、4 出口、5 出生点、6 破坏箱、7 动态锚点）。楼层不全的副本不写。"""
-    out = {"sections": {}, "floors": {}}
+     "floors": {楼层名: {"born": 出生点 uid（Kind 5，有几个取最小的，没有给 0）, "interacts": [[uid, Kind, Sid, 模型, [参数]]]}},
+     "groups": {敌人组: 占位的战斗角色}}。
+    Kind 是手游的编号（1 敌人、2 采掘 / 宝箱、3 门、4 出口、5 出生点、6 破坏箱、7 动态锚点）。楼层不全的副本不写。
+    groups 只在给了 design 时写：地图上出现的敌人组 → pick_role 选的角色（自定的占位，rules/dungeon_battles.json 里没写编成的组才用它）。"""
+    out = {"sections": {}, "floors": {}, "groups": {}}
     for sid, (normal, boss) in sorted(SECTIONS.items()):
         pool, last = variants(texts, normal), variants(texts, boss)
         if not pool or not last:
@@ -209,6 +211,13 @@ def runtime(texts):
             born = sorted(it["uid"] for it in found if it["kind"] == PLAYER)
             out["floors"][floor_name] = {"born": born[0] if born else 0,
                                          "interacts": [[it["uid"], it["kind"], it["sid"], it["model"], it["params"]] for it in found]}
+    if design is not None:
+        groups, roles, models = design.table("mob_group"), design.table("role"), design.table("role_model_info")
+        for floor in out["floors"].values():
+            for uid, kind, sid, _, _ in floor["interacts"]:
+                role = pick_role((groups.get(sid) or {}).get("_skin") or "", roles, models) if kind == MOB else None
+                if role:
+                    out["groups"][str(sid)] = role["_id"]
     return out
 
 
@@ -269,7 +278,7 @@ def main():
         with open(os.path.join(a.out, name), "w", encoding="utf-8", newline="\n") as f:
             json.dump(content, f, ensure_ascii=False, indent=1)
         print("%s：%d 项" % (name, len(content)))
-    data = runtime(texts)
+    data = runtime(texts, design)
     os.makedirs(os.path.dirname(os.path.abspath(a.runtime)), exist_ok=True)
     with open(a.runtime, "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))

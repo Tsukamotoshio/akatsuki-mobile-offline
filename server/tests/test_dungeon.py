@@ -15,6 +15,7 @@ from server.ids import C_DUNGEON, C_ENERGY, S_DUNGEON              # noqa: E402
 from server.modules import dungeon as N                            # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import dungeon as DG                          # noqa: E402
+from server.services import dungeon_battle as DB                   # noqa: E402
 from server.services import energy as EN                           # noqa: E402
 from server.services import schedule                               # noqa: E402
 
@@ -28,15 +29,21 @@ TABLES = {
     "dgn_section_info": {101: {"_id": 101, "_ap_ticket": 5, "_resultId": 101, "_defalutCP": 50},
                          1001: {"_id": 1001, "_ap_ticket": 20, "_resultId": 1001, "_defalutCP": 25},
                          1002: {"_id": 1002, "_ap_ticket": 20, "_resultId": 1002, "_defalutCP": 25}},
+    "mob_group": {501: {"_id": 501, "_mobClass": 0}, 503: {"_id": 503, "_mobClass": 2}},
+    "role": {r: {"_id": r, "_spd": 10.0 + r % 10, "_hp": 50.0 * (r % 10), "_commonAtk": 8000 + r % 10} for r in (100107, 100108, 100113, 777)},
     "cron": {0: {"_action": 3, "_intargs": [101, 24, 0, 0], "_wday": "1,2,3,4,5,6,7", "_year": "", "_month": "", "_day": ""}},
     "energy": {t: {"_energyDefault": d, "_energyCapDefault": c, "_energyAutoFillType": 0, "_energyAutoFillParam": p}
                for t, (d, c, p) in {1: (40, 40, "360"), 16: (8, 8, "3600"), 17: (3, 3, "3600"), 256: (3, 3, "21600"), 4096: (10, 10, "900")}.items()},
 }
 FLOORS = {"sections": {"101": {"pool": ["20001_00000"], "boss": "20002_00000"},
                        "1001": {"pool": ["30001_00001", "30001_00002"], "boss": "30002_00000"}},
-          "floors": {"20001_00000": {"born": 10500101, "interacts": []}, "20002_00000": {"born": 0, "interacts": []},
+          "floors": {"20001_00000": {"born": 10500101, "interacts": [[10100226, 1, 501, "empty", []], [10400155, 4, 0, "obj036_01", ["0", "1", ""]],
+                                                                    [10300001, 3, 0, "obj018_01", []], [10200125, 2, 101, "obj005_01", ["0"]]]},
+                     "20002_00000": {"born": 0, "interacts": [[10100133, 1, 503, "empty", []], [10400195, 4, 0, "obj036_01", []]]},
                      "30001_00001": {"born": 10500160, "interacts": []}, "30001_00002": {"born": 10500170, "interacts": []},
-                     "30002_00000": {"born": 10500180, "interacts": []}}}
+                     "30002_00000": {"born": 10500180, "interacts": []}},
+          "groups": {"501": 777, "503": 777}}
+RULES = {"501": {"enemies": [[100108, 3]], "lv": 5}, "503": {"enemies": [[100107, 2], [100113, 1]], "lv": 10}}
 
 
 class Design:
@@ -55,6 +62,7 @@ def setup(monkeypatch):
     picked = {"event_dungeon": []}
     monkeypatch.setattr(schedule, "config", lambda: {**schedule.DEFAULTS, **picked})
     monkeypatch.setattr(DG, "floors", lambda path=None: FLOORS)
+    monkeypatch.setattr(DB, "rules", lambda path=None: RULES)
     return picked
 
 
@@ -114,10 +122,24 @@ def test_retreat_reply_is_eight_ints_and_four_strings():
     assert DG.retreat_reply(D, None)[0][:3] == [0, 0, DG.RETREAT]
 
 
-def call(session, cmd, args=()):
+class Legacy(dict):
+    """桥的替身：记下同步给旧实现的一局和开的战斗。"""
+    def __init__(self, busy=False):
+        super().__init__(team_roles=lambda: [[{"id": 201, "uid": "role-local-201"}], []], dungeon_mirror=self.mirror, dungeon_battle=self.battle)
+        self.mirrored, self.battles, self.busy = [], [], busy
+
+    def mirror(self, run):
+        self.mirrored.append(run and dict(run))
+
+    def battle(self, uid, spec):
+        self.battles.append((uid, spec))
+        return not self.busy
+
+
+def call(session, cmd, args=(), legacy=None):
     router = Router()
     N.register(router, rng=random.Random(1))
-    ctx = Ctx(FixedClock(NOW), session, design=D, legacy={"team_roles": lambda: [[{"id": 201, "uid": "role-local-201"}], []]})
+    ctx = Ctx(FixedClock(NOW), session, design=D, legacy=legacy if legacy is not None else Legacy())
     out = router.dispatch(ctx, Rpc.make(S_DUNGEON, s32=[[cmd], list(args)], strs=[[]]))
     return out
 
@@ -166,3 +188,42 @@ def test_refused_enter_replies_the_error_and_starts_nothing():
     assert err.s32 == ((2457,), (DG.ERR_AP,)) and "dungeon_run" not in s
     [err] = call(state(), 0, (1001, 1001))
     assert err.s32 == ((2457,), (DG.ERR_ENTER,))
+
+
+def test_battle_spec_uses_the_configured_lineup_then_the_placeholder():
+    spec = DB.spec(D, 503, 10100133, RULES, FLOORS["groups"], 1)
+    assert spec["roles"] == [100107, 100107, 100113] and spec["lv"] == 10 and spec["cls"] == 2 and spec["scene"] == 1
+    assert spec["uids"] == ["10100133", "10100133-1", "10100133-2"] and spec["hps"] == [350.0, 350.0, 150.0] and spec["atk_list"] == [8007, 8007, 8003]
+    placeholder = DB.spec(D, 501, 9, {}, FLOORS["groups"], 1)
+    assert placeholder["roles"] == [777] and placeholder["lv"] == 1                              # 没配编成：占位 × 1、Lv1
+    assert DB.spec(D, 999, 9, RULES, FLOORS["groups"], 1) is None                                # 不认识的组
+    assert DB.spec(D, 501, 9, {"501": {"enemies": [[123, 1]], "lv": 1}}, {}, 1) is None         # 角色行不存在
+
+
+def test_interaction_follows_the_kind_table_and_the_floor_data():
+    run = {"instance": 101, "section": 101, "floors": ["20001_00000", "20002_00000"], "floor": 0, "ap": 5, "paid": True}
+    assert DG.interaction(FLOORS, run, 10100226, DG.MOB) == "battle"
+    assert DG.interaction(FLOORS, run, 10400155, DG.ENTRANCE) == "next"
+    assert DG.interaction(FLOORS, run, 10300001, DG.GATE) == "open"
+    assert DG.interaction(FLOORS, run, 10200125, DG.SALVAGE) == "ignore"                        # 宝箱是 6d
+    assert DG.interaction(FLOORS, run, 10100226, DG.SALVAGE) == "ignore"                        # Kind 和这层的数据对不上
+    assert DG.interaction(FLOORS, run, 10100133, DG.MOB) == "ignore"                            # 不在这一层
+    assert DG.interaction(FLOORS, None, 10100226, DG.MOB) == "ignore"
+    assert DG.interaction(FLOORS, dict(run, floor=1), 10400195, DG.ENTRANCE) == "ignore"        # 最后一层的出口是 6e
+
+
+def test_routes_mob_battle_next_floor_and_leaving_sync_the_legacy_state():
+    s, legacy = state(), Legacy()
+    call(s, 0, (101, 101), legacy)
+    assert legacy.mirrored[-1]["floor"] == 0
+    [reply] = call(s, 2, (10100226, 1, 30, 51, 4), legacy)
+    assert reply.s32 == ((258,), (10100226, 1, 0, 1)) and legacy.battles[0][0] == 10100226 and legacy.battles[0][1]["roles"] == [100108] * 3
+    [busy] = call(s, 2, (10100226, 1, 30, 51, 4), Legacy(busy=True))
+    assert busy.s32 == ((2457,), (DG.ERR_INTERACT,)) and busy.strs == (("10100226",),)          # 正在打：只解锁这个 uid 的输入
+    opened, nxt = call(s, 2, (10400155, 4, 51, 41), legacy)
+    assert opened.s32 == ((258,), (10400155, 4, 0, 1)) and nxt.s32 == ((257,), (1, 101))
+    assert json.loads(nxt.strs[0][0])["3"] == "20002_00000" and s["dungeon_run"]["floor"] == 1 and legacy.mirrored[-1]["floor"] == 1
+    [ignored] = call(s, 2, (10400195, 4, 0, 0), legacy)
+    assert ignored.s32 == ((2457,), (DG.ERR_INTERACT,)) and s["dungeon_run"]["floor"] == 1
+    call(s, 5, (), legacy)
+    assert legacy.mirrored[-1] is None

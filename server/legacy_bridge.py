@@ -106,6 +106,7 @@ def start(design, skip_tutorials=False):
     install_transmute(design)
     install_role(design)
     install_orbment(design)
+    install_dungeon_floors()
     if skip_tutorials:
         install_tutorial_skip(design)
     GS._backup_save("startup")
@@ -603,6 +604,19 @@ def install_leveling(design):
     L.set_level = wrapped
 
 
+def install_dungeon_floors():
+    """旧实现按 PC 的 section 表算「这一局的楼层」（dungeon.floors_of）。地城进出已由新模块接管（modules/dungeon），
+    它把这一局的楼层名经 dungeon_mirror 写进 dungeon_floor_names：有就用它，旧实现的当前层、头目战判定、打怪记账都对上手游的楼层。"""
+    import dungeon as D
+    original = D.floors_of
+
+    def floors_of(conn):
+        names = conn.state.get("dungeon_floor_names") if conn is not None else None
+        return list(names) if names else original(conn)
+
+    D.floors_of = floors_of
+
+
 def install_currency():
     """旧实现的商店、扭蛋、训练、副本等还在调 legacy/currency.py：换成新实现（services/currency.py）。
     旧 grant 顺带做的两件事（副本战利品记账、米拉的每日成就计数）属于旧实现的其他模块，留在这里照做。"""
@@ -925,6 +939,8 @@ class LegacyConn(GS.Conn):
             "roles_got": self._roles_got,
             "member_attrs": self._member_attrs,
             "team_roles": self._team_roles,
+            "dungeon_mirror": self._dungeon_mirror,
+            "dungeon_battle": self._dungeon_battle,
             "advanced": self._advanced,
             "disbanded": self._disbanded,
             "after_sync": self._push_star_plates,
@@ -1060,6 +1076,52 @@ class LegacyConn(GS.Conn):
         index = PD.uid_index(self)
         rows = json.loads(PD.team_order_json(self))[:2]
         return [[d for d in (PD.battle_role_def(self, index[uid][0], uid) for uid in row if uid in index) if d] for row in rows]
+
+    # 旧实现读的地城状态（战斗、物品进リュック、断线快照都看它）。新的进出（modules/dungeon）每次变化都经 dungeon_mirror 同步过来。
+    # 清理的键和旧实现离本（dungeon.push_exit）清的一致，另加 dungeon_section、dungeon_loot
+    LEGACY_DUNGEON_KEYS = ("in_dungeon", "dungeon_instance", "dungeon_section", "dungeon_floor_idx", "dungeon_floor_key", "dungeon_floor_name",
+                           "dungeon_floor_names", "dungeon_mob_uid", "dungeon_mob_floor", "dungeon_mob_done", "dungeon_cp", "simple_battle",
+                           "used_interacts", "dead_mobs", "dyn_chest", "resume_state", "dungeon_loot")
+
+    def _dungeon_reset(self):
+        import dungeon as D
+        for key in self.LEGACY_DUNGEON_KEYS:
+            self.state.pop(key, None)
+        D.clear_entry_ap(self)
+        D.strip_chest_keys(self)
+
+    def _dungeon_mirror(self, run):
+        """run（services/dungeon 的一局）给旧实现：进本（第 0 层）先清掉上一局残留的键（断线、杀进程后存档里可能还留着），
+        进本和下一层时写它的地城键；run 为 None（离开地城）时清掉，并做旧实现离本时的收尾（リュック搬回倉庫）。"""
+        state = self.state
+        if run is None:
+            self._dungeon_reset()
+            import items as IT
+            IT.move_rucksack_to_storage(self)
+            return
+        if run["floor"] == 0:
+            self._dungeon_reset()
+            state["dungeon_loot"] = {"item": {}, "currency": {}, "role": {}}
+        state.update(in_dungeon=True, dungeon_instance=run["instance"], dungeon_section=run["section"], dungeon_floor_idx=run["floor"],
+                     dungeon_floor_names=list(run["floors"]), dungeon_floor_name=run["floors"][run["floor"]])
+
+    def _dungeon_battle(self, uid, spec):
+        """地城里碰到敌人：交给旧战斗开战（打赢后旧实现推 514 把这只怪从地图上抹掉），返回 True。
+        不开、返回 False 的两种：正在打；这只怪这一层已经打死了（旧实现在结算时记进 dungeon_mob_done，514 要 1.5 秒后才推，
+        客户端偶尔在这段时间对同一只怪再发一次交互——旧实现实机见过，再开就是白拿一场奖励），这时补推一次 514。"""
+        import battle as B
+        import dungeon as D
+        state = self.state
+        if state.get("in_battle"):
+            return False
+        floor = state.get("dungeon_floor_name")
+        done = state.get("dungeon_mob_done")
+        if isinstance(done, dict) and str(uid) in (done.get(floor) or []):
+            D.push_remove_interact(self, uid, D.KIND_MOB)
+            return False
+        state.update(dungeon_mob_uid=uid, dungeon_mob_floor=floor, battle_won=False)
+        B.run_auto_battle(self, spec)
+        return True
 
     def _shop_bought(self, items):
         """商店购买之后旧实现管的成就计数：日常「特販ショップで買い物」、新人訓練「工房でクオーツ 2 個を購入」（class 6 的物品件数）。"""

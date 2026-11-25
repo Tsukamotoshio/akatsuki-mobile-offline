@@ -21,7 +21,15 @@
     ResultData 的键和 PC 同名类一样（"50" – "56" 统计、"60" 丢失的物品、"91" – "93" 货币 / 物品 / 角色），91 – 93 要给空字典。
   - 离开 EXIT_DUNGEON 5 → REPLY_EXIT_DUNGEON 261（空）。
   - 错误 REPLY_ERROR 2457 [错误码]：2 进本出错、35 进本出错并提示 AP 不足（手游 ErrorHandler 的跳转表）。
-依据见本地 docs/mobile/07-进度与实施手册.md 6b。
+  - 交互 INTERACT 2 [uid, Kind, x, y(, 子类型)] + strs（6c，反汇编 PlayerDungeon.Interact / SubSceneFloor.OnInteractReply）：
+    应答 REPLY_INTERACT 258 [uid, Kind, isLock, status]（也可以在 strs[0] 放 [[同样四项], …] 的 JSON 一次回多个）。
+    客户端对不是敌人的交互物按它更新状态（status 1 = 开了 / 用掉了）；敌人不看 258，等服务器开战。
+    客户端发交互时按 uid 锁住输入，258 不解锁（回 uid 0 的话一直锁着，实机卡住，PC 版旧实现的做法在手游上不行）。
+    不处理的交互回 REPLY_ERROR 2457 [5] + strs [uid]：手游 ErrorHandler 的跳转表里 3、4、5、10 – 16 等码都走同一支——
+    把 strs 包成事件派给交互应答，SubSceneFloor.OnInteractReply 见码不为 0 就 UnlockInput(strs[0])，不弹提示。5 是 PC 的 DOOR_CANT_OPEN。
+    Kind（手游 InteractiveKind）：1 敌人、2 采掘 / 宝箱、3 门、4 出入口、5 出生点、6 破坏箱、7 动态锚点。各 Kind 怎么处理见 INTERACTIONS。
+    下一层 REPLY_GO_TO_NEXT 257 [1 = 摸出口触发, 实例] + strs[0] = 新一层的 SectionFloorInfo；客户端自己切场景，建好后再发 22。
+依据见本地 docs/mobile/07-进度与实施手册.md 6b、6c。
 """
 import json
 import os
@@ -35,7 +43,11 @@ KEYS = (RUN, *EN.KEYS)
 READ = ("player_lv",)                                                    # AP 上限按分队等级算
 BATTLE_SCENE = 1
 RETREAT = 3
-ERR_ENTER, ERR_AP = 2, 35
+ERR_ENTER, ERR_INTERACT, ERR_AP = 2, 5, 35
+MOB, SALVAGE, GATE, ENTRANCE, PLAYER, BREAK_BOX, ANCHOR = 1, 2, 3, 4, 5, 6, 7
+# Kind → 处理办法：battle 开战、open 回 status 1（门打开）、next 去下一层；不在表里的回 ERR_INTERACT（只解锁输入，什么都不变）。
+# 采掘 / 宝箱、破坏箱的奖励是 6d，最后一层的出口（通关结算）是 6e，到时在这里加
+INTERACTIONS = {MOB: "battle", GATE: "open", ENTRANCE: "next"}
 _cache = {}
 
 
@@ -108,6 +120,34 @@ def pay(s, rules, now_ts):
         updates = EN.spend(s, rules, EN.ACTION, run["ap"], now_ts)[1]
     s[RUN] = dict(run, paid=True)
     return updates
+
+
+def find(data, run, uid, kind):
+    """这一局当前这层上、这个 Kind、这个 uid 的交互物 [uid, Kind, Sid, 模型, 参数]；没有返回 None。"""
+    floor = data["floors"].get(run["floors"][run["floor"]]) or {}
+    return next((it for it in floor.get("interacts", ()) if it[0] == uid and it[1] == kind), None)
+
+
+def interaction(data, run, uid, kind):
+    """这次交互怎么处理：INTERACTIONS 里的办法；没有进行中的一局、uid 不在这层上、或者 Kind 不处理的回 "ignore"。
+    出口在最后一层时也是 "ignore"（通关结算在 6e）。"""
+    if not run or not find(data, run, uid, kind):
+        return "ignore"
+    how = INTERACTIONS.get(kind, "ignore")
+    if how == "next" and run["floor"] >= len(run["floors"]) - 1:
+        return "ignore"
+    return how
+
+
+def interact_reply(uid, kind, status):
+    """258 的整数：[uid, Kind, isLock 0, status]。"""
+    return [uid, kind, 0, 1 if status else 0]
+
+
+def next_floor(s):
+    """去下一层：s[RUN] 的 floor + 1，返回新的一局。调用方先确认不是最后一层（interaction 返回 "next"）。"""
+    s[RUN] = dict(s[RUN], floor=s[RUN]["floor"] + 1)
+    return s[RUN]
 
 
 def retreat_reply(design, run):

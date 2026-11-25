@@ -12,6 +12,8 @@
   活动副本：会出现在列表里的副本（按星期轮换的、可选的一次性活动）都配了难度（services/event_dungeon.SECTIONS），
     难度个数等于 _passLimit 的个数（客户端按下标同时取两边，少了越界），配的 section 在 dgn_section_info 里，
     会列出的副本每个难度都有楼层（data/dungeon_floors.json）。
+  地城战斗：rules/dungeon_battles.json 配的敌人组在 mob_group 里、敌人是 role 表里的敌方角色；
+    楼层上每个敌人组都配得出敌人（配了编成，或者 dungeon_floors.json 有占位角色）。
 
 用法：python tools/jp_mobile/data_check.py      有问题时列出（每类给一个例子）并以 1 退出
 """
@@ -23,6 +25,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from server.data import Design                                   # noqa: E402
 from server.services import dungeon as DG                        # noqa: E402
+from server.services import dungeon_battle as DB                 # noqa: E402
 from server.services import event_dungeon as ED                  # noqa: E402
 from server.services import schedule                             # noqa: E402
 from server.services.equipment import Wear                       # noqa: E402
@@ -129,13 +132,30 @@ def check_event_dungeons(d):
     return len(shown)
 
 
+def check_dungeon_battles(d):
+    floors, configured = DG.floors(), DB.rules()
+    for group, entry in configured.items():
+        if d.row("mob_group", int(group)) is None:
+            problem("地城战斗配的敌人组不在 mob_group 里", group)
+        for role, _ in entry["enemies"]:
+            row = d.row("role", int(role))
+            if row is None or row["_faction"] != 1:
+                problem("地城战斗配的敌人不是 role 表里的敌方角色", (group, role))
+    groups = {it[2] for floor in floors["floors"].values() for it in floor["interacts"] if it[1] == DG.MOB}
+    for group in sorted(groups):
+        if DB.spec(d, group, 0, configured, floors.get("groups") or {}, DG.BATTLE_SCENE) is None:
+            problem("楼层上的敌人组配不出战斗里的敌人", group)
+    return len(groups)
+
+
 def main():
     d = Design()
     dungeons = check_event_dungeons(d)
+    battles = check_dungeon_battles(d)
     roles = check_roles(d, random.Random(1))
     gear, spread = check_equipment(d)
     orbs, quartz = check_orbments(d)
-    print("玩家角色 %d、装备物品 %d、导力器 %d、石英 %d、活动副本 %d" % (roles, gear, orbs, quartz, dungeons))
+    print("玩家角色 %d、装备物品 %d、导力器 %d、石英 %d、活动副本 %d、地城敌人组 %d" % (roles, gear, orbs, quartz, dungeons, battles))
     print("装備回数分布（物品类别, 稀有度, 初始回数）：")
     for key, n in sorted(spread.items()):
         print("  %s × %d" % (key, n))
