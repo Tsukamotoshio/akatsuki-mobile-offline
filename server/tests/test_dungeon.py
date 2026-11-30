@@ -238,19 +238,29 @@ def test_routes_mob_battle_next_floor_and_leaving_sync_the_legacy_state():
     assert legacy.mirrored[-1] is None
 
 
-CHESTS = {"chests": {"20001_00000/10200125": {"items": {"30002": 2}}}, "salvage": {"102": {"items": {"30002": 1, "30005": 1}}}}
+CHESTS = {"chests": {"20001_00000/10200125": {"items": {"30002": 2}}}, "salvage": {"102": {"items": {"30002": 1, "30005": 1}}},
+          "tiers": {"obj005_01": "normal", "obj007_01": "high"},
+          "pools": {"normal": [{"table": "giftbox", "by_difficulty": [5004, 5005, 5006]}],
+                    "high": [{"table": "giftbox", "by_difficulty": [5006, 5006, 5006]}, {"table": "itemdrop", "by_difficulty": [29057, 29058, 29058]}],
+                    "keyed": [{"table": "itemdrop", "by_difficulty": [29058, 29058, 29058]}] * 2}}
 
 
 class FakeRewards:
+    """giftbox 组 → 七曜石（数量 = 组号个位），itemdrop 组 → 物品（物品号 = 组号）。"""
     def resolve(self, gid, force=None):
-        return {"currency": {32: gid % 10}, "items": {}, "roles": {}}
+        return {"currency": {32: gid % 10}, "items": {}, "roles": {}} if force == 1 else {"currency": {}, "items": {gid: 1}, "roles": {}}
 
 
-def test_chest_contents_come_from_the_data_then_the_sepith_box_one_tier_up():
-    assert DL.chest(CHESTS, FakeRewards(), "20001_00000", 10200125, 101, 1) == {"currency": {}, "items": {30002: 2}}
-    assert DL.chest(CHESTS, FakeRewards(), "20002_00000", 10200112, 102, 1) == {"currency": {}, "items": {30002: 1, 30005: 1}}
-    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, 1)["currency"] == {32: 5}                  # 难度 1 → 5005
-    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, 3)["currency"] == {32: 6}                  # 最高 5006
+def test_chest_contents_come_from_the_data_then_the_tier_pools():
+    plain, gold, keyed = {"_skin": "obj005_01"}, {"_skin": "obj007_01"}, {"_skin": "obj006_01", "_prepareTrigger": 57009}
+    assert DL.chest(CHESTS, FakeRewards(), "20001_00000", 10200125, 101, plain, 1) == {"currency": {}, "items": {30002: 2}}
+    assert DL.chest(CHESTS, FakeRewards(), "20002_00000", 10200112, 102, plain, 1) == {"currency": {}, "items": {30002: 1, 30005: 1}}
+    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, plain, 2) == {"currency": {32: 5}, "items": {}}              # 普通档，难度 2
+    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, gold, 1) == {"currency": {32: 6}, "items": {29057: 1}}      # 高档
+    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, keyed, 1) == {"currency": {}, "items": {29058: 2}}          # 钥匙档不看模型
+    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, {"_skin": "obj999_01"}, 1) == {"currency": {}, "items": {}}  # 没配的模型
+    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, plain, 0)["currency"] == {32: 4}                          # 难度夹在 1–3
+    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, plain, 4)["currency"] == {32: 6}
 
 
 def test_bc_water_rises_until_a_hit_and_the_nineteenth_is_certain():

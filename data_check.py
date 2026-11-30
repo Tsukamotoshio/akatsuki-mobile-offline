@@ -14,6 +14,7 @@
     会列出的副本每个难度都有楼层（data/dungeon_floors.json）。
   地城战斗：rules/dungeon_battles.json 配的敌人组在 mob_group 里、敌人是 role 表里的敌方角色；
     楼层上每个敌人组都配得出敌人（配了编成，或者 dungeon_floors.json 有占位角色）。
+  地城宝箱：rules/dungeon_chests.json 各档的奖励组在对应的表里；楼层上的每个宝箱都配了内容或分得出档。
 
 用法：python tools/jp_mobile/data_check.py      有问题时列出（每类给一个例子）并以 1 退出
 """
@@ -26,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from server.data import Design                                   # noqa: E402
 from server.services import dungeon as DG                        # noqa: E402
 from server.services import dungeon_battle as DB                 # noqa: E402
+from server.services import dungeon_loot as DL                   # noqa: E402
 from server.services import event_dungeon as ED                  # noqa: E402
 from server.services import schedule                             # noqa: E402
 from server.services.equipment import Wear                       # noqa: E402
@@ -148,14 +150,33 @@ def check_dungeon_battles(d):
     return len(groups)
 
 
+def check_dungeon_chests(d):
+    configured, floors = DL.rules(), DG.floors()
+    for name, groups in (configured.get("pools") or {}).items():
+        for group in groups:
+            if group.get("table") not in DL.FORCE or len(group.get("by_difficulty") or ()) != 3:
+                problem("宝箱奖励组的写法不对（table 是 giftbox / itemdrop，by_difficulty 要 3 个）", (name, group))
+                continue
+            for gid in group["by_difficulty"]:
+                if d.row(group["table"], gid) is None:
+                    problem("宝箱奖励组不在表里", (name, group["table"], gid))
+    chests = {(name, it[0], it[2]) for name, floor in floors["floors"].items() for it in floor["interacts"] if it[1] == DG.SALVAGE}
+    for name, uid, sid in sorted(chests):
+        listed = "%s/%s" % (name, uid) in (configured.get("chests") or {}) or str(sid) in (configured.get("salvage") or {})
+        if not listed and DL.tier(configured, d.row("salvage_group", sid) or {}) not in (configured.get("pools") or {}):
+            problem("宝箱没配内容也分不出档", (name, uid, sid))
+    return len(chests)
+
+
 def main():
     d = Design()
     dungeons = check_event_dungeons(d)
     battles = check_dungeon_battles(d)
+    chests = check_dungeon_chests(d)
     roles = check_roles(d, random.Random(1))
     gear, spread = check_equipment(d)
     orbs, quartz = check_orbments(d)
-    print("玩家角色 %d、装备物品 %d、导力器 %d、石英 %d、活动副本 %d、地城敌人组 %d" % (roles, gear, orbs, quartz, dungeons, battles))
+    print("玩家角色 %d、装备物品 %d、导力器 %d、石英 %d、活动副本 %d、地城敌人组 %d、宝箱 %d" % (roles, gear, orbs, quartz, dungeons, battles, chests))
     print("装備回数分布（物品类别, 稀有度, 初始回数）：")
     for key, n in sorted(spread.items()):
         print("  %s × %d" % (key, n))

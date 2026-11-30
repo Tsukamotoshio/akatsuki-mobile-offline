@@ -106,7 +106,7 @@ def register(router, rng=None):
             return ctx.send(C_DUNGEON, s32=[[REPLY_NEXT], [1, run["instance"]]], strs=[[DG.floor_json(data, run)]])
         if how == "salvage":
             salvage = DG.find(data, run, uid, kind)[2]
-            if (ctx.design.row("salvage_group", salvage) or {}).get("_prepareTrigger"):
+            if DL.tier(DL.rules(), ctx.design.row("salvage_group", salvage) or {}) == DL.KEYED:
                 how = "ignore"                                       # 要钥匙的宝箱：6d 后面做
             else:
                 return open_chest(ctx, uid, salvage)
@@ -121,7 +121,8 @@ def register(router, rng=None):
         run = work[DG.RUN]
         floor = run["floors"][run["floor"]]
         difficulty = (ctx.design.row("dgn_section_info", run["section"]) or {}).get("_difficulty") or 1
-        got = DL.chest(DL.rules(), Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop")), floor, uid, salvage, difficulty)
+        got = DL.chest(DL.rules(), Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop")), floor, uid, salvage,
+                       ctx.design.row("salvage_group", salvage) or {}, difficulty)
         bc = DL.bc_roll(work, rng)
         if bc:
             got["currency"][CUR.BC] = got["currency"].get(CUR.BC, 0) + bc
