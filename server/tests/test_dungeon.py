@@ -37,7 +37,8 @@ TABLES = {
     "item": {30002: {"_id": 30002, "_class": 2, "_setting": 1, "_backpack_stack": 99, "_storage_stack": 99},
              30005: {"_id": 30005, "_class": 2, "_setting": 1, "_backpack_stack": 99, "_storage_stack": 99}},
     "item_setting": {1: {"_backpack_group": 1}},
-    "giftbox": {5005: {"_typeData": [1, 1], "_pidData": [32, 33], "_amountData": [2, 7], "_id": 5005}},
+    "giftbox": {5004: {"_typeData": [1], "_pidData": [32], "_amountData": [4], "_id": 5004},
+                5005: {"_typeData": [1, 1], "_pidData": [32, 33], "_amountData": [2, 7], "_id": 5005}},
     "cron": {0: {"_action": 3, "_intargs": [101, 24, 0, 0], "_wday": "1,2,3,4,5,6,7", "_year": "", "_month": "", "_day": ""}},
     "energy": {t: {"_energyDefault": d, "_energyCapDefault": c, "_energyAutoFillType": 0, "_energyAutoFillParam": p}
                for t, (d, c, p) in {1: (40, 40, "360"), 16: (8, 8, "3600"), 17: (3, 3, "3600"), 256: (3, 3, "21600"), 4096: (10, 10, "900")}.items()},
@@ -46,7 +47,7 @@ FLOORS = {"sections": {"101": {"pool": ["20001_00000"], "boss": "20002_00000"},
                        "1001": {"pool": ["30001_00001", "30001_00002"], "boss": "30002_00000"}},
           "floors": {"20001_00000": {"born": 10500101, "interacts": [[10100226, 1, 501, "empty", []], [10400155, 4, 0, "obj036_01", ["0", "1", ""]],
                                                                     [10300001, 3, 0, "obj018_01", []], [10200125, 2, 101, "obj005_01", ["0"]],
-                                                                    [10200999, 2, 1006, "obj006_01", ["0"]]]},
+                                                                    [10200999, 2, 1006, "obj006_01", ["0"]], [10600151, 6, 101, "empty", ["0"]]]},
                      "20002_00000": {"born": 0, "interacts": [[10100133, 1, 503, "empty", []], [10400195, 4, 0, "obj036_01", []]]},
                      "30001_00001": {"born": 10500160, "interacts": []}, "30001_00002": {"born": 10500170, "interacts": []},
                      "30002_00000": {"born": 10500180, "interacts": []}},
@@ -242,7 +243,8 @@ CHESTS = {"chests": {"20001_00000/10200125": {"items": {"30002": 2}}}, "salvage"
           "tiers": {"obj005_01": "normal", "obj007_01": "high"},
           "pools": {"normal": [{"table": "giftbox", "by_difficulty": [5004, 5005, 5006]}],
                     "high": [{"table": "giftbox", "by_difficulty": [5006, 5006, 5006]}, {"table": "itemdrop", "by_difficulty": [29057, 29058, 29058]}],
-                    "keyed": [{"table": "itemdrop", "by_difficulty": [29058, 29058, 29058]}] * 2}}
+                    "keyed": [{"table": "itemdrop", "by_difficulty": [29058, 29058, 29058]}] * 2},
+          "break_box": {"table": "giftbox", "by_difficulty": [5004, 5005, 5006]}, "bc_giftbox": 200010058}
 
 
 class FakeRewards:
@@ -301,3 +303,21 @@ def test_route_opens_a_chest_once_and_skips_keyed_ones(monkeypatch):
     assert again.s32 == ((2457,), (DG.ERR_INTERACT,))                                               # 开过了
     [keyed] = call(s, 2, (10200999, 2, 0, 0))
     assert keyed.s32 == ((2457,), (DG.ERR_INTERACT,)) and "0:10200999" not in s["dungeon_run"]["opened"]
+
+
+def test_route_breaks_a_box_once_and_shows_sepith_or_bc(monkeypatch):
+    monkeypatch.setattr(DL, "rules", lambda path=None: CHESTS)
+    s = dict(state(), items={}, item_slot_next=1, currencies={}, dungeon_bc_water=0)
+    call(s, 0, (101, 101))
+    monkeypatch.setattr(DL, "bc_roll", lambda s, rng: 0)
+    broke, update = call(s, 2, (10600151, 6, 0, 0))
+    assert broke.s32 == ((278,), (10600151, 6, 1, 1)) and broke.strs == (("1", "2", "5004"),)      # 难度 1 → 5004，显示七曜石
+    assert update.index != C_DUNGEON and s["currencies"]["32"][0] == 4
+    [again] = call(s, 2, (10600151, 6, 0, 0))
+    assert again.s32 == ((278,), (10600151, 6, 1, 1)) and again.strs[0][:2] == ("1", "4")          # 打碎过了：成功、空，不给东西
+    assert s["currencies"]["32"][0] == 4
+    s2 = dict(state(), items={}, item_slot_next=1, currencies={}, dungeon_bc_water=0)
+    call(s2, 0, (101, 101))
+    monkeypatch.setattr(DL, "bc_roll", lambda s, rng: DL.BC_AMOUNT)
+    broke, *_ = call(s2, 2, (10600151, 6, 0, 0))
+    assert broke.strs == (("1", "5", "200010058"),)                                                # 中了 BC：显示 BC

@@ -25,7 +25,8 @@ from ..services import event_dungeon as ED
 
 M = MODULES["dungeon"]
 SAVE_KEYS = (DG.RUN, DL.WATER)
-REPLY_ENTER, REPLY_NEXT, REPLY_INTERACT, REPLY_REWARD, REPLY_EXIT, REPLY_LIST, REPLY_GAME_START, REPLY_SALVAGE, REPLY_ERROR =     256, 257, 258, 259, 261, 262, 276, 515, 2457
+REPLY_ENTER, REPLY_NEXT, REPLY_INTERACT, REPLY_REWARD, REPLY_EXIT, REPLY_LIST, REPLY_GAME_START, REPLY_BREAK_BOX, REPLY_SALVAGE, REPLY_ERROR =     256, 257, 258, 259, 261, 262, 276, 278, 515, 2457
+SHOW_SEPITH, SHOW_NONE, SHOW_BC = 2, 4, 5                                # 破坏箱的显示类型（BreakBoxType）
 log = logging.getLogger(__name__)
 _rng = random.Random()
 
@@ -110,18 +111,50 @@ def register(router, rng=None):
                 how = "ignore"                                       # 要钥匙的宝箱：6d 后面做
             else:
                 return open_chest(ctx, uid, salvage)
+        if how == "break":
+            return break_box(ctx, uid)
+        if how == "broken":
+            group = DL.rules()["break_box"]["by_difficulty"][0]
+            return ctx.send(C_DUNGEON, s32=[[REPLY_BREAK_BOX], [uid, DG.BREAK_BOX, 1, 1]], strs=[["1", str(SHOW_NONE), str(group)]])
         if how == "open":
             return ctx.send(C_DUNGEON, s32=[[REPLY_INTERACT], DG.interact_reply(uid, kind, True)], strs=[[]])
         log.info("交互没处理：uid %s Kind %s", uid, kind)
         _error(ctx, DG.ERR_INTERACT, [str(uid)])
 
-    def open_chest(ctx, uid, salvage):
-        """开宝箱：先 515（客户端按 uid 记下结果，开箱动画播完显示），再 258 status 1（播开箱动画），然后背包、货币变化。"""
+    def loot_work(ctx):
         work = ctx.work(DG.LOOT_KEYS, read=DG.LOOT_READ)
         run = work[DG.RUN]
-        floor = run["floors"][run["floor"]]
         difficulty = (ctx.design.row("dgn_section_info", run["section"]) or {}).get("_difficulty") or 1
-        got = DL.chest(DL.rules(), Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop")), floor, uid, salvage,
+        return work, run, difficulty, Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop"))
+
+    def break_box(ctx, uid):
+        """打碎破坏箱：278（播碎掉和飘字），然后货币变化。BC 水位中了显示 BC，否则显示七曜石。"""
+        work, run, difficulty, rewards = loot_work(ctx)
+        configured = DL.rules()
+        got, shown = DL.break_box(configured, rewards, difficulty)
+        bc = DL.bc_roll(work, rng)
+        if bc:
+            got["currency"][CUR.BC] = got["currency"].get(CUR.BC, 0) + bc
+        equipped = B.equipped_slots(work.get("orbments"))
+        result = DL.give(ctx.design, work, got, equipped)
+        DG.mark_opened(work, uid)
+        bag_rpcs = B.change_rpcs(work, result["changes"], equipped) if result["changes"] else None
+        ctx.put_work(work)
+        show = (SHOW_BC, configured["bc_giftbox"]) if CUR.BC in result["given"]["currency"] else (SHOW_SEPITH, shown)
+        log.info("打碎破坏箱：%s → 货币 %s", uid, result["given"]["currency"])
+        ctx.send(C_DUNGEON, s32=[[REPLY_BREAK_BOX], [uid, DG.BREAK_BOX, 1, 1]], strs=[["1", str(show[0]), str(show[1])]])
+        if bag_rpcs:
+            u32, u64, strs = bag_rpcs
+            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
+        for update in result["updates"]:
+            index, u32, s32, strs = CUR.update_rpc(update)
+            ctx.send(index, u32=u32, s32=s32, strs=strs)
+
+    def open_chest(ctx, uid, salvage):
+        """开宝箱：先 515（客户端按 uid 记下结果，开箱动画播完显示），再 258 status 1（播开箱动画），然后背包、货币变化。"""
+        work, run, difficulty, rewards = loot_work(ctx)
+        floor = run["floors"][run["floor"]]
+        got = DL.chest(DL.rules(), rewards, floor, uid, salvage,
                        ctx.design.row("salvage_group", salvage) or {}, difficulty)
         bc = DL.bc_roll(work, rng)
         if bc:

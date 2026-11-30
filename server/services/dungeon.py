@@ -30,6 +30,9 @@
     Kind（手游 InteractiveKind）：1 敌人、2 采掘 / 宝箱、3 门、4 出入口、5 出生点、6 破坏箱、7 动态锚点。各 Kind 怎么处理见 INTERACTIONS。
     开宝箱 REPLY_SALVAGE 515 [uid] + strs [salvage_group, GiftBoxResultInfo JSON, 探索技能候选]：客户端按 uid 记下结果，开箱动画播完在日志栏显示。
     第三项是 List<int> 的 JSON，非空就弹探索技能三选一（PanelDungeonBuff，要 1–3 个）；给 "[]" 会以 0 个打开、报错并打断开箱动画，所以给空串。
+    破坏箱 REPLY_BREAK_BOX 278 [uid, 6, isLock, status] + strs [成功 "1", 显示类型, giftbox 号]（ReplyBreakBoxHandler；
+    成功才播碎掉，否则只解锁输入）。客户端每次碰破坏箱都给计数加一，只有收到成功的 278 才减（旧实现实机：回失败或报错，
+    之后采集点、剧情点都点不动），所以打碎过的再碰也回成功，显示类型 4（空），不给东西。显示类型（手游 BreakBoxType）：1 跳出敌人、2 七曜石、3 物品、4 空、5 BC，客户端按那一行 giftbox 飘字。
     下一层 REPLY_GO_TO_NEXT 257 [1 = 摸出口触发, 实例] + strs[0] = 新一层的 SectionFloorInfo；客户端自己切场景，建好后再发 22。
 依据见本地 docs/mobile/07-进度与实施手册.md 6b、6c。
 """
@@ -47,9 +50,10 @@ BATTLE_SCENE = 1
 RETREAT = 3
 ERR_ENTER, ERR_INTERACT, ERR_AP = 2, 5, 35
 MOB, SALVAGE, GATE, ENTRANCE, PLAYER, BREAK_BOX, ANCHOR = 1, 2, 3, 4, 5, 6, 7
-# Kind → 处理办法：battle 开战、open 回 status 1（门打开）、next 去下一层、salvage 开宝箱（services/dungeon_loot，一局里每个只开一次）；
-# 不在表里的回 ERR_INTERACT（只解锁输入，什么都不变）。破坏箱是 6d 后面，最后一层的出口（通关结算）是 6e
-INTERACTIONS = {MOB: "battle", GATE: "open", ENTRANCE: "next", SALVAGE: "salvage"}
+# Kind → 处理办法：battle 开战、open 回 status 1（门打开）、next 去下一层、salvage 开宝箱、break 打碎破坏箱（services/dungeon_loot，
+# 这两样一局里每个只能用一次）；不在表里的回 ERR_INTERACT（只解锁输入，什么都不变）。最后一层的出口（通关结算）是 6e
+INTERACTIONS = {MOB: "battle", GATE: "open", ENTRANCE: "next", SALVAGE: "salvage", BREAK_BOX: "break"}
+ONCE = ("salvage", "break")                                              # 一局里每个只能用一次
 LOOT_KEYS = (RUN, "items", "item_slot_next", "currencies", "dungeon_bc_water")
 LOOT_READ = ("orbments", "backpack_buys")
 _cache = {}
@@ -140,8 +144,8 @@ def interaction(data, run, uid, kind):
     how = INTERACTIONS.get(kind, "ignore")
     if how == "next" and run["floor"] >= len(run["floors"]) - 1:
         return "ignore"
-    if how == "salvage" and opened_key(run, uid) in (run.get("opened") or ()):
-        return "ignore"
+    if how in ONCE and opened_key(run, uid) in (run.get("opened") or ()):
+        return "broken" if how == "break" else "ignore"
     return how
 
 

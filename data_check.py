@@ -14,7 +14,7 @@
     会列出的副本每个难度都有楼层（data/dungeon_floors.json）。
   地城战斗：rules/dungeon_battles.json 配的敌人组在 mob_group 里、敌人是 role 表里的敌方角色；
     楼层上每个敌人组都配得出敌人（配了编成，或者 dungeon_floors.json 有占位角色）。
-  地城宝箱：rules/dungeon_chests.json 各档的奖励组在对应的表里；楼层上的每个宝箱都配了内容或分得出档。
+  地城宝箱：rules/dungeon_chests.json 各档（和破坏箱）的奖励组在对应的表里；楼层上的每个宝箱都配了内容或分得出档。
 
 用法：python tools/jp_mobile/data_check.py      有问题时列出（每类给一个例子）并以 1 退出
 """
@@ -152,7 +152,9 @@ def check_dungeon_battles(d):
 
 def check_dungeon_chests(d):
     configured, floors = DL.rules(), DG.floors()
-    for name, groups in (configured.get("pools") or {}).items():
+    if d.row("giftbox", configured.get("bc_giftbox")) is None:
+        problem("宝箱配置的 bc_giftbox 不在 giftbox 表里", configured.get("bc_giftbox"))
+    for name, groups in [*(configured.get("pools") or {}).items(), ("break_box", [configured.get("break_box") or {}])]:
         for group in groups:
             if group.get("table") not in DL.FORCE or len(group.get("by_difficulty") or ()) != 3:
                 problem("宝箱奖励组的写法不对（table 是 giftbox / itemdrop，by_difficulty 要 3 个）", (name, group))
