@@ -11,11 +11,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from server.core.clock import FixedClock                          # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_DUNGEON, C_ENERGY, S_DUNGEON              # noqa: E402
+from server.ids import C_BACKPACK, C_DUNGEON, C_ENERGY, S_DUNGEON              # noqa: E402
 from server.modules import dungeon as N                            # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import dungeon as DG                          # noqa: E402
 from server.services import dungeon_battle as DB                   # noqa: E402
+from server.services import bag as B                               # noqa: E402
+from server.services import dungeon_loot as DL                     # noqa: E402
 from server.services import energy as EN                           # noqa: E402
 from server.services import schedule                               # noqa: E402
 
@@ -31,6 +33,11 @@ TABLES = {
                          1002: {"_id": 1002, "_ap_ticket": 20, "_resultId": 1002, "_defalutCP": 25}},
     "mob_group": {501: {"_id": 501, "_mobClass": 0}, 503: {"_id": 503, "_mobClass": 2}},
     "role": {r: {"_id": r, "_spd": 10.0 + r % 10, "_hp": 50.0 * (r % 10), "_commonAtk": 8000 + r % 10} for r in (100107, 100108, 100113, 777)},
+    "salvage_group": {101: {"_id": 101, "_prepareTrigger": 0}, 102: {"_id": 102, "_prepareTrigger": 0}, 1006: {"_id": 1006, "_prepareTrigger": 56301}},
+    "item": {30002: {"_id": 30002, "_class": 2, "_setting": 1, "_backpack_stack": 99, "_storage_stack": 99},
+             30005: {"_id": 30005, "_class": 2, "_setting": 1, "_backpack_stack": 99, "_storage_stack": 99}},
+    "item_setting": {1: {"_backpack_group": 1}},
+    "giftbox": {5005: {"_typeData": [1, 1], "_pidData": [32, 33], "_amountData": [2, 7], "_id": 5005}},
     "cron": {0: {"_action": 3, "_intargs": [101, 24, 0, 0], "_wday": "1,2,3,4,5,6,7", "_year": "", "_month": "", "_day": ""}},
     "energy": {t: {"_energyDefault": d, "_energyCapDefault": c, "_energyAutoFillType": 0, "_energyAutoFillParam": p}
                for t, (d, c, p) in {1: (40, 40, "360"), 16: (8, 8, "3600"), 17: (3, 3, "3600"), 256: (3, 3, "21600"), 4096: (10, 10, "900")}.items()},
@@ -38,7 +45,8 @@ TABLES = {
 FLOORS = {"sections": {"101": {"pool": ["20001_00000"], "boss": "20002_00000"},
                        "1001": {"pool": ["30001_00001", "30001_00002"], "boss": "30002_00000"}},
           "floors": {"20001_00000": {"born": 10500101, "interacts": [[10100226, 1, 501, "empty", []], [10400155, 4, 0, "obj036_01", ["0", "1", ""]],
-                                                                    [10300001, 3, 0, "obj018_01", []], [10200125, 2, 101, "obj005_01", ["0"]]]},
+                                                                    [10300001, 3, 0, "obj018_01", []], [10200125, 2, 101, "obj005_01", ["0"]],
+                                                                    [10200999, 2, 1006, "obj006_01", ["0"]]]},
                      "20002_00000": {"born": 0, "interacts": [[10100133, 1, 503, "empty", []], [10400195, 4, 0, "obj036_01", []]]},
                      "30001_00001": {"born": 10500160, "interacts": []}, "30001_00002": {"born": 10500170, "interacts": []},
                      "30002_00000": {"born": 10500180, "interacts": []}},
@@ -205,7 +213,8 @@ def test_interaction_follows_the_kind_table_and_the_floor_data():
     assert DG.interaction(FLOORS, run, 10100226, DG.MOB) == "battle"
     assert DG.interaction(FLOORS, run, 10400155, DG.ENTRANCE) == "next"
     assert DG.interaction(FLOORS, run, 10300001, DG.GATE) == "open"
-    assert DG.interaction(FLOORS, run, 10200125, DG.SALVAGE) == "ignore"                        # 宝箱是 6d
+    assert DG.interaction(FLOORS, run, 10200125, DG.SALVAGE) == "salvage"
+    assert DG.interaction(FLOORS, dict(run, opened=["0:10200125"]), 10200125, DG.SALVAGE) == "ignore"   # 这一局这层开过了
     assert DG.interaction(FLOORS, run, 10100226, DG.SALVAGE) == "ignore"                        # Kind 和这层的数据对不上
     assert DG.interaction(FLOORS, run, 10100133, DG.MOB) == "ignore"                            # 不在这一层
     assert DG.interaction(FLOORS, None, 10100226, DG.MOB) == "ignore"
@@ -227,3 +236,58 @@ def test_routes_mob_battle_next_floor_and_leaving_sync_the_legacy_state():
     assert ignored.s32 == ((2457,), (DG.ERR_INTERACT,)) and s["dungeon_run"]["floor"] == 1
     call(s, 5, (), legacy)
     assert legacy.mirrored[-1] is None
+
+
+CHESTS = {"chests": {"20001_00000/10200125": {"items": {"30002": 2}}}, "salvage": {"102": {"items": {"30002": 1, "30005": 1}}}}
+
+
+class FakeRewards:
+    def resolve(self, gid, force=None):
+        return {"currency": {32: gid % 10}, "items": {}, "roles": {}}
+
+
+def test_chest_contents_come_from_the_data_then_the_sepith_box_one_tier_up():
+    assert DL.chest(CHESTS, FakeRewards(), "20001_00000", 10200125, 101, 1) == {"currency": {}, "items": {30002: 2}}
+    assert DL.chest(CHESTS, FakeRewards(), "20002_00000", 10200112, 102, 1) == {"currency": {}, "items": {30002: 1, 30005: 1}}
+    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, 1)["currency"] == {32: 5}                  # 难度 1 → 5005
+    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, 3)["currency"] == {32: 6}                  # 最高 5006
+
+
+def test_bc_water_rises_until_a_hit_and_the_nineteenth_is_certain():
+    class Never:
+        def randrange(self, n):
+            return n - 1
+    s = {}
+    assert [DL.bc_roll(s, Never()) for _ in range(19)] == [0] * 18 + [DL.BC_AMOUNT] and s[DL.WATER] == 0
+    class Always:
+        def randrange(self, n):
+            return 0
+    s = {DL.WATER: 3}
+    assert DL.bc_roll(s, Never()) == 0 and s[DL.WATER] == 4
+    assert DL.bc_roll(s, Always()) == DL.BC_AMOUNT and s[DL.WATER] == 0
+    assert DL.WATER in N.SAVE_KEYS                                                              # 水位跨重启保留
+
+
+def test_items_that_do_not_fit_in_the_rucksack_are_not_given():
+    s = {"items": {}, "item_slot_next": 1}
+    full = dict(s, items={"30005@%d" % i: {"a": 99, "bp": B.DUNGEON, "slot": i} for i in range(1, 21)}, item_slot_next=21)
+    got = {"currency": {33: 5}, "items": {30002: 2}}
+    res = DL.give(D, s, got)
+    assert res["given"] == got and len(res["changes"]) == 1 and s["items"]["30002"]["bp"] == B.DUNGEON   # 进リュック
+    res = DL.give(D, full, got)
+    assert res["given"] == {"currency": {33: 5}, "items": {}} and res["changes"] == []              # リュック满了：物品拿不到，货币照给
+
+
+def test_route_opens_a_chest_once_and_skips_keyed_ones(monkeypatch):
+    monkeypatch.setattr(DL, "rules", lambda path=None: CHESTS)
+    s = dict(state(), items={}, item_slot_next=1, currencies={}, dungeon_bc_water=0)
+    call(s, 0, (101, 101))
+    salvage, opened, bag, *rest = call(s, 2, (10200125, 2, 56, 53))
+    assert salvage.s32 == ((515,), (10200125,)) and salvage.strs[0][0] == "101"
+    assert json.loads(salvage.strs[0][1])["item"] == {"30002": 2} and salvage.strs[0][2] == "[]"
+    assert opened.s32 == ((258,), (10200125, 2, 0, 1)) and bag.index == C_BACKPACK
+    assert s["dungeon_run"]["opened"] == ["0:10200125"] and s["dungeon_bc_water"] in (0, 1)
+    [again] = call(s, 2, (10200125, 2, 56, 53))
+    assert again.s32 == ((2457,), (DG.ERR_INTERACT,))                                               # 开过了
+    [keyed] = call(s, 2, (10200999, 2, 0, 0))
+    assert keyed.s32 == ((2457,), (DG.ERR_INTERACT,)) and "0:10200999" not in s["dungeon_run"]["opened"]

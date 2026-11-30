@@ -12,16 +12,20 @@ import logging
 import random
 
 from ..core.clock import business_day
-from ..ids import C_DUNGEON, C_ENERGY, S_DUNGEON
+from ..ids import C_BACKPACK, C_DUNGEON, C_ENERGY, S_DUNGEON
 from ..proto import MODULES
 from ..services import dungeon as DG
+from ..services import bag as B
+from ..services import currency as CUR
 from ..services import dungeon_battle as DB
+from ..services import dungeon_loot as DL
+from ..services.rewards import Rewards
 from ..services import energy as EN
 from ..services import event_dungeon as ED
 
 M = MODULES["dungeon"]
-SAVE_KEYS = (DG.RUN,)
-REPLY_ENTER, REPLY_NEXT, REPLY_INTERACT, REPLY_REWARD, REPLY_EXIT, REPLY_LIST, REPLY_GAME_START, REPLY_ERROR =     256, 257, 258, 259, 261, 262, 276, 2457
+SAVE_KEYS = (DG.RUN, DL.WATER)
+REPLY_ENTER, REPLY_NEXT, REPLY_INTERACT, REPLY_REWARD, REPLY_EXIT, REPLY_LIST, REPLY_GAME_START, REPLY_SALVAGE, REPLY_ERROR =     256, 257, 258, 259, 261, 262, 276, 515, 2457
 log = logging.getLogger(__name__)
 _rng = random.Random()
 
@@ -100,10 +104,42 @@ def register(router, rng=None):
             log.info("下一层：%s", run["floors"][run["floor"]])
             ctx.send(C_DUNGEON, s32=[[REPLY_INTERACT], DG.interact_reply(uid, kind, True)], strs=[[]])
             return ctx.send(C_DUNGEON, s32=[[REPLY_NEXT], [1, run["instance"]]], strs=[[DG.floor_json(data, run)]])
+        if how == "salvage":
+            salvage = DG.find(data, run, uid, kind)[2]
+            if (ctx.design.row("salvage_group", salvage) or {}).get("_prepareTrigger"):
+                how = "ignore"                                       # 要钥匙的宝箱：6d 后面做
+            else:
+                return open_chest(ctx, uid, salvage)
         if how == "open":
             return ctx.send(C_DUNGEON, s32=[[REPLY_INTERACT], DG.interact_reply(uid, kind, True)], strs=[[]])
         log.info("交互没处理：uid %s Kind %s", uid, kind)
         _error(ctx, DG.ERR_INTERACT, [str(uid)])
+
+    def open_chest(ctx, uid, salvage):
+        """开宝箱：先 515（客户端按 uid 记下结果，开箱动画播完显示），再 258 status 1（播开箱动画），然后背包、货币变化。"""
+        work = ctx.work(DG.LOOT_KEYS, read=DG.LOOT_READ)
+        run = work[DG.RUN]
+        floor = run["floors"][run["floor"]]
+        difficulty = (ctx.design.row("dgn_section_info", run["section"]) or {}).get("_difficulty") or 1
+        got = DL.chest(DL.rules(), Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop")), floor, uid, salvage, difficulty)
+        bc = DL.bc_roll(work, rng)
+        if bc:
+            got["currency"][CUR.BC] = got["currency"].get(CUR.BC, 0) + bc
+        equipped = B.equipped_slots(work.get("orbments"))
+        result = DL.give(ctx.design, work, got, equipped)
+        DG.mark_opened(work, uid)
+        bag_rpcs = B.change_rpcs(work, result["changes"], equipped) if result["changes"] else None
+        ctx.put_work(work)
+        log.info("开宝箱：%s（salvage %s）→ 货币 %s、物品 %s；没放下的 %s", uid, salvage, result["given"]["currency"], result["given"]["items"],
+                 {k: v for k, v in got["items"].items() if k not in result["given"]["items"]})
+        ctx.send(C_DUNGEON, s32=[[REPLY_SALVAGE], [uid]], strs=[[str(salvage), DL.result_json(result["given"]), "[]"]])
+        ctx.send(C_DUNGEON, s32=[[REPLY_INTERACT], DG.interact_reply(uid, DG.SALVAGE, True)], strs=[[]])
+        if bag_rpcs:
+            u32, u64, strs = bag_rpcs
+            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
+        for update in result["updates"]:
+            index, u32, s32, strs = CUR.update_rpc(update)
+            ctx.send(index, u32=u32, s32=s32, strs=strs)
 
     @router.route(S_DUNGEON, M.up["RETREAT"])
     def retreat(ctx, rpc):

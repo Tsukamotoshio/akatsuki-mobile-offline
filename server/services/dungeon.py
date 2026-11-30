@@ -45,9 +45,11 @@ BATTLE_SCENE = 1
 RETREAT = 3
 ERR_ENTER, ERR_INTERACT, ERR_AP = 2, 5, 35
 MOB, SALVAGE, GATE, ENTRANCE, PLAYER, BREAK_BOX, ANCHOR = 1, 2, 3, 4, 5, 6, 7
-# Kind → 处理办法：battle 开战、open 回 status 1（门打开）、next 去下一层；不在表里的回 ERR_INTERACT（只解锁输入，什么都不变）。
-# 采掘 / 宝箱、破坏箱的奖励是 6d，最后一层的出口（通关结算）是 6e，到时在这里加
-INTERACTIONS = {MOB: "battle", GATE: "open", ENTRANCE: "next"}
+# Kind → 处理办法：battle 开战、open 回 status 1（门打开）、next 去下一层、salvage 开宝箱（services/dungeon_loot，一局里每个只开一次）；
+# 不在表里的回 ERR_INTERACT（只解锁输入，什么都不变）。破坏箱是 6d 后面，最后一层的出口（通关结算）是 6e
+INTERACTIONS = {MOB: "battle", GATE: "open", ENTRANCE: "next", SALVAGE: "salvage"}
+LOOT_KEYS = (RUN, "items", "item_slot_next", "currencies", "dungeon_bc_water")
+LOOT_READ = ("orbments", "backpack_buys")
 _cache = {}
 
 
@@ -136,7 +138,19 @@ def interaction(data, run, uid, kind):
     how = INTERACTIONS.get(kind, "ignore")
     if how == "next" and run["floor"] >= len(run["floors"]) - 1:
         return "ignore"
+    if how == "salvage" and opened_key(run, uid) in (run.get("opened") or ()):
+        return "ignore"
     return how
+
+
+def opened_key(run, uid):
+    return "%d:%d" % (run["floor"], uid)
+
+
+def mark_opened(s, uid):
+    """这一局这层的这个宝箱开过了（存进 s[RUN]["opened"]）。"""
+    run = s[RUN]
+    s[RUN] = dict(run, opened=[*(run.get("opened") or ()), opened_key(run, uid)])
 
 
 def interact_reply(uid, kind, status):
