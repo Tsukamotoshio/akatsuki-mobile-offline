@@ -28,6 +28,8 @@
     不处理的交互回 REPLY_ERROR 2457 [5] + strs [uid]：手游 ErrorHandler 的跳转表里 3、4、5、10 – 16 等码都走同一支——
     把 strs 包成事件派给交互应答，SubSceneFloor.OnInteractReply 见码不为 0 就 UnlockInput(strs[0])，不弹提示。5 是 PC 的 DOOR_CANT_OPEN。
     Kind（手游 InteractiveKind）：1 敌人、2 采掘 / 宝箱、3 门、4 出入口、5 出生点、6 破坏箱、7 动态锚点。各 Kind 怎么处理见 INTERACTIONS。
+    开宝箱 REPLY_SALVAGE 515 [uid] + strs [salvage_group, GiftBoxResultInfo JSON, 探索技能候选]：客户端按 uid 记下结果，开箱动画播完在日志栏显示。
+    第三项是 List<int> 的 JSON，非空就弹探索技能三选一（PanelDungeonBuff，要 1–3 个）；给 "[]" 会以 0 个打开、报错并打断开箱动画，所以给空串。
     下一层 REPLY_GO_TO_NEXT 257 [1 = 摸出口触发, 实例] + strs[0] = 新一层的 SectionFloorInfo；客户端自己切场景，建好后再发 22。
 依据见本地 docs/mobile/07-进度与实施手册.md 6b、6c。
 """

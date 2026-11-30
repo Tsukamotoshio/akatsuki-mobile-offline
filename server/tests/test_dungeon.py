@@ -284,7 +284,7 @@ def test_route_opens_a_chest_once_and_skips_keyed_ones(monkeypatch):
     call(s, 0, (101, 101))
     salvage, opened, bag, *rest = call(s, 2, (10200125, 2, 56, 53))
     assert salvage.s32 == ((515,), (10200125,)) and salvage.strs[0][0] == "101"
-    assert json.loads(salvage.strs[0][1])["item"] == {"30002": 2} and salvage.strs[0][2] == "[]"
+    assert json.loads(salvage.strs[0][1])["item"] == {"30002": 2} and salvage.strs[0][2] == ""            # 不弹探索技能选择
     assert opened.s32 == ((258,), (10200125, 2, 0, 1)) and bag.index == C_BACKPACK
     assert s["dungeon_run"]["opened"] == ["0:10200125"] and s["dungeon_bc_water"] in (0, 1)
     [again] = call(s, 2, (10200125, 2, 56, 53))

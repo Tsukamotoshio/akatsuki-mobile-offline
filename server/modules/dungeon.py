@@ -132,7 +132,7 @@ def register(router, rng=None):
         ctx.put_work(work)
         log.info("开宝箱：%s（salvage %s）→ 货币 %s、物品 %s；没放下的 %s", uid, salvage, result["given"]["currency"], result["given"]["items"],
                  {k: v for k, v in got["items"].items() if k not in result["given"]["items"]})
-        ctx.send(C_DUNGEON, s32=[[REPLY_SALVAGE], [uid]], strs=[[str(salvage), DL.result_json(result["given"]), "[]"]])
+        ctx.send(C_DUNGEON, s32=[[REPLY_SALVAGE], [uid]], strs=[[str(salvage), DL.result_json(result["given"]), ""]])
         ctx.send(C_DUNGEON, s32=[[REPLY_INTERACT], DG.interact_reply(uid, DG.SALVAGE, True)], strs=[[]])
         if bag_rpcs:
             u32, u64, strs = bag_rpcs
