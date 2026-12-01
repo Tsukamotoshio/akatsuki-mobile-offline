@@ -107,10 +107,9 @@ def register(router, rng=None):
             return ctx.send(C_DUNGEON, s32=[[REPLY_NEXT], [1, run["instance"]]], strs=[[DG.floor_json(data, run)]])
         if how == "salvage":
             salvage = DG.find(data, run, uid, kind)[2]
-            if DL.tier(DL.rules(), ctx.design.row("salvage_group", salvage) or {}) == DL.KEYED:
-                how = "ignore"                                       # 要钥匙的宝箱：6d 后面做
-            else:
-                return open_chest(ctx, uid, salvage)
+            if open_chest(ctx, uid, salvage):
+                return
+            how = "ignore"                                           # 要钥匙但钥匙不够
         if how == "break":
             return break_box(ctx, uid)
         if how == "broken":
@@ -151,18 +150,28 @@ def register(router, rng=None):
             ctx.send(index, u32=u32, s32=s32, strs=strs)
 
     def open_chest(ctx, uid, salvage):
-        """开宝箱：先 515（客户端按 uid 记下结果，开箱动画播完显示），再 258 status 1（播开箱动画），然后背包、货币变化。"""
+        """开宝箱：先扣钥匙（要的话），再 515（客户端按 uid 记下结果，开箱动画播完显示）、258 status 1（播开箱动画），然后背包、货币变化。
+        钥匙不够、或要钥匙的宝箱リュック放不下，返回 False，什么都没动。"""
         work, run, difficulty, rewards = loot_work(ctx)
         floor = run["floors"][run["floor"]]
-        got = DL.chest(DL.rules(), rewards, floor, uid, salvage,
-                       ctx.design.row("salvage_group", salvage) or {}, difficulty)
+        salvage_row = ctx.design.row("salvage_group", salvage) or {}
+        equipped = B.equipped_slots(work.get("orbments"))
+        needed = DL.keys(ctx.design, salvage_row)
+        ok, key_changes = DL.take_keys(work, needed, equipped)
+        if not ok:
+            log.info("开宝箱 %s：钥匙不够（要 %s）", uid, needed)
+            return False
+        got = DL.chest(DL.rules(), rewards, floor, uid, salvage, salvage_row, difficulty)
         bc = DL.bc_roll(work, rng)
         if bc:
             got["currency"][CUR.BC] = got["currency"].get(CUR.BC, 0) + bc
-        equipped = B.equipped_slots(work.get("orbments"))
         result = DL.give(ctx.design, work, got, equipped)
+        if needed and len(result["given"]["items"]) < len([n for n in got["items"].values() if n > 0]):
+            log.info("开宝箱 %s：リュック放不下，不开、不扣钥匙", uid)   # 钥匙是消耗品：放不下就整个不做（work 不提交）
+            return False
         DG.mark_opened(work, uid)
-        bag_rpcs = B.change_rpcs(work, result["changes"], equipped) if result["changes"] else None
+        changes = key_changes + result["changes"]
+        bag_rpcs = B.change_rpcs(work, changes, equipped) if changes else None
         ctx.put_work(work)
         log.info("开宝箱：%s（salvage %s）→ 货币 %s、物品 %s；没放下的 %s", uid, salvage, result["given"]["currency"], result["given"]["items"],
                  {k: v for k, v in got["items"].items() if k not in result["given"]["items"]})
@@ -174,6 +183,7 @@ def register(router, rng=None):
         for update in result["updates"]:
             index, u32, s32, strs = CUR.update_rpc(update)
             ctx.send(index, u32=u32, s32=s32, strs=strs)
+        return True
 
     @router.route(S_DUNGEON, M.up["RETREAT"])
     def retreat(ctx, rpc):

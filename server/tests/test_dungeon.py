@@ -33,9 +33,12 @@ TABLES = {
                          1002: {"_id": 1002, "_ap_ticket": 20, "_resultId": 1002, "_defalutCP": 25}},
     "mob_group": {501: {"_id": 501, "_mobClass": 0}, 503: {"_id": 503, "_mobClass": 2}},
     "role": {r: {"_id": r, "_spd": 10.0 + r % 10, "_hp": 50.0 * (r % 10), "_commonAtk": 8000 + r % 10} for r in (100107, 100108, 100113, 777)},
-    "salvage_group": {101: {"_id": 101, "_prepareTrigger": 0}, 102: {"_id": 102, "_prepareTrigger": 0}, 1006: {"_id": 1006, "_prepareTrigger": 56301}},
+    "salvage_group": {101: {"_id": 101, "_prepareTrigger": 0}, 102: {"_id": 102, "_prepareTrigger": 0}, 1006: {"_id": 1006, "_skin": "obj006_01", "_prepareTrigger": 56301}},
     "item": {30002: {"_id": 30002, "_class": 2, "_setting": 1, "_backpack_stack": 99, "_storage_stack": 99},
-             30005: {"_id": 30005, "_class": 2, "_setting": 1, "_backpack_stack": 99, "_storage_stack": 99}},
+             30005: {"_id": 30005, "_class": 2, "_setting": 1, "_backpack_stack": 99, "_storage_stack": 99},
+             200000123: {"_id": 200000123, "_class": 2, "_setting": 1, "_backpack_stack": 99, "_storage_stack": 99}},
+    "trigger": {56301: {"_id": 56301, "_cItemEnabled": True, "_cItem1Id": 200000123, "_cItem1Val": 1, "_cItem1Backpack": 1,
+                        "_cItem2Id": 0, "_cItem2Val": 0, "_cItem3Id": 0, "_cItem3Val": 0}},
     "item_setting": {1: {"_backpack_group": 1}},
     "giftbox": {5004: {"_typeData": [1], "_pidData": [32], "_amountData": [4], "_id": 5004},
                 5005: {"_typeData": [1, 1], "_pidData": [32, 33], "_amountData": [2, 7], "_id": 5005}},
@@ -321,3 +324,32 @@ def test_route_breaks_a_box_once_and_shows_sepith_or_bc(monkeypatch):
     monkeypatch.setattr(DL, "bc_roll", lambda s, rng: DL.BC_AMOUNT)
     broke, *_ = call(s2, 2, (10600151, 6, 0, 0))
     assert broke.strs == (("1", "5", "200010058"),)                                                # 中了 BC：显示 BC
+
+
+def test_keyed_chest_takes_the_key_and_gives_the_keyed_tier(monkeypatch):
+    monkeypatch.setattr(DL, "rules", lambda path=None: CHESTS)
+    monkeypatch.setattr(DL, "bc_roll", lambda s, rng: 0)
+    only_storage = dict(state(), items={"200000123": {"a": 1, "bp": B.STORAGE, "slot": 1}}, item_slot_next=2, currencies={}, dungeon_bc_water=0)
+    call(only_storage, 0, (101, 101))
+    [refused] = call(only_storage, 2, (10200999, 2, 0, 0))
+    assert refused.s32 == ((2457,), (DG.ERR_INTERACT,)) and only_storage["items"]["200000123"]["a"] == 1   # 条件只认リュック里的
+    s = dict(state(), items={"200000123": {"a": 1, "bp": B.STORAGE, "slot": 1}, "200000123@2": {"a": 1, "bp": B.DUNGEON, "slot": 2}},
+             item_slot_next=3, currencies={}, dungeon_bc_water=0)
+    call(s, 0, (101, 101))
+    salvage, opened, bag, *_ = call(s, 2, (10200999, 2, 0, 0))
+    assert salvage.s32 == ((515,), (10200999,)) and opened.s32 == ((258,), (10200999, 2, 0, 1)) and bag.index == C_BACKPACK
+    assert s["items"]["200000123"]["a"] == 1 and "200000123@2" not in s["items"]                   # 扣的是リュック那把，倉庫的不动
+    assert "0:10200999" in s["dungeon_run"]["opened"]
+    assert DL.keys(D, D.row("salvage_group", 1006)) == [(200000123, 1, 1)] and DL.keys(D, D.row("salvage_group", 101)) == []
+
+
+def test_keyed_chest_does_not_take_the_key_when_the_loot_does_not_fit(monkeypatch):
+    monkeypatch.setattr(DL, "rules", lambda path=None: dict(CHESTS, salvage={"1006": {"items": {"30002": 1}}}))
+    monkeypatch.setattr(DL, "bc_roll", lambda s, rng: 0)
+    full = {"30005@%d" % i: {"a": 99, "bp": B.DUNGEON, "slot": i} for i in range(1, 20)}
+    s = dict(state(), items={**full, "200000123@20": {"a": 2, "bp": B.DUNGEON, "slot": 20}}, item_slot_next=21, currencies={},
+             dungeon_bc_water=0)
+    call(s, 0, (101, 101))
+    [refused] = call(s, 2, (10200999, 2, 0, 0))
+    assert refused.s32 == ((2457,), (DG.ERR_INTERACT,)) and s["items"]["200000123@20"]["a"] == 2
+    assert "0:10200999" not in (s["dungeon_run"].get("opened") or [])

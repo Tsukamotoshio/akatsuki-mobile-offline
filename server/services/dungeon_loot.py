@@ -8,7 +8,8 @@
 每开一个宝箱、打碎一个破坏箱再掷一次少量无偿 BC（自定，水位）：起始 10%，每次没中 +5%，中了回到 10%，连续 18 次不中第 19 次必中；中了给 10 无偿 BC。
   水位（连续没中的次数）存档键 dungeon_bc_water，跨副本、跨天保留。
 探索中得到的物品进リュック（bag.grant 的 in_dungeon），リュック放不下的那件拿不到（原版）；货币直接入账。
-要钥匙的宝箱（salvage_group._prepareTrigger 不为 0）还没做（6d 后面），调用方先挡掉。
+要钥匙的宝箱（salvage_group._prepareTrigger 不为 0）：开箱条件是那个触发器的物品条件（「持有某物品 ≥ N」），开的时候扣掉这些物品
+（钥匙是消耗品，wiki：みっしぃの秘境(LE)の鍵 一把开一个）。客户端没钥匙时自己弹提示、不发交互；服务器再查一次，不够就什么都不做。
 """
 import copy
 import json
@@ -35,6 +36,40 @@ def rules(path=None):
 
 def _counts(d):
     return {int(k): int(v) for k, v in (d or {}).items()}
+
+
+def keys(design, salvage_row):
+    """开这个宝箱要扣的物品 [(物品, 背包, 数)]：_prepareTrigger 的物品条件，同一物品同一背包的合计。不要钥匙的是 []。
+    背包（_cItemNBackpack）0 = 哪里都算，否则是服务端背包种类（1 = リュック），客户端 CheckItemCondition 只数那个包。"""
+    row = design.row("trigger", salvage_row.get("_prepareTrigger") or 0)
+    if not row or not row.get("_cItemEnabled"):
+        return []
+    need = {}
+    for n in (1, 2, 3):
+        if row["_cItem%dId" % n] > 0 and row["_cItem%dVal" % n] > 0:
+            key = (row["_cItem%dId" % n], row.get("_cItem%dBackpack" % n) or 0)
+            need[key] = need.get(key, 0) + row["_cItem%dVal" % n]
+    return [(iid, bp, n) for (iid, bp), n in sorted(need.items())]
+
+
+def _key_recs(s, iid, bp, equipped):
+    return [r for k, r in sorted((s.get("items") or {}).items(), key=lambda kr: kr[1]["slot"])
+            if B.key_iid(k) == iid and r["slot"] not in equipped and (not bp or B.bag_of(r, equipped) == bp)]
+
+
+def take_keys(s, needed, equipped=()):
+    """扣钥匙：全部够才扣（只数、只扣条件指定的那个包），返回 (扣成没有, [背包变化])。不够时 s 不动。"""
+    if any(sum(r["a"] for r in _key_recs(s, iid, bp, equipped)) < n for iid, bp, n in needed):
+        return False, []
+    changes = []
+    for iid, bp, n in needed:
+        for rec in _key_recs(s, iid, bp, equipped):
+            used = min(n, rec["a"])
+            changes += B.take_slot(s, rec["slot"], used, equipped)[1]
+            n -= used
+            if n <= 0:
+                break
+    return True, changes
 
 
 def tier(configured, salvage_row):
