@@ -72,6 +72,27 @@ def take_keys(s, needed, equipped=()):
     return True, changes
 
 
+def anchor_chests(design, configured, data, run, rng):
+    """这一局当前这层的锚点上刷哪些宝箱：[[uid（= 锚点 uid）, 2, salvage 号, 模型, []]]。头目层（最后一层）不刷。
+    规则见 rules/dungeon_chests.json 的说明。"""
+    if run["floor"] >= len(run["floors"]) - 1:
+        return []
+    anchors = [it for it in (data["floors"].get(run["floors"][run["floor"]]) or {}).get("interacts", ()) if it[1] == 7]
+    entry = (configured.get("anchors") or {}).get(str(run["section"]))
+    if entry:
+        count = min(int(entry.get("count") or len(anchors)), len(anchors))           # 不写 count = 每个锚点都刷
+        picked = sorted(rng.sample(anchors, count), key=lambda it: it[0])
+        return [[it[0], 2, int(entry["salvage"]), it[3], []] for it in picked]
+    rows, listed = design.table("salvage_group"), set(configured.get("salvage") or {})
+    out = []
+    for it in anchors:
+        model = (configured.get("anchor_models") or {}).get(it[3], it[3])
+        sid = min((i for i, r in rows.items() if r.get("_skin") == model and not r.get("_prepareTrigger") and str(i) not in listed), default=None)
+        if sid is not None:
+            out.append([it[0], 2, sid, model, []])
+    return out
+
+
 def tier(configured, salvage_row):
     """宝箱的档位：要钥匙的是 KEYED，其余按模型；模型没配的返回 None。"""
     if salvage_row.get("_prepareTrigger"):

@@ -6,7 +6,7 @@
 客户端的规则（反汇编手游 PlayerDungeon / EnterDungeonHandler / SectionFloorInfoConverter / RewardHolder / ErrorHandler）：
   - 进本 ENTER_DUNGEON 0 [实例, section] → REPLY_ENTER_DUNGEON 256 [实例, 是否重连, 0] + strs[0] = SectionFloorInfo 的 JSON：
     "1" section、"2" 第几层（0 起，标题显示 +1）、"3" 楼层名（客户端按名字读 OBB 里的楼层文本）、"4" 战斗场景（battle_scene 的行；表里查不到各副本用哪个，
-    先用 1 = scene_b01，和旧实现一样，自定）、"6" 动态物件（6d）、"7" 预载的敌人、"12" 是不是最后一层（"1"）、"38" 破坏箱怪（6c）、"99" 出生点 uid（可以没有）。
+    先用 1 = scene_b01，和旧实现一样，自定）、"6" 动态物件 [{"21": uid, "22": salvage, "23": Kind, "24": 锚点 uid}]（客户端按 "24" 放到锚点上；锚点宝箱的 uid 就用锚点 uid）、"7" 预载的敌人、"12" 是不是最后一层（"1"）、"38" 破坏箱怪（6c）、"99" 出生点 uid（可以没有）。
     PC 版另有 "5" 支援角色、"70" 任务，手游不读。
     strs[1]（不是重连时）= 出战队伍 List<RoleData>[2] 的 JSON [[先发], [替补]]：手游 EnterDungeonHandler.CreateRoleData 把它反序列化后直接
     设成 PlayerBattle.TeamRoles（PC 是客户端自己克隆编成、再加 section 的 _defalutCP；手游改成服务器给）。每人带 "resume": true 和
@@ -99,7 +99,8 @@ def start(design, data, s, rules, instance, section, day, now_ts, rng):
 def floor_json(data, run):
     name = run["floors"][run["floor"]]
     born = (data["floors"].get(name) or {}).get("born") or 0
-    info = {"1": str(run["section"]), "2": str(run["floor"]), "3": name, "4": str(BATTLE_SCENE), "6": [], "7": [],
+    dynamic = [{"21": str(it[0]), "22": str(it[2]), "23": str(it[1]), "24": str(it[0])} for it in run.get("dynamic") or ()]
+    info = {"1": str(run["section"]), "2": str(run["floor"]), "3": name, "4": str(BATTLE_SCENE), "6": dynamic, "7": [],
             "12": "1" if run["floor"] == len(run["floors"]) - 1 else "0", "38": []}
     if born:
         info["99"] = str(born)
@@ -131,9 +132,16 @@ def pay(s, rules, now_ts):
 
 
 def find(data, run, uid, kind):
-    """这一局当前这层上、这个 Kind、这个 uid 的交互物 [uid, Kind, Sid, 模型, 参数]；没有返回 None。"""
+    """这一局当前这层上、这个 Kind、这个 uid 的交互物 [uid, Kind, Sid, 模型, 参数]（楼层文本里的，加上锚点上刷的 run["dynamic"]）；
+    没有返回 None。"""
     floor = data["floors"].get(run["floors"][run["floor"]]) or {}
-    return next((it for it in floor.get("interacts", ()) if it[0] == uid and it[1] == kind), None)
+    return next((it for it in (*floor.get("interacts", ()), *(run.get("dynamic") or ())) if it[0] == uid and it[1] == kind), None)
+
+
+def set_dynamic(s, objs):
+    """这一层锚点上刷的东西（services/dungeon_loot.anchor_chests 的结果）记进 s[RUN]，楼层信息的 "6" 和交互都按它。"""
+    s[RUN] = dict(s[RUN], dynamic=objs)
+    return s[RUN]
 
 
 def interaction(data, run, uid, kind):

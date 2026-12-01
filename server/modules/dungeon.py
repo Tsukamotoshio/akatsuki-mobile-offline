@@ -59,9 +59,10 @@ def register(router, rng=None):
         except DG.Refused as e:
             log.info("进本被拒：%s", e)
             return _error(ctx, e.code)
+        run = DG.set_dynamic(work, DL.anchor_chests(ctx.design, DL.rules(), data, run, rng))
         ctx.put_work(work)
         ctx.legacy["dungeon_mirror"](run)
-        log.info("进本：副本 %s / %s，楼层 %s", run["instance"], run["section"], run["floors"])
+        log.info("进本：副本 %s / %s，楼层 %s，锚点宝箱 %s", run["instance"], run["section"], run["floors"], [it[2] for it in run["dynamic"]])
         ctx.send(C_DUNGEON, s32=[[REPLY_ENTER], [run["instance"], 0, 0]],
                  strs=[[DG.floor_json(data, run), DG.team_json(ctx.design, run, ctx.legacy["team_roles"]())]])
 
@@ -100,6 +101,7 @@ def register(router, rng=None):
         if how == "next":
             work = ctx.work((DG.RUN,))
             run = DG.next_floor(work)
+            run = DG.set_dynamic(work, DL.anchor_chests(ctx.design, DL.rules(), data, run, rng))
             ctx.put_work(work)
             ctx.legacy["dungeon_mirror"](run)
             log.info("下一层：%s", run["floors"][run["floor"]])

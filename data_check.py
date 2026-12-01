@@ -14,7 +14,8 @@
     会列出的副本每个难度都有楼层（data/dungeon_floors.json）。
   地城战斗：rules/dungeon_battles.json 配的敌人组在 mob_group 里、敌人是 role 表里的敌方角色；
     楼层上每个敌人组都配得出敌人（配了编成，或者 dungeon_floors.json 有占位角色）。
-  地城宝箱：rules/dungeon_chests.json 各档（和破坏箱）的奖励组在对应的表里；楼层上的每个宝箱都配了内容或分得出档。
+  地城宝箱：rules/dungeon_chests.json 各档（和破坏箱）的奖励组在对应的表里；楼层上的每个宝箱都配了内容或分得出档；
+    普通层的锚点都刷得出宝箱、分得出档，锚点配的宝箱号存在。
 
 用法：python tools/jp_mobile/data_check.py      有问题时列出（每类给一个例子）并以 1 退出
 """
@@ -162,6 +163,25 @@ def check_dungeon_chests(d):
             for gid in group["by_difficulty"]:
                 if d.row(group["table"], gid) is None:
                     problem("宝箱奖励组不在表里", (name, group["table"], gid))
+    for sec, entry in (configured.get("anchors") or {}).items():
+        if d.row("salvage_group", int(entry["salvage"])) is None:
+            problem("锚点配的宝箱不在 salvage_group 里", (sec, entry))
+        if "count" in entry and int(entry["count"]) < 1:
+            problem("锚点配的 count 要 ≥ 1（不写 = 每个锚点都刷）", (sec, entry))
+    import random
+    for sec, chain in floors["sections"].items():
+        for floor in chain["pool"]:
+            run = {"section": int(sec), "floors": [floor, chain["boss"]], "floor": 0}
+            anchors = [it for it in floors["floors"][floor]["interacts"] if it[1] == 7]
+            got = DL.anchor_chests(d, configured, floors, run, random.Random(0))
+            if str(sec) in (configured.get("anchors") or {}) and not got:
+                problem("配了锚点宝箱的副本，普通层上没有锚点", (sec, floor))
+            if str(sec) not in (configured.get("anchors") or {}) and len(got) != len(anchors):
+                problem("普通层有锚点刷不出宝箱（模型找不到 salvage_group）", (sec, floor, sorted({it[3] for it in anchors})))
+            for it in got:
+                listed = str(it[2]) in (configured.get("salvage") or {})
+                if not listed and DL.tier(configured, d.row("salvage_group", it[2]) or {}) not in (configured.get("pools") or {}):
+                    problem("锚点宝箱分不出档", (sec, it))
     chests = {(name, it[0], it[2]) for name, floor in floors["floors"].items() for it in floor["interacts"] if it[1] == DG.SALVAGE}
     for name, uid, sid in sorted(chests):
         listed = "%s/%s" % (name, uid) in (configured.get("chests") or {}) or str(sid) in (configured.get("salvage") or {})

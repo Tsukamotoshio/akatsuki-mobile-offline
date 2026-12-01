@@ -33,7 +33,8 @@ TABLES = {
                          1002: {"_id": 1002, "_ap_ticket": 20, "_resultId": 1002, "_defalutCP": 25}},
     "mob_group": {501: {"_id": 501, "_mobClass": 0}, 503: {"_id": 503, "_mobClass": 2}},
     "role": {r: {"_id": r, "_spd": 10.0 + r % 10, "_hp": 50.0 * (r % 10), "_commonAtk": 8000 + r % 10} for r in (100107, 100108, 100113, 777)},
-    "salvage_group": {101: {"_id": 101, "_prepareTrigger": 0}, 102: {"_id": 102, "_prepareTrigger": 0}, 1006: {"_id": 1006, "_skin": "obj006_01", "_prepareTrigger": 56301}},
+    "salvage_group": {101: {"_id": 101, "_skin": "obj005_01", "_prepareTrigger": 0}, 102: {"_id": 102, "_skin": "obj005_01", "_prepareTrigger": 0},
+                      1012: {"_id": 1012, "_skin": "obj006_01", "_prepareTrigger": 0}, 1013: {"_id": 1013, "_skin": "obj005_01", "_prepareTrigger": 0}, 1006: {"_id": 1006, "_skin": "obj006_01", "_prepareTrigger": 56301}},
     "item": {30002: {"_id": 30002, "_class": 2, "_setting": 1, "_backpack_stack": 99, "_storage_stack": 99},
              30005: {"_id": 30005, "_class": 2, "_setting": 1, "_backpack_stack": 99, "_storage_stack": 99},
              200000123: {"_id": 200000123, "_class": 2, "_setting": 1, "_backpack_stack": 99, "_storage_stack": 99}},
@@ -50,7 +51,8 @@ FLOORS = {"sections": {"101": {"pool": ["20001_00000"], "boss": "20002_00000"},
                        "1001": {"pool": ["30001_00001", "30001_00002"], "boss": "30002_00000"}},
           "floors": {"20001_00000": {"born": 10500101, "interacts": [[10100226, 1, 501, "empty", []], [10400155, 4, 0, "obj036_01", ["0", "1", ""]],
                                                                     [10300001, 3, 0, "obj018_01", []], [10200125, 2, 101, "obj005_01", ["0"]],
-                                                                    [10200999, 2, 1006, "obj006_01", ["0"]], [10600151, 6, 101, "empty", ["0"]]]},
+                                                                    [10200999, 2, 1006, "obj006_01", ["0"]], [10600151, 6, 101, "empty", ["0"]],
+                                                                    [10700114, 7, 0, "obj006_01", []], [10700236, 7, 0, "empty", []]]},
                      "20002_00000": {"born": 0, "interacts": [[10100133, 1, 503, "empty", []], [10400195, 4, 0, "obj036_01", []]]},
                      "30001_00001": {"born": 10500160, "interacts": []}, "30001_00002": {"born": 10500170, "interacts": []},
                      "30002_00000": {"born": 10500180, "interacts": []}},
@@ -247,7 +249,8 @@ CHESTS = {"chests": {"20001_00000/10200125": {"items": {"30002": 2}}}, "salvage"
           "pools": {"normal": [{"table": "giftbox", "by_difficulty": [5004, 5005, 5006]}],
                     "high": [{"table": "giftbox", "by_difficulty": [5006, 5006, 5006]}, {"table": "itemdrop", "by_difficulty": [29057, 29058, 29058]}],
                     "keyed": [{"table": "itemdrop", "by_difficulty": [29058, 29058, 29058]}] * 2},
-          "break_box": {"table": "giftbox", "by_difficulty": [5004, 5005, 5006]}, "bc_giftbox": 200010058}
+          "break_box": {"table": "giftbox", "by_difficulty": [5004, 5005, 5006]}, "bc_giftbox": 200010058,
+          "anchor_models": {"empty": "obj005_01"}}
 
 
 class FakeRewards:
@@ -353,3 +356,34 @@ def test_keyed_chest_does_not_take_the_key_when_the_loot_does_not_fit(monkeypatc
     [refused] = call(s, 2, (10200999, 2, 0, 0))
     assert refused.s32 == ((2457,), (DG.ERR_INTERACT,)) and s["items"]["200000123@20"]["a"] == 2
     assert "0:10200999" not in (s["dungeon_run"].get("opened") or [])
+
+
+def test_anchor_chests_follow_the_anchor_model_or_the_section_config():
+    run = {"instance": 101, "section": 101, "floors": ["20001_00000", "20002_00000"], "floor": 0}
+    got = DL.anchor_chests(D, dict(CHESTS, salvage={"101": {}}), FLOORS, run, random.Random(1))
+    assert got == [[10700114, 2, 1012, "obj006_01", []], [10700236, 2, 102, "obj005_01", []]]   # 101 单独配了内容，不拿来刷
+    assert DL.anchor_chests(D, CHESTS, FLOORS, dict(run, floor=1), random.Random(1)) == []      # 头目层不刷
+    one = DL.anchor_chests(D, dict(CHESTS, anchors={"101": {"salvage": 1006, "count": 1}}), FLOORS, run, random.Random(1))
+    assert len(one) == 1 and one[0][2] == 1006 and one[0][0] in (10700114, 10700236)
+    every = DL.anchor_chests(D, dict(CHESTS, anchors={"101": {"salvage": 1006}}), FLOORS, run, random.Random(1))
+    assert [it[2] for it in every] == [1006, 1006]                                                # 不写 count：每个锚点都刷
+
+
+def test_entering_puts_anchor_chests_in_the_floor_info_and_they_open(monkeypatch):
+    monkeypatch.setattr(DL, "rules", lambda path=None: CHESTS)
+    monkeypatch.setattr(DL, "bc_roll", lambda s, rng: 0)
+    s = dict(state(), items={}, item_slot_next=1, currencies={}, dungeon_bc_water=0)
+    [enter] = call(s, 0, (101, 101))
+    dynamic = json.loads(enter.strs[0][0])["6"]
+    assert {"21": "10700114", "22": "1012", "23": "2", "24": "10700114"} in dynamic and len(dynamic) == 2
+    salvage, opened, *_ = call(s, 2, (10700114, 2, 0, 0))
+    assert salvage.s32 == ((515,), (10700114,)) and opened.s32 == ((258,), (10700114, 2, 0, 1))
+
+
+def test_next_floor_replaces_the_anchor_chests(monkeypatch):
+    monkeypatch.setattr(DL, "rules", lambda path=None: CHESTS)
+    s = dict(state(), items={}, item_slot_next=1, currencies={}, dungeon_bc_water=0)
+    call(s, 0, (101, 101))
+    assert len(s["dungeon_run"]["dynamic"]) == 2
+    _, nxt = call(s, 2, (10400155, 4, 51, 41))
+    assert json.loads(nxt.strs[0][0])["6"] == [] and s["dungeon_run"]["dynamic"] == []          # 头目层不刷
