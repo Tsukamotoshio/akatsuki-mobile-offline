@@ -112,7 +112,8 @@ def test_taken_over_routes():
 def test_instance_list_json_has_one_entry_per_difficulty_with_clear_and_new_flags():
     rows = json.loads(ED.instance_list_json(1001, [1002]))
     assert [(r["1"], r["8"], r["9"], r["10"], r["11"], r["42"]) for r in rows] == [
-        (1001, True, False, True, "", 0), (1002, True, True, False, "", 0), (1003, True, False, True, "", 0)]
+        (1001, True, False, True, "", 0), (1002, True, True, False, "S", 0), (1003, True, False, True, "", 0)]   # 通关过没记评价的算 S
+    assert json.loads(ED.instance_list_json(1001, [1002], {"1002": "B"}))[1]["11"] == "B"
     assert json.loads(ED.instance_list_json(1007, None)) == []                                       # 没配的副本：空列表
 
 
@@ -124,4 +125,4 @@ def test_get_list_route_replies_262_with_the_instance_and_the_json():
     ctx = Ctx(FixedClock(NOW), {"dgn_cleared": [1004]}, design=D)
     [out] = router.dispatch(ctx, Rpc.make(S_DUNGEON, s32=[[6], [1002]], strs=[[]]))
     assert out.index == C_DUNGEON and out.s32 == ((262,), (1002,))
-    assert json.loads(out.strs[0][0]) == [{"1": 1004, "8": True, "9": True, "10": False, "11": "", "42": 0}]
+    assert json.loads(out.strs[0][0]) == [{"1": 1004, "8": True, "9": True, "10": False, "11": "S", "42": 0}]

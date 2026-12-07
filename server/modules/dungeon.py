@@ -1,6 +1,6 @@
 """地城（活动副本）。已接管：GET_LIST 6（6a）、进本 ENTER_DUNGEON 0、楼层建好 BEGIN_TRIGGER 22、重连的 GAME_START 18、撤退 RETREAT 7、
 离开 EXIT_DUNGEON 5（6b）、交互 INTERACT 2（敌人开战、门、出口去下一层，6c）。
-采掘和破坏箱的奖励、通关结算、断线续玩还没做（6d、6e、6h）。战斗本身还在旧实现（桥 dungeon_battle）。规则和应答格式见 services/dungeon。
+宝箱、破坏箱（6d），最后一层的出口 = 通关结算（6e，services/dungeon_result）。断线续玩还没做（6h）。战斗本身还在旧实现（桥 dungeon_battle）。规则和应答格式见 services/dungeon。
 旧实现的战斗、物品进リュック都看它自己的地城键：进本、下一层、离开时经桥 dungeon_mirror 同步过去。
 
 步骤：本地 docs/mobile/07-进度与实施手册.md 的 6b – 6e、6h。命令号在 sint32 桶。
@@ -19,12 +19,13 @@ from ..services import bag as B
 from ..services import currency as CUR
 from ..services import dungeon_battle as DB
 from ..services import dungeon_loot as DL
+from ..services import dungeon_result as DR
 from ..services.rewards import Rewards
 from ..services import energy as EN
 from ..services import event_dungeon as ED
 
 M = MODULES["dungeon"]
-SAVE_KEYS = (DG.RUN, DL.WATER)
+SAVE_KEYS = (DG.RUN, DL.WATER, *DR.KEYS)
 REPLY_ENTER, REPLY_NEXT, REPLY_INTERACT, REPLY_REWARD, REPLY_EXIT, REPLY_LIST, REPLY_GAME_START, REPLY_BREAK_BOX, REPLY_SALVAGE, REPLY_ERROR =     256, 257, 258, 259, 261, 262, 276, 278, 515, 2457
 SHOW_SEPITH, SHOW_NONE, SHOW_BC = 2, 4, 5                                # 破坏箱的显示类型（BreakBoxType）
 log = logging.getLogger(__name__)
@@ -46,7 +47,7 @@ def register(router, rng=None):
     def get_list(ctx, rpc):
         args = _ints(rpc)
         instance = args[0] if args else 0
-        ctx.send(C_DUNGEON, s32=[[REPLY_LIST], [instance]], strs=[[ED.instance_list_json(instance, ctx.state("dgn_cleared"))]])
+        ctx.send(C_DUNGEON, s32=[[REPLY_LIST], [instance]], strs=[[ED.instance_list_json(instance, ctx.state(DR.CLEARED), ctx.state(DR.RANKS))]])
 
     @router.route(S_DUNGEON, M.up["ENTER_DUNGEON"])
     def enter(ctx, rpc):
@@ -55,7 +56,8 @@ def register(router, rng=None):
         work = ctx.work(DG.KEYS, read=DG.READ)
         data = DG.floors()
         try:
-            run = DG.start(ctx.design, data, work, EN.Rules(ctx.design), args[0], args[1], business_day(now), now.timestamp(), rng)
+            counts = DR.today_counts(ctx.state(DR.PASSES), business_day(now).isoformat())
+            run = DG.start(ctx.design, data, work, EN.Rules(ctx.design), args[0], args[1], business_day(now), now.timestamp(), rng, counts)
         except DG.Refused as e:
             log.info("进本被拒：%s", e)
             return _error(ctx, e.code)
@@ -114,6 +116,8 @@ def register(router, rng=None):
             how = "ignore"                                           # 要钥匙但钥匙不够
         if how == "break":
             return break_box(ctx, uid)
+        if how == "clear":
+            return clear(ctx, uid, kind, data)
         if how == "broken":
             group = DL.rules()["break_box"]["by_difficulty"][0]
             return ctx.send(C_DUNGEON, s32=[[REPLY_BREAK_BOX], [uid, DG.BREAK_BOX, 1, 1]], strs=[["1", str(SHOW_NONE), str(group)]])
@@ -139,6 +143,7 @@ def register(router, rng=None):
         equipped = B.equipped_slots(work.get("orbments"))
         result = DL.give(ctx.design, work, got, equipped)
         DG.mark_opened(work, uid)
+        DG.add_loot(work, result["given"])
         bag_rpcs = B.change_rpcs(work, result["changes"], equipped) if result["changes"] else None
         ctx.put_work(work)
         show = (SHOW_BC, configured["bc_giftbox"]) if CUR.BC in result["given"]["currency"] else (SHOW_SEPITH, shown)
@@ -152,7 +157,7 @@ def register(router, rng=None):
             ctx.send(index, u32=u32, s32=s32, strs=strs)
 
     def open_chest(ctx, uid, salvage):
-        """开宝箱：先扣钥匙（要的话），再 515（客户端按 uid 记下结果，开箱动画播完显示）、258 status 1（播开箱动画），然后背包、货币变化。
+        """开宝箱：先扣钥匙（要的话），再 515（客户端按 uid 记下结果，开箱动画播完显示）、258 isLock 1 + status 1（播开箱动画、停在打开的样子），然后背包、货币变化。
         钥匙不够、或要钥匙的宝箱リュック放不下，返回 False，什么都没动。"""
         work, run, difficulty, rewards = loot_work(ctx)
         floor = run["floors"][run["floor"]]
@@ -172,13 +177,14 @@ def register(router, rng=None):
             log.info("开宝箱 %s：リュック放不下，不开、不扣钥匙", uid)   # 钥匙是消耗品：放不下就整个不做（work 不提交）
             return False
         DG.mark_opened(work, uid)
+        DG.add_loot(work, result["given"])
         changes = key_changes + result["changes"]
         bag_rpcs = B.change_rpcs(work, changes, equipped) if changes else None
         ctx.put_work(work)
         log.info("开宝箱：%s（salvage %s）→ 货币 %s、物品 %s；没放下的 %s", uid, salvage, result["given"]["currency"], result["given"]["items"],
                  {k: v for k, v in got["items"].items() if k not in result["given"]["items"]})
         ctx.send(C_DUNGEON, s32=[[REPLY_SALVAGE], [uid]], strs=[[str(salvage), DL.result_json(result["given"]), ""]])
-        ctx.send(C_DUNGEON, s32=[[REPLY_INTERACT], DG.interact_reply(uid, DG.SALVAGE, True)], strs=[[]])
+        ctx.send(C_DUNGEON, s32=[[REPLY_INTERACT], DG.interact_reply(uid, DG.SALVAGE, True, lock=True)], strs=[[]])
         if bag_rpcs:
             u32, u64, strs = bag_rpcs
             ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
@@ -186,6 +192,61 @@ def register(router, rng=None):
             index, u32, s32, strs = CUR.update_rpc(update)
             ctx.send(index, u32=u32, s32=s32, strs=strs)
         return True
+
+    def clear(ctx, uid, kind, data):
+        """通关：评价、记录（通关过、最好评价、今天的次数）、首次 S 的奖励和翻牌礼盒入账，然后 258（出口的动画）、货币变化、
+        259 Success、新的选关列表；提交之后经桥做旧实现管的分队经验、成就、战绩。规则见 services/dungeon_result。"""
+        day = business_day(ctx.clock.now()).isoformat()
+        work = ctx.work((DG.RUN, *DR.KEYS, "currencies"))
+        run = work[DG.RUN]
+        section = run["section"]
+        section_row = ctx.design.row("dgn_section_info", section) or {}
+        configured = DR.rules()
+        counts = DR.tally(data, run, ctx.state("dungeon_mob_done"))
+        ko = bool(ctx.state("dungeon_ko"))
+        letter = DR.rank(configured, counts, ko)
+        first_clear = int(section) not in {int(x) for x in work.get(DR.CLEARED) or ()}
+        first_s = DR.record(work, section, letter, day)
+        rewards = Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop"))
+        gift_ids = DR.gift_ids(ctx.design.row("dgn_result", section_row.get("_resultId") or 0))
+        gift = DR.add({}, *[rewards.resolve(g, force=1) or {} for g in gift_ids])
+        bonus = (configured["first_s"].get("currency") or {}) if first_s else {}
+        updates = []
+
+        def grant(amounts):
+            """货币入账，返回实际加上的 {种类字符串: 数}（到持有上限的只算加上的）。"""
+            nonlocal updates
+            out = {}
+            for t, n in sorted(amounts.items(), key=lambda kv: int(kv[0])):
+                before = CUR.get(work, int(t))
+                updates += CUR.grant(work, int(t), int(n))[1]
+                if CUR.get(work, int(t)) > before:
+                    out[str(t)] = CUR.get(work, int(t)) - before
+            return out
+        gift_given = grant(gift.get("currency") or {})
+        given = DR.add(DR.add({}, {"currency": gift_given}), {"currency": grant(bonus)})["currency"]
+        work[DG.RUN] = dict(run, cleared=True)
+        ctx.put_work(work)
+        legacy_loot = ctx.state("dungeon_loot") or {}
+        loot = DR.add(DR.add({}, {"currency": (run.get("loot") or {}).get("currency"), "items": (run.get("loot") or {}).get("items")}),
+                      {"currency": legacy_loot.get("currency"), "items": legacy_loot.get("item"), "roles": legacy_loot.get("role")})
+        loot = DR.add(loot, {"currency": given})
+        exp = int(section_row.get("_expValue") or 0)
+        bc = int(loot["currency"].get(str(CUR.BC), 0))
+        ints, strs = DR.reply(section_row, section, letter, DR.result_data(counts, ko, loot), exp, bc,
+                              DR.gift_json({"currency": gift_given}) if gift_ids else "")
+        log.info("通关：section %s 评价 %s（敌人 %s、宝箱 %s、战斗不能 %s）首次 S %s，翻牌 %s，货币 %s，分队经验 %s", section, letter,
+                 counts["mobs"], counts["chests"], ko, first_s, gift_ids, given, exp)
+        ctx.send(C_DUNGEON, s32=[[REPLY_INTERACT], DG.interact_reply(uid, kind, True)], strs=[[]])
+        for update in updates:
+            index, u32, s32, ustrs = CUR.update_rpc(update)
+            ctx.send(index, u32=u32, s32=s32, strs=ustrs)
+        ctx.send(C_DUNGEON, s32=[[REPLY_REWARD], ints], strs=[strs])
+        # 选关列表客户端有缓存就不再请求（InstanceListHolder.HasList），通关过、最好评价要主动推一次新的，覆盖缓存
+        ctx.send(C_DUNGEON, s32=[[REPLY_LIST], [run["instance"]]],
+                 strs=[[ED.instance_list_json(run["instance"], work[DR.CLEARED], work[DR.RANKS])]])
+        # 旧实现管的：分队经验、每日 / 每周 / 首通成就、战绩。放到提交之后：通关记录先落盘，重复结算已被 cleared 拦住
+        ctx.defer(lambda: ctx.legacy["dungeon_cleared"](exp, run["instance"], section, first_clear) or [])
 
     @router.route(S_DUNGEON, M.up["RETREAT"])
     def retreat(ctx, rpc):

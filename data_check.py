@@ -16,6 +16,8 @@
     楼层上每个敌人组都配得出敌人（配了编成，或者 dungeon_floors.json 有占位角色）。
   地城宝箱：rules/dungeon_chests.json 各档（和破坏箱）的奖励组在对应的表里；楼层上的每个宝箱都配了内容或分得出档；
     普通层的锚点都刷得出宝箱、分得出档，锚点配的宝箱号存在。
+  地城结算：rules/dungeon_result.json 的档位字母合法、门槛从高到低在 0–1 之间，首次 S 的货币种类是整数；
+    会列出的副本的结算行（_resultId）有翻牌礼盒的，礼盒都在 giftbox 表里。
 
 用法：python tools/jp_mobile/data_check.py      有问题时列出（每类给一个例子）并以 1 退出
 """
@@ -29,6 +31,8 @@ from server.data import Design                                   # noqa: E402
 from server.services import dungeon as DG                        # noqa: E402
 from server.services import dungeon_battle as DB                 # noqa: E402
 from server.services import dungeon_loot as DL                   # noqa: E402
+from server.services import dungeon_result as DR                 # noqa: E402
+from server.services.rewards import Rewards                      # noqa: E402
 from server.services import event_dungeon as ED                  # noqa: E402
 from server.services import schedule                             # noqa: E402
 from server.services.equipment import Wear                       # noqa: E402
@@ -190,8 +194,32 @@ def check_dungeon_chests(d):
     return len(chests)
 
 
+def check_dungeon_result(d):
+    configured = DR.rules()
+    needs = [need for _, need in configured["rank"]]
+    if [letter for letter, _ in configured["rank"]] != sorted({letter for letter, _ in configured["rank"]}, key=DR.ORDER.index)             or any(letter not in DR.ORDER[1:4] for letter, _ in configured["rank"]) or needs != sorted(needs, reverse=True)             or any(not 0 < need < 1 for need in needs):
+        problem("结算评价的档位不对", configured["rank"])
+    if configured["below"] not in DR.ORDER[1:4] or configured["ko_cap"] not in DR.ORDER[:4]:
+        problem("结算评价的保底不是 A–C，或战斗不能上限不是 S–C", (configured["below"], configured["ko_cap"]))
+    for t in (configured.get("first_s") or {}).get("currency") or {}:
+        if not str(t).isdigit():
+            problem("首次 S 的货币种类不是整数", t)
+    gifts = 0
+    rewards = Rewards(d.table("giftbox"), d.table("itemdrop"))
+    for row in d.table("dgn_section_info").values():
+        for gid in DR.gift_ids(d.row("dgn_result", row.get("_resultId") or 0)):
+            gifts += 1
+            got = rewards.resolve(gid, force=1)
+            if not got:
+                problem("结算翻牌礼盒不在 giftbox 表或是空的", (row["_id"], gid))
+            elif got["items"] or got["roles"]:
+                problem("结算翻牌礼盒有物品或角色（只做了货币）", (row["_id"], gid))
+    return gifts
+
+
 def main():
     d = Design()
+    check_dungeon_result(d)
     dungeons = check_event_dungeons(d)
     battles = check_dungeon_battles(d)
     chests = check_dungeon_chests(d)

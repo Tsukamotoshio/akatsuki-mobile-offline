@@ -139,11 +139,15 @@ def test_retreat_reply_is_eight_ints_and_four_strings():
 class Legacy(dict):
     """桥的替身：记下同步给旧实现的一局和开的战斗。"""
     def __init__(self, busy=False):
-        super().__init__(team_roles=lambda: [[{"id": 201, "uid": "role-local-201"}], []], dungeon_mirror=self.mirror, dungeon_battle=self.battle)
-        self.mirrored, self.battles, self.busy = [], [], busy
+        super().__init__(team_roles=lambda: [[{"id": 201, "uid": "role-local-201"}], []], dungeon_mirror=self.mirror, dungeon_battle=self.battle,
+                         dungeon_cleared=self.cleared)
+        self.mirrored, self.battles, self.busy, self.exp = [], [], busy, []
 
     def mirror(self, run):
         self.mirrored.append(run and dict(run))
+
+    def cleared(self, exp, instance, section, first):
+        self.exp.append((exp, instance, section, first))
 
     def battle(self, uid, spec):
         self.battles.append((uid, spec))
@@ -224,7 +228,8 @@ def test_interaction_follows_the_kind_table_and_the_floor_data():
     assert DG.interaction(FLOORS, run, 10100226, DG.SALVAGE) == "ignore"                        # Kind 和这层的数据对不上
     assert DG.interaction(FLOORS, run, 10100133, DG.MOB) == "ignore"                            # 不在这一层
     assert DG.interaction(FLOORS, None, 10100226, DG.MOB) == "ignore"
-    assert DG.interaction(FLOORS, dict(run, floor=1), 10400195, DG.ENTRANCE) == "ignore"        # 最后一层的出口是 6e
+    assert DG.interaction(FLOORS, dict(run, floor=1), 10400195, DG.ENTRANCE) == "clear"         # 最后一层的出口是通关
+    assert DG.interaction(FLOORS, dict(run, floor=1, cleared=True), 10400195, DG.ENTRANCE) == "ignore"   # 通关之后什么都不处理
 
 
 def test_routes_mob_battle_next_floor_and_leaving_sync_the_legacy_state():
@@ -238,8 +243,8 @@ def test_routes_mob_battle_next_floor_and_leaving_sync_the_legacy_state():
     opened, nxt = call(s, 2, (10400155, 4, 51, 41), legacy)
     assert opened.s32 == ((258,), (10400155, 4, 0, 1)) and nxt.s32 == ((257,), (1, 101))
     assert json.loads(nxt.strs[0][0])["3"] == "20002_00000" and s["dungeon_run"]["floor"] == 1 and legacy.mirrored[-1]["floor"] == 1
-    [ignored] = call(s, 2, (10400195, 4, 0, 0), legacy)
-    assert ignored.s32 == ((2457,), (DG.ERR_INTERACT,)) and s["dungeon_run"]["floor"] == 1
+    *_, result, _ = call(s, 2, (10400195, 4, 0, 0), legacy)
+    assert result.s32[0] == (259,) and result.s32[1][2] == 1 and s["dungeon_run"]["floor"] == 1    # 最后一层的出口：通关结算
     call(s, 5, (), legacy)
     assert legacy.mirrored[-1] is None
 
@@ -303,7 +308,7 @@ def test_route_opens_a_chest_once_and_skips_keyed_ones(monkeypatch):
     salvage, opened, bag, *rest = call(s, 2, (10200125, 2, 56, 53))
     assert salvage.s32 == ((515,), (10200125,)) and salvage.strs[0][0] == "101"
     assert json.loads(salvage.strs[0][1])["item"] == {"30002": 2} and salvage.strs[0][2] == ""            # 不弹探索技能选择
-    assert opened.s32 == ((258,), (10200125, 2, 0, 1)) and bag.index == C_BACKPACK
+    assert opened.s32 == ((258,), (10200125, 2, 1, 1)) and bag.index == C_BACKPACK
     assert s["dungeon_run"]["opened"] == ["0:10200125"] and s["dungeon_bc_water"] in (0, 1)
     [again] = call(s, 2, (10200125, 2, 56, 53))
     assert again.s32 == ((2457,), (DG.ERR_INTERACT,))                                               # 开过了
@@ -340,7 +345,7 @@ def test_keyed_chest_takes_the_key_and_gives_the_keyed_tier(monkeypatch):
              item_slot_next=3, currencies={}, dungeon_bc_water=0)
     call(s, 0, (101, 101))
     salvage, opened, bag, *_ = call(s, 2, (10200999, 2, 0, 0))
-    assert salvage.s32 == ((515,), (10200999,)) and opened.s32 == ((258,), (10200999, 2, 0, 1)) and bag.index == C_BACKPACK
+    assert salvage.s32 == ((515,), (10200999,)) and opened.s32 == ((258,), (10200999, 2, 1, 1)) and bag.index == C_BACKPACK
     assert s["items"]["200000123"]["a"] == 1 and "200000123@2" not in s["items"]                   # 扣的是リュック那把，倉庫的不动
     assert "0:10200999" in s["dungeon_run"]["opened"]
     assert DL.keys(D, D.row("salvage_group", 1006)) == [(200000123, 1, 1)] and DL.keys(D, D.row("salvage_group", 101)) == []
@@ -377,7 +382,7 @@ def test_entering_puts_anchor_chests_in_the_floor_info_and_they_open(monkeypatch
     dynamic = json.loads(enter.strs[0][0])["6"]
     assert {"21": "10700114", "22": "1012", "23": "2", "24": "10700114"} in dynamic and len(dynamic) == 2
     salvage, opened, *_ = call(s, 2, (10700114, 2, 0, 0))
-    assert salvage.s32 == ((515,), (10700114,)) and opened.s32 == ((258,), (10700114, 2, 0, 1))
+    assert salvage.s32 == ((515,), (10700114,)) and opened.s32 == ((258,), (10700114, 2, 1, 1))
 
 
 def test_next_floor_replaces_the_anchor_chests(monkeypatch):

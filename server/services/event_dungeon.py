@@ -51,6 +51,13 @@ def limits(row):
     return [int(x) for x in str(row["_passLimit"]).split(",") if x.strip()]
 
 
+def remaining(row, counts):
+    """各难度今天还能通关几次（-1 = 不限）。counts：今天各 section 通关几次 {section 字符串: 次数}。"""
+    sections = SECTIONS.get(row["_instanceId"], [])
+    return [cap if cap < 0 else max(0, cap - int(counts.get(str(sections[i]), 0) if i < len(sections) else 0))
+            for i, cap in enumerate(limits(row))]
+
+
 def candidates(design):
     """管理页里能选的一次性活动副本：[(行, 名字)]，按副本号排。"""
     weekly = schedule.weekly_dungeons(design)
@@ -68,8 +75,8 @@ def listed(design, day):
     return sorted(rows, key=lambda r: (r["_bannerSortOrder"], r["_id"]))
 
 
-def list_json(design, now):
-    """公开列表应答的 JSON。now：带时区的现在。"""
+def list_json(design, now, counts=None):
+    """公开列表应答的 JSON。now：带时区的现在；counts：今天各 section 通关几次（"9" 是各难度剩余次数）。"""
     day = business_day(now)
     day_end = datetime(day.year, day.month, day.day, tzinfo=JST) + DAY_START + timedelta(days=1)
     rest = int((day_end - now).total_seconds())
@@ -77,16 +84,17 @@ def list_json(design, now):
     out = {}
     for n, row in enumerate(listed(design, day)):
         caps = limits(row)
-        out[str(row["_id"])] = {"1": stamp - n, "2": rest, "3": [-1] * len(caps), "9": caps, "10": 0}
+        out[str(row["_id"])] = {"1": stamp - n, "2": rest, "3": [-1] * len(caps), "9": remaining(row, counts or {}), "10": 0}
     return json.dumps(out, separators=(",", ":"))
 
 
-def instance_list_json(instance, cleared):
+def instance_list_json(instance, cleared, ranks=None):
     """地城 GET_LIST 应答的 JSON：这个副本各难度的 InstanceListData（键和 PC 版同名类的 JsonProperty 一致，反汇编手游同名类字段相同）：
-    "1" section、"8" 显示（false 客户端直接隐藏）、"9" 通关过、"10" 新（显示 New）、"11" 评价（结算评价在 6e 做，先空）、"42" 开放时刻。
-    cleared：通关过的 section（旧实现的存档键 dgn_cleared）。没有配的副本回空列表。"""
+    "1" section、"8" 显示（false 客户端直接隐藏）、"9" 通关过、"10" 新（显示 New）、"11" 最好评价、"42" 开放时刻。
+    cleared：通关过的 section（存档键 dgn_cleared）；ranks：{section: 最好评价}（dgn_ranks）。没有配的副本回空列表。"""
+    from . import dungeon_result as DR
     done = {int(x) for x in cleared or ()}
-    return json.dumps([{"1": sec, "8": True, "9": sec in done, "10": sec not in done, "11": "", "42": 0}
+    return json.dumps([{"1": sec, "8": True, "9": sec in done, "10": sec not in done, "11": DR.best_rank(cleared, ranks, sec), "42": 0}
                        for sec in SECTIONS.get(int(instance), [])], separators=(",", ":"))
 
 

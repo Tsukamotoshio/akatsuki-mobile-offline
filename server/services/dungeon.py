@@ -51,7 +51,7 @@ RETREAT = 3
 ERR_ENTER, ERR_INTERACT, ERR_AP = 2, 5, 35
 MOB, SALVAGE, GATE, ENTRANCE, PLAYER, BREAK_BOX, ANCHOR = 1, 2, 3, 4, 5, 6, 7
 # Kind → 处理办法：battle 开战、open 回 status 1（门打开）、next 去下一层、salvage 开宝箱、break 打碎破坏箱（services/dungeon_loot，
-# 这两样一局里每个只能用一次）；不在表里的回 ERR_INTERACT（只解锁输入，什么都不变）。最后一层的出口（通关结算）是 6e
+# 这两样一局里每个只能用一次）；不在表里的回 ERR_INTERACT（只解锁输入，什么都不变）。最后一层的出口是 clear（通关结算，services/dungeon_result）
 INTERACTIONS = {MOB: "battle", GATE: "open", ENTRANCE: "next", SALVAGE: "salvage", BREAK_BOX: "break"}
 ONCE = ("salvage", "break")                                              # 一局里每个只能用一次
 LOOT_KEYS = (RUN, "items", "item_slot_next", "currencies", "dungeon_bc_water")
@@ -78,17 +78,21 @@ def floors(path=None):
     return _cache[path]
 
 
-def allowed(design, instance, day):
-    """这个实例今天能不能进：活动列表里今天开着的副本（services/event_dungeon.listed）。"""
-    return any(row["_instanceId"] == instance for row in ED.listed(design, day))
+def listed_row(design, instance, day):
+    """这个实例今天在活动列表里的那一行（services/event_dungeon.listed）；不在列表里是 None。"""
+    return next((row for row in ED.listed(design, day) if row["_instanceId"] == instance), None)
 
 
-def start(design, data, s, rules, instance, section, day, now_ts, rng):
-    """开一局：校验，抽普通层的变体，写 s[RUN]。不行抛 Refused。AP 这里只查够不够，扣在楼层建好的 BEGIN_TRIGGER（paid）。"""
+def start(design, data, s, rules, instance, section, day, now_ts, rng, counts=None):
+    """开一局：校验，抽普通层的变体，写 s[RUN]。不行抛 Refused。AP 这里只查够不够，扣在楼层建好的 BEGIN_TRIGGER（paid）。
+    counts：今天各 section 通关几次（services/dungeon_result.today_counts），这个难度的次数用完了进不去。"""
     row = design.row("dgn_section_info", section)
     chain = data["sections"].get(str(section))
-    if not allowed(design, instance, day) or section not in ED.SECTIONS.get(instance, []) or row is None or not chain:
+    event = listed_row(design, instance, day)
+    if event is None or section not in ED.SECTIONS.get(instance, []) or row is None or not chain:
         raise Refused(ERR_ENTER, "副本 %s / %s 现在进不了" % (instance, section))
+    if ED.remaining(event, counts or {})[ED.SECTIONS[instance].index(section)] == 0:
+        raise Refused(ERR_ENTER, "副本 %s / %s 今天的通关次数用完了" % (instance, section))
     if EN.get(s, rules, EN.ACTION, now_ts) < row["_ap_ticket"]:
         raise Refused(ERR_AP, "AP 不够")
     s[RUN] = {"instance": instance, "section": section, "floors": [rng.choice(chain["pool"]), chain["boss"]], "floor": 0,
@@ -139,19 +143,32 @@ def find(data, run, uid, kind):
 
 
 def set_dynamic(s, objs):
-    """这一层锚点上刷的东西（services/dungeon_loot.anchor_chests 的结果）记进 s[RUN]，楼层信息的 "6" 和交互都按它。"""
-    s[RUN] = dict(s[RUN], dynamic=objs)
+    """这一层锚点上刷的东西（services/dungeon_loot.anchor_chests 的结果）记进 s[RUN]，楼层信息的 "6" 和交互都按它；
+    刷出来的宝箱 uid 另按层记在 spawned（通关评价数宝箱用，下一层时 dynamic 会换掉）。"""
+    run = s[RUN]
+    spawned = dict(run.get("spawned") or {}, **{str(run["floor"]): [it[0] for it in objs if it[1] == SALVAGE]})
+    s[RUN] = dict(run, dynamic=objs, spawned=spawned)
     return s[RUN]
+
+
+def add_loot(s, given):
+    """这一局拿到的东西（宝箱、破坏箱实际给到的 {"currency", "items"}）累计进 s[RUN]["loot"]，通关结算面板列出来。"""
+    loot = {kind: dict(v) for kind, v in (s[RUN].get("loot") or {}).items()}
+    for kind in ("currency", "items"):
+        bucket = loot.setdefault(kind, {})
+        for k, v in (given.get(kind) or {}).items():
+            bucket[str(k)] = bucket.get(str(k), 0) + int(v)
+    s[RUN] = dict(s[RUN], loot=loot)
 
 
 def interaction(data, run, uid, kind):
     """这次交互怎么处理：INTERACTIONS 里的办法；没有进行中的一局、uid 不在这层上、或者 Kind 不处理的回 "ignore"。
-    出口在最后一层时也是 "ignore"（通关结算在 6e）。"""
-    if not run or not find(data, run, uid, kind):
+    出口在最后一层时是 "clear"（通关）。"""
+    if not run or run.get("cleared") or not find(data, run, uid, kind):            # 通关之后到离开之间什么都不处理
         return "ignore"
     how = INTERACTIONS.get(kind, "ignore")
     if how == "next" and run["floor"] >= len(run["floors"]) - 1:
-        return "ignore"
+        return "clear"
     if how in ONCE and opened_key(run, uid) in (run.get("opened") or ()):
         return "broken" if how == "break" else "ignore"
     return how
@@ -167,9 +184,10 @@ def mark_opened(s, uid):
     s[RUN] = dict(run, opened=[*(run.get("opened") or ()), opened_key(run, uid)])
 
 
-def interact_reply(uid, kind, status):
-    """258 的整数：[uid, Kind, isLock 0, status]。"""
-    return [uid, kind, 0, 1 if status else 0]
+def interact_reply(uid, kind, status, lock=False):
+    """258 的整数：[uid, Kind, isLock, status]。用掉了的（开过的宝箱）lock 为真：客户端按 isLock 决定还能不能交互（头上的图标、
+    外观停在打开的样子），重连还原时也只把 isLock 1 + status 1 的宝箱算作「宝物発見」（FloorReconnectBuilder）。"""
+    return [uid, kind, 1 if lock else 0, 1 if status else 0]
 
 
 def next_floor(s):

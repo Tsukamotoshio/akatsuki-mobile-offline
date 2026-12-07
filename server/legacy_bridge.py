@@ -941,6 +941,7 @@ class LegacyConn(GS.Conn):
             "team_roles": self._team_roles,
             "dungeon_mirror": self._dungeon_mirror,
             "dungeon_battle": self._dungeon_battle,
+            "dungeon_cleared": self._dungeon_cleared,
             "advanced": self._advanced,
             "disbanded": self._disbanded,
             "after_sync": self._push_star_plates,
@@ -1081,7 +1082,7 @@ class LegacyConn(GS.Conn):
     # 清理的键和旧实现离本（dungeon.push_exit）清的一致，另加 dungeon_section、dungeon_loot
     LEGACY_DUNGEON_KEYS = ("in_dungeon", "dungeon_instance", "dungeon_section", "dungeon_floor_idx", "dungeon_floor_key", "dungeon_floor_name",
                            "dungeon_floor_names", "dungeon_mob_uid", "dungeon_mob_floor", "dungeon_mob_done", "dungeon_cp", "simple_battle",
-                           "used_interacts", "dead_mobs", "dyn_chest", "resume_state", "dungeon_loot")
+                           "used_interacts", "dead_mobs", "dyn_chest", "resume_state", "dungeon_loot", "dungeon_ko", "dungeon_boss_turns")
 
     def _dungeon_reset(self):
         import dungeon as D
@@ -1122,6 +1123,31 @@ class LegacyConn(GS.Conn):
         state.update(dungeon_mob_uid=uid, dungeon_mob_floor=floor, battle_won=False)
         B.run_auto_battle(self, spec)
         return True
+
+    def _dungeon_cleared(self, exp, instance, section, first):
+        """地城通关之后（新模块已经提交了评价、次数、首次 S 的奖励）旧实现管的，照旧实现通关时的顺序：分队经验和等级推送、
+        日間「探索地攻略」、成就（週間 9213、首通的 section / 区域成就、新人訓練 9531）、戦闘手帳的攻略回数。每项出错只记日志。
+        first：这次是不是这个 section 第一次通关。旧 achv.on_dungeon_clear 按「dgn_cleared 里还没有」判断首通并自己加进去，
+        这时新模块已经提交了，所以首通时先拿掉再交给它。"""
+        import achv
+        import battlestats
+        import leveling
+        import quests as Q
+        state = self.state
+        steps = [("分队经验", lambda: exp and (leveling.add_xp(self, exp), leveling.push_update(self))),
+                 ("日間探索", lambda: achv.on_daily(self, "d_explore")),
+                 ("通关成就", lambda: achv.on_dungeon_clear(self, instance, section)),
+                 ("戦闘手帳", lambda: battlestats.dungeon_clear(self))]
+        if first:
+            state["dgn_cleared"] = [x for x in state.get("dgn_cleared") or () if int(x) != int(section)]
+        for name, step in steps:
+            try:
+                step()
+            except Exception:
+                log.exception("地城通关的%s失败", name)
+        if int(section) not in {int(x) for x in state.get("dgn_cleared") or ()}:
+            state["dgn_cleared"] = sorted({*(int(x) for x in state.get("dgn_cleared") or ()), int(section)})
+        Q.persist(self)
 
     def _shop_bought(self, items):
         """商店购买之后旧实现管的成就计数：日常「特販ショップで買い物」、新人訓練「工房でクオーツ 2 個を購入」（class 6 的物品件数）。"""
