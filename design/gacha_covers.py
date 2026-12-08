@@ -8,6 +8,7 @@
   3. 图集包要登记进 assetbundleHolder（路径 → 包名、包的版本和大小），sprite_JAPAN 加一行 id → 图集（id = 1110000 + 组号 - 30000），
      gacha_box_JAPAN 里补的池的 _boxCover 换成这个 id（design/gacha_history.build 的 covers 参数）。
 没配上横幅的组继续用中性的占位封面（「現在、イベントはありません」）；横幅上写着活动名和日期，宁可不配也不猜。
+holder 读补丁服覆盖目录 data/overlay 里已有的（有的话），不冲掉地城背景、宝箱消失在里面的登记。
 输出目录（照设备上 files/ 的结构）：design/design_bin_1_*.unity3d、holder/assetbundleHolder.unity3d、ngui/atlases/nguiatlases_gachacv_*.unity3d，
   还有 gacha_box_JAPAN.json（服务器读，覆盖 data/design 里的同名文件）。全部装进去（设备上 files/ 对应目录，同名覆盖）才完整：设计包、holder、图集包、服务器 JSON 是一套。
 版权：横幅图本质上是游戏本体的图，可以进发布包；但仓库只放脚本，图和生成的包都不提交（data/ 和输出目录都在 .gitignore 里）。
@@ -220,6 +221,15 @@ def patch_holder(src, dst, bundles):
         f.write(env.file.save(packer="original"))
 
 
+OVERLAY_HOLDER = os.path.join(DATA, "overlay", "holder", "assetbundleHolder.unity3d")
+
+
+def holder_source(files):
+    """改哪一份 holder：补丁服覆盖目录里已有的优先（地城背景 dungeon_bg.py、宝箱消失 chest_vanish.py 也登记在里面，
+    从设备拷贝重新生成会冲掉它们），没有才用设备 files/ 拷贝里的。上一次登记的封面由 patch_holder 先去掉，重跑不会重复。"""
+    return OVERLAY_HOLDER if os.path.exists(OVERLAY_HOLDER) else os.path.join(files, "holder", "assetbundleHolder.unity3d")
+
+
 def build(files, out, covers_dir, no_fetch=False):
     sys.path.insert(0, ROOT)
     from server.data import Design
@@ -230,7 +240,7 @@ def build(files, out, covers_dir, no_fetch=False):
         banners = json.load(f)
     chosen = plan(gacha_catalog.build(Design(), wiki, banners), banners)
     template = sorted(glob.glob(os.path.join(files, "ngui", "atlases", "nguiatlases_gacha_3_*.unity3d")))[-1:]
-    holder = os.path.join(files, "holder", "assetbundleHolder.unity3d")
+    holder = holder_source(files)
     if not template or not os.path.exists(holder):
         raise FileNotFoundError("%s 里要有 ngui/atlases/nguiatlases_gacha_3_*.unity3d 和 holder/assetbundleHolder.unity3d" % files)
     paths = {b["file"]: os.path.join(covers_dir, b["file"]) for _, b in chosen}
@@ -250,7 +260,9 @@ def build(files, out, covers_dir, no_fetch=False):
         make_bundle(template[0], path, "ngui/atlases/" + name, images)
         registered.append({"key": key, "version": version, "size": math.ceil(os.path.getsize(path) / 1024), "prefabs": [cover_name(g) for g, _ in part]})
     os.makedirs(os.path.join(out, "holder"), exist_ok=True)
-    patch_holder(holder, os.path.join(out, "holder", "assetbundleHolder.unity3d"), registered)
+    with open(holder, "rb") as f:
+        holder_bytes = f.read()                                         # 输出可能就是覆盖目录，先读进内存
+    patch_holder(holder_bytes, os.path.join(out, "holder", "assetbundleHolder.unity3d"), registered)
     os.makedirs(os.path.join(out, "design"), exist_ok=True)
     added = history.build(os.path.join(files, "design"), os.path.join(out, "design"), covers=sprite_rows(chosen))
     os.replace(os.path.join(out, "design", "gacha_box_JAPAN.json"), os.path.join(out, "gacha_box_JAPAN.json"))
