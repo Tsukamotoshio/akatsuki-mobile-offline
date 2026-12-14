@@ -7,11 +7,13 @@ from ..ids import C_ENERGY, S_ENERGY
 from ..services.energy import (ACTION, KEYS, SYNC, SYNC_REPLY, TYPES, UPDATE, Rules, ap_cap, cap, fill_all, get, grant, level_up,  # noqa: F401
                                set_energy, spend, sync_payload)
 
+SAVE_KEYS = ("energy_fill_day",)                     # energies、energy_cycle 是旧实现的键，已经在存档里
+
 def register(router):
     @router.route(S_ENERGY, SYNC)
     def sync(ctx, rpc):
-        s = {"energies": ctx.state("energies", {}), "energy_cycle": ctx.state("energy_cycle", {}),
-             "player_lv": ctx.state("player_lv")}
+        s = {k: ctx.state(k, {}) for k in KEYS}
+        s["player_lv"] = ctx.state("player_lv")
         payload = sync_payload(s, Rules(ctx.design), ctx.clock.now().timestamp())
         for k in KEYS:
             ctx.put(k, s[k])

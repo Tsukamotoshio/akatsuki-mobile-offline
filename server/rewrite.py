@@ -14,7 +14,6 @@ feed(消息类型, 包体) 返回要发出去的 [(消息类型, 包体)]：可�
     784 sync_reply 手游要字符串 ≥7 个（PC 发 4 个），补空串
   - 手游独有、PC 服务器不认识的请求由桥代答（Shared.replies）：S_BACKPACK 115 EnchantTimesReq → 116；
     手游独有模块的同步见 STUBS
-  - 无限之塔同步（C_ENDLESS_TOWER 4098，命令在 sint32）：手游多读 3 个字符串（队伍数据），补 {} [] []
 """
 import collections
 import json
@@ -137,16 +136,6 @@ class Downstream(Rewriter):
             if arena and arena[0][1] == u64[0][0]:
                 arena.popleft()
             return []                                   # 围栏应答不给手游
-        if index == R.C_ENDLESS_TOWER and cmd == 4098:
-            # 手游的无限之塔同步多了队伍数据：读 strArgs[0]（JSON 对象）、[1] [2]（JSON 数组），
-            # 先判类型再用；PC 一个字符串都不发 → 越界、同步卡住。补成空的
-            texts = list(strs[0]) if strs else []
-            for i, empty in enumerate(("{}", "[]", "[]")):
-                if len(texts) <= i:
-                    texts.append(empty)
-                elif not texts[i]:
-                    texts[i] = empty
-            return [(mtype, encode(index, u32 or None, u64 or None, s32, [texts], head))]
         if index == R.C_ARENA and len(u32) == 1:
             arena = self.shared.arena
             mode = arena[0][0] if arena else 0
