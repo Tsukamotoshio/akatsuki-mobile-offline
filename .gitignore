@@ -20,6 +20,7 @@ logs/
 legacy/*.jsonl
 legacy/*.sqlite3
 save_state.json.bak
+save_state.json.before_unlock_*
 # 存档快照（启动时写 backups_rescue/）、DEV_MULTI 模式的按账号存档
 legacy/backups_rescue/
 legacy/saves/
