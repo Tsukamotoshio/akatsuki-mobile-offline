@@ -16,15 +16,57 @@
     （SendUpdateEnergyReq，客户端里没有调用者），按编成处理：不带队员就回错误码。
 存档键 tower_teams {塔组: {"members": [uid…], "deploy": [8 个数]}}；没存过的塔组用玩家当前那套编成（旧实现开战用的那套）。
 存过的队员下发时去掉已经不在的角色（当素材吃掉、解雇），一个都不剩就用当前那套编成。
+
+开战 StartStage 1 [层, 是否自动攻略] → 4097 [错误码, 层, 是否自动攻略] + 字符串（自动攻略时 [奖励 JSON]）：
+  - 层号是 endless_tower 的行号。能打：这一层的塔组今天开着、同组上一层的任务已完成（第 1 层不用）；不行回 1（9616）。
+  - 钥匙：塔组 cron 行的体力类型（主塔 4096、限定塔 5001、属性塔 5002–5004），扣这一层的 _costKey；不够回 [3, 层]（客户端问要不要买）。
+    开战就扣，输了不退（旧实现同样）。
+  - 客户端收到成功后关掉塔面板，把这座塔的编成（前 4 人先发，其余替补）设成战斗队伍（反汇编 StageStartReply.HandleReply →
+    PlayerBattle.set_TeamRoles(GetTeamRoles)），所以服务器的战斗也用这座塔的编成（party）。
+  - 敌人：触发器 _trigger 的 mob_group 在表里只有占位，编成读 rules/tower_battles.json（research/mobile/tower_battles.py 生成，来源写在文件里）；
+    战斗场景用触发器的；战技 AI 全开（旧实现用户定的）。
+  - 打赢（battle_won）：这一层的任务（每层一个、一步）完成；第一次完成发任务奖励触发器的礼盒（初回クリア報酬）；三颗评价星都给
+    （评价条件 wiki 和客户端都没写，旧实现同样全给）。
+  - 正在战斗（旧战斗的 in_battle）时再来的开战请求（重发、连点）回 1，不再扣钥匙。
+  - 自动攻略（wiki「★3評価を得ると自動攻略を選択できる」）：只看评价星不看这个月打没打过（wiki：每月 1 日进度重置后，★3 的层照样能自动攻略）；
+    评价星没拿齐回 15（9618），这一层没有 _wipeOutGift 回 13（9619），
+    放不下回 11（9620）；扣钥匙、发 _wipeOutGift（分队之外的每次通关奖励：ミラ + 一件掉落），回 [0, 层, 1] + [奖励 JSON]。
 """
 import json
+import os
 
+from . import bag as B
+from . import currency as CUR
+from . import dungeon_battle as DB
+from . import energy as EN
 from . import schedule
+from .mail import bag_fits
 
 KEY = "tower_teams"
 MAX_MEMBERS = 8                                    # 4 先发 + 4 替补
+STARTERS = 4
 DEPLOY_LEN = 8
-INVALID_TOWER_ID = 1                               # EndlessTowerErrorNo
+INVALID_TOWER_ID, KEY_NOT_ENOUGH, BACKPACK_FULL, CAN_NOT_WIPE_OUT, ACHV_NOT_ENOUGH = 1, 3, 11, 13, 15     # EndlessTowerErrorNo
+WIPE_KEYS = (*EN.KEYS, "items", "item_slot_next", "currencies")
+READ = ("quests", "achievements", "player_lv", "orbments", "backpack_buys", "in_battle")      # in_battle：旧战斗开场记、结束清
+LINEUPS_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules", "tower_battles.json")
+CRAFT_RATE = 1.0
+_lineups = {}
+
+
+class Refused(Exception):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+
+
+def lineups(path=None):
+    """rules/tower_battles.json 的 floors {层号字符串: {"enemies": [[角色, 只数], …], "lv"}}（读一次缓存）。"""
+    path = path or LINEUPS_PATH
+    if path not in _lineups:
+        with open(path, encoding="utf-8") as f:
+            _lineups[path] = json.load(f).get("floors") or {}
+    return _lineups[path]
 
 
 def groups(design):
@@ -79,3 +121,98 @@ def save_team(saved, design, group, members, deploy, default, owned):
     out = dict(saved or {})
     out[str(group)] = {"members": list(members), "deploy": [int(v) for v in deploy]}
     return out, list(members), [int(v) for v in deploy]
+
+
+def _done(s, qid):
+    return ((s.get("quests") or {}).get(str(qid)) or {}).get("status") == 4
+
+
+def _open_floor(design, s, tower, day):
+    """能打的层的行；不存在、塔组今天没开、同组上一层还没打过都抛 Refused(1)。"""
+    row = design.row("endless_tower", tower)
+    if not row:
+        raise Refused(INVALID_TOWER_ID, "层 %s 不存在" % tower)
+    if row["_group"] not in schedule.open_towers(design, day):
+        raise Refused(INVALID_TOWER_ID, "塔组 %s 今天没开" % row["_group"])
+    prev = next((r for r in design.table("endless_tower").values() if r["_group"] == row["_group"] and r["_sort"] == row["_sort"] - 1), None)
+    if prev and not _done(s, prev["_quest"]):
+        raise Refused(INVALID_TOWER_ID, "上一层（%s）还没打过" % prev["_id"])
+    return row
+
+
+def _pay_key(design, s, rules, row, now_ts):
+    """扣这一层的钥匙，返回体力更新；不够抛 Refused(3)。"""
+    energy, cost = groups(design)[row["_group"]]["energy"], row["_costKey"]
+    if EN.get(s, rules, energy, now_ts) < cost:
+        raise Refused(KEY_NOT_ENOUGH, "钥匙 %s 不够 %s 把" % (energy, cost))
+    return EN.spend(s, rules, energy, cost, now_ts)[1]
+
+
+def start(design, s, rules, tower, day, now_ts):
+    """开战前：核对能打、扣钥匙。返回 (行, 体力更新)；不行抛 Refused（s 可能改了一半，调用方丢掉工作副本）。"""
+    if s.get("in_battle"):
+        raise Refused(INVALID_TOWER_ID, "正在战斗（请求重发或连点）")
+    row = _open_floor(design, s, tower, day)
+    return row, _pay_key(design, s, rules, row, now_ts)
+
+
+def battle_spec(design, row, floors):
+    """这一层的战斗 spec（旧战斗 run_auto_battle 要的）；编成文件里没有这一层、角色行不存在返回 None。"""
+    entry = floors.get(str(row["_id"]))
+    trigger = design.row("trigger", row["_trigger"]) or {}
+    group, scene = trigger.get("_aBattleMobGroup") or 0, trigger.get("_aBattleScene") or 0
+    spec = DB.spec(design, group, "tower-%d" % row["_id"], {str(group): entry}, {}, scene) if entry else None
+    if spec:
+        spec.update(trigger_id=row["_trigger"], enemy_craft_rate=CRAFT_RATE)
+    return spec
+
+
+def party(saved, group, default, owned, rid_of):
+    """这座塔的编成换成战斗队伍：{"starters": [角色…], "subs": [角色…], "slots": 站位}。rid_of：{uid: 角色}。"""
+    members, deploy = team_of(saved, group, default, owned)
+    rids = [rid_of[u] for u in members if u in rid_of]
+    return {"starters": rids[:STARTERS], "subs": rids[STARTERS:], "slots": list(deploy)}
+
+
+def by_trigger(design, trigger):
+    """打完的战斗触发器 → 塔的那一层（不是塔的战斗返回 None）。"""
+    return next((r for r in design.table("endless_tower").values() if r["_trigger"] == trigger), None)
+
+
+def first_clear_gift(design, row):
+    """这一层任务的奖励触发器给的礼盒（初回クリア報酬）；没有返回 0。"""
+    quest = design.row("quest", row["_quest"]) or {}
+    trigger = design.row("trigger", quest.get("_triggerOnReward") or 0) or {}
+    return trigger.get("_aGiftboxId") or 0 if trigger.get("_aGiftboxEnabled") else 0
+
+
+def stars(row):
+    return [a for a in row["_stageAchvs"] if a]
+
+
+def wipe_out(design, s, rules, rewards, tower, day, now_ts):
+    """自动攻略：不战斗，扣钥匙拿 _wipeOutGift。返回 {"energy_updates", "changes", "updates": 货币更新, "got"}；
+    不行抛 Refused（s 可能改了一半，调用方丢掉工作副本）。"""
+    row = _open_floor(design, s, tower, day)
+    if not row["_wipeOutGift"] or not stars(row):                                  # 没有评价星的层也就没有「★3」可言
+        raise Refused(CAN_NOT_WIPE_OUT, "层 %s 不能自动攻略" % tower)
+    if not all(str(a) in (s.get("achievements") or {}) for a in stars(row)):
+        raise Refused(ACHV_NOT_ENOUGH, "层 %s 评价星没拿齐" % tower)
+    energy_updates = _pay_key(design, s, rules, row, now_ts)
+    got = rewards.resolve(row["_wipeOutGift"], force=1) or {}
+    got = {"currency": dict(got.get("currency") or {}), "items": dict(got.get("items") or {})}
+    equipped = B.equipped_slots(s.get("orbments"))
+    if not bag_fits(design, s, got["items"], equipped):
+        raise Refused(BACKPACK_FULL, "背包放不下")
+    updates, changes, bag = [], [], B.Rules(design)
+    for t, n in sorted(got["currency"].items()):
+        updates += CUR.grant(s, t, n)[1]
+    for iid, n in sorted(got["items"].items()):
+        changes += B.grant(s, bag, iid, n, False, None, equipped)
+    return {"energy_updates": energy_updates, "changes": changes, "updates": updates, "got": got}
+
+
+def gift_json(got):
+    """客户端奖励报告（ReportItems）读 currency / item / role 三个键。"""
+    return json.dumps({"currency": {str(k): v for k, v in got["currency"].items() if v},
+                       "item": {str(k): v for k, v in got["items"].items() if v}, "role": {}}, separators=(",", ":"))

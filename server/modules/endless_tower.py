@@ -1,4 +1,5 @@
-"""无限之塔。已接管：同步 Sync 2、编成 EditTeam 4（6g-1a）。开战 StartStage 1、买钥匙 BuyKey 3 还在旧实现（6g-1b）。
+"""无限之塔。已接管：同步 Sync 2、编成 EditTeam 4（6g-1a），开战 / 自动攻略 StartStage 1（6g-1b-1）。买钥匙 BuyKey 3 还在旧实现（6g-1b-2）。
+战斗本身和打赢后的结算（任务、初回奖励、评价星）由桥交给旧战斗、旧任务（legacy_bridge.install_endless_tower）。
 规则和协议见 services/endless_tower。命令号在 sint32 桶：上行 [[命令], [整数…]]，下行同样。
 
 步骤：本地 docs/mobile/07-进度与实施手册.md 的 6g。
@@ -7,14 +8,18 @@ import json
 import logging
 
 from ..core.clock import business_day
-from ..ids import C_ENDLESS_TOWER, S_ENDLESS_TOWER
+from ..ids import C_BACKPACK, C_ENDLESS_TOWER, C_ENERGY, S_ENDLESS_TOWER
 from ..proto import MODULES
+from ..services import bag as B
+from ..services import currency as CUR
 from ..services import endless_tower as ET
+from ..services import energy as EN
 from ..services import role_data as RD
+from ..services.rewards import Rewards
 
 M = MODULES["endless_tower"]
 SAVE_KEYS = (ET.KEY,)
-SYNC_REPLY, EDIT_TEAM_REPLY = 4098, 4100
+START_REPLY, SYNC_REPLY, EDIT_TEAM_REPLY = 4097, 4098, 4100
 RD_KEYS = ("roles_owned", "role_base_gone", "role_dupes", "role_uid_override")      # role_data.instances 读的键
 log = logging.getLogger(__name__)
 
@@ -31,11 +36,68 @@ def _owned(ctx):
     return [uid for _, uid, _ in RD.instances(ctx.work(RD_KEYS))]
 
 
+def _rid_of(ctx):
+    return {uid: rid for _, uid, rid in RD.instances(ctx.work(RD_KEYS))}
+
+
+def _start_reply(ctx, code, tower, wipe, strs=()):
+    ctx.send(C_ENDLESS_TOWER, s32=[[START_REPLY], [code, tower, 1 if wipe else 0]], strs=[list(strs)])
+
+
+def _wipe_out(ctx, tower, day, now):
+    work = ctx.work(ET.WIPE_KEYS, read=ET.READ)
+    try:
+        result = ET.wipe_out(ctx.design, work, EN.Rules(ctx.design), Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop")), tower, day, now)
+        if result["changes"]:
+            u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
+    except ET.Refused as e:
+        log.info("无限之塔第 %s 层自动攻略被拒：%s", tower, e)
+        return _start_reply(ctx, e.code, tower, True)
+    ctx.put_work(work)
+    if result["changes"]:
+        ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
+    for update in result["updates"]:
+        index, u32, s32, strs = CUR.update_rpc(update)
+        ctx.send(index, u32=u32, s32=s32, strs=strs)
+    for update in result["energy_updates"]:
+        ctx.send(C_ENERGY, u32=[[EN.UPDATE], []], strs=[[update]])
+    log.info("无限之塔第 %s 层自动攻略：货币 %s、物品 %s", tower, result["got"]["currency"], result["got"]["items"])
+    _start_reply(ctx, 0, tower, True, [ET.gift_json(result["got"])])
+
+
 def register(router):
     @router.route(S_ENDLESS_TOWER, M.up["Sync"])
     def sync(ctx, rpc):
         strs = ET.sync_strings(ctx.design, business_day(ctx.clock.now()), ctx.state(ET.KEY), _default(ctx), _owned(ctx))
         ctx.send(C_ENDLESS_TOWER, s32=[[SYNC_REPLY], [0, 1]], strs=[strs])
+
+    @router.route(S_ENDLESS_TOWER, M.up["StartStage"])
+    def start_stage(ctx, rpc):
+        args = _ints(rpc) + [0, 0]
+        tower, wipe = args[0], args[1] == 1
+        now = ctx.clock.now()
+        if wipe:
+            return _wipe_out(ctx, tower, business_day(now), now.timestamp())
+        work = ctx.work(EN.KEYS, read=ET.READ)
+        try:
+            row, updates = ET.start(ctx.design, work, EN.Rules(ctx.design), tower, business_day(now), now.timestamp())
+            spec = ET.battle_spec(ctx.design, row, ET.lineups())
+            if not spec:
+                raise ET.Refused(ET.INVALID_TOWER_ID, "层 %s 配不出敌人" % tower)
+        except ET.Refused as e:
+            log.info("无限之塔第 %s 层开不了战：%s", tower, e)
+            return _start_reply(ctx, e.code, tower, False)
+        team = ET.party(ctx.state(ET.KEY), row["_group"], _default(ctx), _owned(ctx), _rid_of(ctx))
+        ctx.put_work(work)
+        for update in updates:
+            ctx.send(C_ENERGY, u32=[[EN.UPDATE], []], strs=[[update]])
+        _start_reply(ctx, 0, tower, False)
+        log.info("无限之塔第 %s 层开战：敌人 %s（Lv%s），队伍 %s", tower, spec["roles"], spec["lv"], team["starters"] + team["subs"])
+
+        def run():
+            ctx.legacy["tower_battle"](row["_id"], row["_quest"], team, spec)
+            return []
+        ctx.defer(run)
 
     @router.route(S_ENDLESS_TOWER, M.up["EditTeamOrUpdateEnergy"])
     def edit_team(ctx, rpc):

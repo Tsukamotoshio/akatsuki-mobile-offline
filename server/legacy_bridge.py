@@ -97,6 +97,7 @@ def start(design, skip_tutorials=False):
     install_monster_book(design)
     install_training(design)
     install_battle_start()
+    install_endless_tower(design)
     install_leveling(design)
     install_gacha(design)
     install_backpack(design)
@@ -801,6 +802,85 @@ def install_training(design):
     T.stage = stage_row
 
 
+TOWER_BATTLE, TOWER_PARTY, TOWER_ARMED = "tower_floor", "tower_party", "tower_armed"     # 不用 tower_battle：旧实现的结算（rewards.battle_reward）把它当 PC 版层号读
+
+
+def install_endless_tower(design):
+    """无限之塔的战斗还是旧战斗，开战由新模块做（modules/endless_tower → LegacyConn._tower_battle），这里改旧代码里和塔有关的三处：
+    - 认塔的战斗（endless_tower.is_tower_trigger）：旧实现写死 PC 版的 200001–200200；改成手游表里 810 层的触发器。旧战斗靠它在打完时
+      不推回城、不走剧情收尾（客户端自己回街区、重开塔面板）。
+    - 打赢的收尾（endless_tower.after_battle，旧战斗胜利时调）：只认正在打的那一层（tower_battle）。第一次打过：这一层的任务完成
+      （旧任务推 530 / 514；旧任务表是 PC 版的，奖励触发器查不到，所以不让它发）、发设计表里的初回奖励礼盒；每次都给三颗评价星。
+    - 战斗队伍：客户端用这座塔的编成当战斗队伍（services/endless_tower 的说明），旧战斗读的是主编成（player_starter_roles / bench_roles /
+      站位 _ally_battle_slots）。塔开战时放一份 tower_party，这三个函数先看它；结算（经验分给谁）也读这几个函数，所以打完不清，
+      下一场不是塔开的战斗开场时清：run_auto_battle 看 tower_armed 标记（它在开场推送前就要排队伍），push_start_battle 看这一场的触发器
+      （任务 151 的魔獣战不走 run_auto_battle）。"""
+    import types
+    import achv
+    import battle as B
+    import endless_tower as LT
+    import quests as Q
+    import rewards as RW
+    from .services import endless_tower as ET
+    from .services.rewards import Rewards
+    rewards = Rewards(design.table("giftbox"), design.table("itemdrop"))
+    triggers = {r["_trigger"] for r in design.table("endless_tower").values()}
+
+    def after_battle(conn, battle_tid):
+        row = ET.by_trigger(design, int(battle_tid or 0))
+        if not row or (conn.state.get(TOWER_BATTLE) or {}).get("tower") != row["_id"]:
+            return
+        conn.state.pop(TOWER_BATTLE)
+        if not Q.done(conn, row["_quest"]):
+            Q.start(conn, row["_quest"])
+            Q.complete(conn, row["_quest"], run_reward=False)
+            gift = ET.first_clear_gift(design, row)
+            try:
+                if gift:
+                    RW.grant_result(conn, rewards.resolve(gift, force=1), tag="无限之塔第%s层初回" % row["_id"])
+            except Exception:
+                log.exception("无限之塔第 %s 层的初回奖励 %s 发放失败", row["_id"], gift)
+        try:
+            achv.grant(conn, ET.stars(row))
+        except Exception:
+            log.exception("无限之塔第 %s 层的评价星发放失败", row["_id"])
+        Q.persist(conn)
+        log.info("无限之塔第 %s 层打赢", row["_id"])
+
+    starters, bench, slots, run, push_start = B.player_starter_roles, B.bench_roles, B._ally_battle_slots, B.run_auto_battle, B.push_start_battle
+
+    def party(conn):
+        return conn.state.get(TOWER_PARTY) if conn is not None else None
+
+    def player_starter_roles(conn=None):
+        p = party(conn)
+        return list(p["starters"]) if p else starters(conn)
+
+    def bench_roles(conn=None):
+        p = party(conn)
+        return list(p["subs"]) if p else bench(conn)
+
+    def ally_battle_slots(conn):
+        p = party(conn)
+        return slots(types.SimpleNamespace(state={"deploy_slots": p["slots"]})) if p else slots(conn)
+
+    def run_auto_battle(conn, mobs=None):
+        if not conn.state.pop(TOWER_ARMED, False):
+            conn.state.pop(TOWER_PARTY, None)
+        return run(conn, mobs)
+
+    def push_start_battle(conn):
+        # 任务 151 的魔獣战不走 run_auto_battle、直接开场：开场时这一场不是塔的就也清掉
+        if int((conn.state.get("battle_mobs") or {}).get("trigger_id") or 0) not in triggers:
+            conn.state.pop(TOWER_PARTY, None)
+        return push_start(conn)
+
+    LT.is_tower_trigger = lambda tid: int(tid or 0) in triggers
+    LT.after_battle = after_battle
+    B.player_starter_roles, B.bench_roles, B._ally_battle_slots = player_starter_roles, bench_roles, ally_battle_slots
+    B.run_auto_battle, B.push_start_battle = run_auto_battle, push_start_battle
+
+
 def install_orbment(design):
     """导力器由新模块管（modules/orbment.py）。旧代码里拼导力器同步的函数（角色有增减后补发用）换成新的拼法。"""
     import handlers as H
@@ -941,6 +1021,7 @@ class LegacyConn(GS.Conn):
             "team_roles": self._team_roles,
             "dungeon_mirror": self._dungeon_mirror,
             "dungeon_battle": self._dungeon_battle,
+            "tower_battle": self._tower_battle,
             "dungeon_cleared": self._dungeon_cleared,
             "advanced": self._advanced,
             "disbanded": self._disbanded,
@@ -1123,6 +1204,15 @@ class LegacyConn(GS.Conn):
         state.update(dungeon_mob_uid=uid, dungeon_mob_floor=floor, battle_won=False)
         B.run_auto_battle(self, spec)
         return True
+
+    def _tower_battle(self, tower, quest, party, spec):
+        """无限之塔开战（新模块已经扣了钥匙、回了 4097）：先接这一层的任务（客户端要先认识它，打赢后的完成推送才不会被丢；已完成的不重接），
+        记下正在打哪一层、放好这座塔的战斗队伍，交给旧战斗（install_endless_tower）。"""
+        import battle as B
+        import quests as Q
+        Q.start(self, quest)
+        self.state.update({TOWER_BATTLE: {"tower": int(tower)}, TOWER_PARTY: party, TOWER_ARMED: True})
+        B.run_auto_battle(self, spec)
 
     def _dungeon_cleared(self, exp, instance, section, first):
         """地城通关之后（新模块已经提交了评价、次数、首次 S 的奖励）旧实现管的，照旧实现通关时的顺序：分队经验和等级推送、
