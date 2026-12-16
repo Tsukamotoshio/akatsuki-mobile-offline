@@ -1,5 +1,5 @@
-"""无限之塔的同步、编成、开战、自动攻略（services/endless_tower、modules/endless_tower）、打赢的收尾和战斗队伍（legacy_bridge.install_endless_tower）、
-每日补满的钥匙（services/energy）。不依赖游戏数据，表是假的。"""
+"""无限之塔的同步、编成、开战、自动攻略、买钥匙、每月重置（services/endless_tower、modules/endless_tower）、打赢的收尾、每次通关奖励和战斗队伍
+（legacy_bridge.install_endless_tower）、每日补满的钥匙（services/energy）、进度数据（services / modules progressive_data）。不依赖游戏数据，表是假的。"""
 import json
 import os
 import sys
@@ -9,23 +9,25 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from server.core.clock import FixedClock                           # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_ENDLESS_TOWER, C_ENERGY, S_ENDLESS_TOWER   # noqa: E402
+from server.ids import C_CURRENCY, C_ENDLESS_TOWER, C_ENERGY, C_PROGRESSIVE_DATA, C_QUEST, S_ENDLESS_TOWER, S_PROGRESSIVE_DATA   # noqa: E402
 from server.modules import endless_tower as N                      # noqa: E402
+from server.modules import progressive_data as PM                  # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import endless_tower as ET                    # noqa: E402
 from server.services import energy as EN                           # noqa: E402
+from server.services import progressive_data as PD                 # noqa: E402
 
 JST = timezone(timedelta(hours=9))
 MONDAY = datetime(2026, 12, 14, 12, 0, tzinfo=JST)                 # 业务日 12-14 周一
 
 
-def cron(cid, action, group, energy=0, wday="", year="", month="", day="", hour="6", repeat=0):
-    return cid, {"_id": cid, "_action": action, "_intargs": [group, 0, energy, 0], "_wday": wday, "_year": year, "_month": month,
+def cron(cid, action, group, energy=0, wday="", year="", month="", day="", hour="6", repeat=0, price=0):
+    return cid, {"_id": cid, "_action": action, "_intargs": [group, 0, energy, price], "_wday": wday, "_year": year, "_month": month,
                  "_day": day, "_hour": hour, "_minute": "0", "_repeattimes": repeat, "_strargs": ["", "", "", ""]}
 
 
 TABLES = {
-    "cron": dict([cron(5001, 4, 0, 4096, year="2019", month="12", day="19"), cron(5002, 5, 0, year="2030", month="12", day="31"),
+    "cron": dict([cron(5001, 4, 0, 4096, year="2019", month="12", day="19", price=1), cron(5002, 5, 0, year="2030", month="12", day="31"),
                   cron(5003, 4, 1, 5001, year="2020", month="5", day="14"), cron(5004, 5, 1, year="2020", month="6", day="4"),
                   cron(5005, 4, 2, 5002, wday="1,2,5"), cron(5006, 5, 2, wday="2,3,6", hour="5"),
                   cron(5007, 4, 3, 5003, wday="1,3,6"), cron(5008, 5, 3, wday="2,4,7", hour="5")]),
@@ -53,6 +55,7 @@ TABLES.update({
     "giftbox": {901: {"_typeData": [1], "_pidData": [16], "_amountData": [1100], "_id": 901},
                 951: {"_typeData": [1], "_pidData": [16], "_amountData": [150], "_id": 951}},
     "itemdrop": {},
+    "progressive_data": {1: {"_id": 1, "_sequence": "50,-1"}, 11: {"_id": 11, "_sequence": "15,20"}},
 })
 FLOORS = {"1": {"enemies": [[800002, 2], [800001, 1]], "lv": 3}, "2001": {"enemies": [[800001, 1]], "lv": 60}}
 
@@ -74,7 +77,7 @@ OWNED = ["role-local-%d" % i for i in range(1, 6)]
 
 class Legacy(dict):
     def __init__(self, battles=None):
-        super().__init__(team=lambda: MAIN, deployment=lambda: DEPLOY,
+        super().__init__(team=lambda: MAIN, deployment=lambda: DEPLOY, tower_challenged=lambda: None,
                          tower_battle=lambda *a: (battles if battles is not None else []).append(a))
 
 
@@ -249,10 +252,22 @@ def fake_legacy(monkeypatch):
     monkeypatch.setitem(sys.modules, "rewards", types.SimpleNamespace(grant_result=lambda conn, res, tag="": log["gifts"].append(res["currency"])))
     monkeypatch.setitem(sys.modules, "achv", types.SimpleNamespace(grant=lambda conn, ids: log["stars"].append(list(ids))))
     monkeypatch.setitem(sys.modules, "endless_tower", types.SimpleNamespace(is_tower_trigger=None, after_battle=None))
+    log["exp"] = []
+
+    def reward_json(conn, win):                                               # 旧结算：一场只算一次
+        if not win:
+            return {"items": {}}
+        if conn.state.get("battle_rewarded"):
+            return conn.state["battle_reward_json"]
+        out = {"items": {"5": 1}, "sepiths": {}, "exps": {}, "death": 0}
+        conn.state.update(battle_rewarded=True, battle_reward_json=out)
+        return out
     monkeypatch.setitem(sys.modules, "battle", types.SimpleNamespace(
         player_starter_roles=lambda conn=None: ["main"], bench_roles=lambda conn=None: ["sub"],
         _ally_battle_slots=lambda conn: conn.state.get("deploy_slots"), run_auto_battle=lambda conn, mobs=None: log["runs"].append(mobs),
-        push_start_battle=lambda conn: log["runs"].append("开场")))
+        push_start_battle=lambda conn: log["runs"].append("开场"), reward_json=reward_json))
+    monkeypatch.setitem(sys.modules, "leveling", types.SimpleNamespace(
+        add_xp=lambda conn, n: log["exp"].append(n), push_update=lambda conn: log["exp"].append("推送")))
     return log
 
 
@@ -299,3 +314,123 @@ def test_bridge_battle_uses_the_tower_party_until_another_battle_starts(monkeypa
     conn.state["battle_mobs"] = {"trigger_id": 151}
     B.push_start_battle(conn)                                                 # 不走 run_auto_battle 的别的战斗（任务 151）开场：清掉
     assert LB.TOWER_PARTY not in conn.state and log["runs"][-2:] == ["开场", "开场"]
+
+
+def test_progressive_price_follows_the_client_sequence_rules():
+    assert [PD.price(D, 1, n) for n in range(3)] == [50, 50, 50]                # 末尾 -1：之后一直用最后一个价格
+    assert [PD.price(D, 11, n) for n in range(3)] == [15, 20, -1]               # 没有 -1：用完就买不了
+    assert PD.price(D, 0, 0) == -1 and PD.price(D, 99, 0) == -1
+    s = {}
+    PD.bump(s, 1, 1000)
+    PD.bump(s, 1, 2000)
+    assert PD.count(s, 1) == 2 and json.loads(PD.entry_json(s, 1)) == {"id": 1, "count": 2, "last_update": 2000}
+    assert json.loads(PD.entry_json(s, 11)) == {"id": 11, "count": 0, "last_update": 0}
+    assert json.loads(PD.sync_json(s)) == {"1": {"id": 1, "count": 2, "last_update": 2000}}
+
+
+def test_progressive_routes():
+    router = Router()
+    PM.register(router)
+    s = {PD.KEY: {"1": {"count": 3, "last_update": 7}}}
+    [sync] = router.dispatch(Ctx(FixedClock(MONDAY), s, design=D), Rpc.make(S_PROGRESSIVE_DATA, u32=[[1], []]))
+    assert sync.index == C_PROGRESSIVE_DATA and sync.u32 == ((99,), ()) and json.loads(sync.strs[0][0])["1"]["count"] == 3
+    [upd] = router.dispatch(Ctx(FixedClock(MONDAY), s, design=D), Rpc.make(S_PROGRESSIVE_DATA, u32=[[2], [1]]))
+    assert upd.u32 == ((98,), ()) and json.loads(upd.strs[0][0]) == {"id": 1, "count": 3, "last_update": 7}
+
+
+def test_buy_key_tops_up_the_floor_cost_with_bc():
+    rules, t = EN.Rules(D), MONDAY.timestamp()
+    s = {"quests": done(601), "energies": {"4096": 0}, "currencies": {"1": [120, 0]}}
+    out = ET.buy_key(D, s, rules, 2, MONDAY.date(), t)                       # 第 2 层要 2 把，一把 50
+    assert (out["keys"], out["price"]) == (2, 100) and s["energies"]["4096"] == 2 and s["currencies"]["1"] == [20, 0]
+    assert PD.count(s, 1) == 1 and out["updates"] and out["energy_updates"]
+    assert ET.buy_key(D, s, rules, 2, MONDAY.date(), t)["keys"] == 0 and s["currencies"]["1"] == [20, 0]   # 已经够了：不收钱
+    s["energies"]["4096"] = 0
+    attr = {"currencies": {"1": [999, 0]}}
+    EN.spend(attr, rules, 5002, 15, t)                                       # 今天的补满已经用完
+    for state, tower, code in ((s, 2, ET.CAN_NOT_WITHDRAW),                                     # BC 不够
+                               (attr, 2001, ET.ILLEGAL_BUY_PRICE),                              # 属性塔不能买
+                               ({}, 2, ET.INVALID_TOWER_ID)):                                    # 上一层没打过
+        try:
+            ET.buy_key(D, state, rules, tower, MONDAY.date(), t)
+        except ET.Refused as e:
+            assert e.code == code
+            continue
+        raise AssertionError(tower)
+
+
+def test_route_buy_key_replies_with_tower_and_wipe_flag():
+    s = {"quests": done(601), "energies": {"4096": 1}, "currencies": {"1": [500, 0]}}
+    *pushes, reply = call(s, 3, (2, 1, 1))
+    assert reply.s32 == ((4099,), (0, 2, 1)) and {C_CURRENCY, C_ENERGY} <= {p.index for p in pushes}
+    assert s["energies"]["4096"] == 2 and s["currencies"]["1"] == [450, 0]
+    s2 = {"quests": done(601), "energies": {"4096": 0}, "currencies": {"1": [10, 0]}}
+    [poor] = call(s2, 3, (2, 2, 0))
+    assert poor.s32 == ((4099,), (ET.CAN_NOT_WITHDRAW, 2, 0)) and s2["currencies"]["1"] == [10, 0] and PD.KEY not in s2
+
+
+def test_month_reset_clears_floor_quests_but_keeps_stars():
+    s = {"quests": {**done(601, 602), "9": {"id": 9, "status": 4}}, "achievements": {"71": 1}}
+    assert ET.month_reset(D, s, "2026-12-31", "2026-12-30") == []
+    assert ET.month_reset(D, s, "2027-01-01", None) == []                    # 第一次登录不删
+    assert ET.month_reset(D, s, "2027-01-01", "2026-12-31") == [601, 602]
+    assert set(s["quests"]) == {"9"} and s["achievements"] == {"71": 1}
+
+
+def test_new_day_across_a_month_pushes_quest_resets():
+    s = {"quests": done(601)}
+    ctx = Ctx(FixedClock(MONDAY), s, design=D)
+    N.new_day(ctx, day="2027-01-01", previous="2026-12-31")
+    [reset] = ctx.out
+    assert reset.index == C_QUEST and reset.u32 == ((517,), (601,))
+    ctx.commit()
+    assert s["quests"] == {}
+
+
+def test_clear_reward_parts():
+    row = dict(D.row("endless_tower", 1), _rExp="50")
+    from server.services.rewards import Rewards
+    assert ET.clear_gift(Rewards(TABLES["giftbox"], {}), row) == {"currency": {16: 1100}, "items": {}}
+    assert ET.clear_gift(Rewards(TABLES["giftbox"], {}), D.row("endless_tower", 2)) == {"currency": {}, "items": {}}
+    assert ET.clear_exp(row) == 50 and ET.clear_exp(D.row("endless_tower", 2001)) == 0
+    assert ET.counts_daily(row) and not ET.counts_daily(D.row("endless_tower", 2001))
+
+    class Achv:
+        def table(self, name):
+            return {4102: {"_achvParent": 471}, 4101: {"_achvParent": 471}, 9: {"_achvParent": 1}}
+    assert [ET.clear_achievement(Achv(), {"_group": g, "_sort": n}) for g, n in ((0, 10), (0, 20), (0, 30), (0, 5), (2, 10))] == [4101, 4102, 0, 0, 0]
+
+
+def test_route_start_counts_the_daily_challenge_only_for_the_main_tower(monkeypatch):
+    monkeypatch.setattr(ET, "lineups", lambda path=None: FLOORS)
+    counted = []
+    s = {"roles_owned": [1, 2, 3, 4, 5]}
+    router = Router()
+    N.register(router)
+    legacy = Legacy([])
+    legacy["tower_challenged"] = lambda: counted.append(1)
+    for tower in (1, 2001):
+        ctx = Ctx(FixedClock(MONDAY), s, design=D, legacy=legacy)
+        router.dispatch(ctx, Rpc.make(S_ENDLESS_TOWER, s32=[[1], [tower, 0]], strs=[[]]))
+        ctx.commit()
+    assert counted == [1]                                                    # 属性塔不算
+
+
+def test_bridge_gives_the_clear_reward_once_and_lists_the_drops(monkeypatch):
+    from server import legacy_bridge as LB
+    log = fake_legacy(monkeypatch)
+    TABLES["endless_tower"][1]["_rExp"] = "50"
+    TABLES["giftbox"][901] = {"_typeData": [1, 2], "_pidData": [16, 300011], "_amountData": [1100, 1], "_id": 901}
+    try:
+        LB.install_endless_tower(D)
+        import battle as B
+        conn = Conn({"battle_mobs": {"trigger_id": 2001}})
+        assert B.reward_json(conn, True)["items"] == {"5": 1} and log["gifts"] == [] and log["exp"] == []   # 没在打塔
+        conn = Conn({"battle_mobs": {"trigger_id": 2001}, LB.TOWER_BATTLE: {"tower": 1}})
+        out = B.reward_json(conn, True)
+        assert out["items"] == {"5": 1, "300011": 1} and log["gifts"] == [{16: 1100}] and log["exp"] == [50] and conn.state["player_level_push_pending"]
+        assert B.reward_json(conn, True) is out and len(log["gifts"]) == 1      # 同一场再取：不再发
+        assert B.reward_json(Conn({"battle_mobs": {"trigger_id": 2001}, LB.TOWER_BATTLE: {"tower": 1}}), False) == {"items": {}}
+    finally:
+        TABLES["endless_tower"][1].pop("_rExp")
+        TABLES["giftbox"][901] = {"_typeData": [1], "_pidData": [16], "_amountData": [1100], "_id": 901}

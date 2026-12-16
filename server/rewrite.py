@@ -32,7 +32,6 @@ HEARTBEAT_REQ, HEARTBEAT_REPLY = 16, 17
 # 手游独有模块的 RPC 哈希（上行 = 手游→服，下行 = 服→手游；PC 的 rpc_ids.py 里没有）。
 # 上行来自 ServerRpc 反汇编，下行来自 ClientRpc.lookup；同一模块两者数值相近，按此配对
 S_LIMITED_REWARD, C_LIMITED_REWARD = -974898706, -1001671048
-S_PROGRESSIVE, C_PROGRESSIVE = 1400804080, 1389436262
 S_OFFLINE_REWARD, C_OFFLINE_REWARD = 2056985402, 2067043500
 
 # 离线奖励同步：OfflineRewardSyncData，什么都没领过、没有高级奖励
@@ -47,7 +46,6 @@ OFFLINE_REWARD_SYNC = json.dumps({
 #   格式 "i"：(uint 命令, List<int>, List<string>)，命令在 uint32 桶、整数在 sint32 桶
 STUBS = {
     (S_LIMITED_REWARD, 1): (C_LIMITED_REWARD, "u", 17, [0], ["{}"]),                  # Sync：ReceivedTime 字典
-    (S_PROGRESSIVE, 1): (C_PROGRESSIVE, "c", 99, [], ["{}"]),                          # Sync：Dictionary<int, ProgressiveData>
     (S_OFFLINE_REWARD, 1): (C_OFFLINE_REWARD, "i", 17, [0], [OFFLINE_REWARD_SYNC]),     # Sync
 }
 

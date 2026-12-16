@@ -31,6 +31,27 @@
   - 自动攻略（wiki「★3評価を得ると自動攻略を選択できる」）：只看评价星不看这个月打没打过（wiki：每月 1 日进度重置后，★3 的层照样能自动攻略）；
     评价星没拿齐回 15（9618），这一层没有 _wipeOutGift 回 13（9619），
     放不下回 11（9620）；扣钥匙、发 _wipeOutGift（分队之外的每次通关奖励：ミラ + 一件掉落），回 [0, 层, 1] + [奖励 JSON]。
+    分队经验不给：应答里没有经验这一项（训练关扫荡的应答有），wiki 也没写。
+
+每次通关奖励（wiki 各层的「分隊 / ミラ / ドロップ」三栏）：分队经验 _rExp（主塔每层 50，其余塔空）+ _wipeOutGift（ミラ = _rAmounts，
+  掉落 = 说明文本 _rRewardTextId 写的那件；「【確率でもらえる】」的层礼盒里是抽取池，概率没有资料，每次抽一件，和自动攻略一样）。
+  正常打赢由桥在旧战斗结算时发（legacy_bridge.install_endless_tower），物品进结算画面的「獲得物一覧」。
+  itemdrop 里和 _rRewardTextId 同号的行（86101…）内容和说明对不上（装备和别的池），是撞号，不用。
+
+买钥匙 BuyKey 3 [层, 个数, 是否自动攻略] → 4099 [错误码, 层, 是否自动攻略]（反汇编 PanelEndlessTower.HandleKeyNotEnoughAfterUpdate、BuyKeyRply）：
+  - 客户端开战回 3 时，先发进度数据 Update [cron 的 _intargs[3]] 拿买过几次，单价 = progressive_data 的第 n 个（services/progressive_data），
+    个数 = 这一层的 _costKey − 现有钥匙，弹确认框；单价没有（属性塔 _intargs[3] 是 0）就弹「买不了」，不发请求。
+  - 总价 = 个数 × 第 n 次的单价（反汇编 mul），所以一次购买不管几把只算一次，买过的次数 +1。
+  - 服务器按同样的规则重算（个数不信客户端）：这一层能打（同开战）；塔组没有价格行、序列用完回 6（ILLEGAL_BUY_PRICE）；
+    钥匙已经够了直接回成功；BC 不够回 7（CAN_NOT_WITHDRAW，客户端弹 BC 不足）；扣 BC、发钥匙（可以超过上限）、买过的次数 +1。
+  - 成功后客户端：自动攻略的再问一次要不要自动攻略，正常的打开编成再开战。
+
+每月重置（wiki：毎月1日に攻略状況がリセットされ、初回クリア報酬が再度入手可能；戦闘評価は引き継がれる）：业务日（日本时间 06:00 换日）
+  跨了月，所有塔层的任务从存档里删掉（客户端收 517 Reset 删掉自己的那份），评价星（成就）不动。任务表里这些任务是 _expirable、
+  _dateCycle 43200 分（30 天）、从 2023-06-01 06:00 起算，和 wiki 的「每月 1 日」不完全一致，按 wiki。
+
+日间成就「無限の塔を○回挑戦」（9122 / 9140 / 9158，计数键 d_tower）：只算主塔（wiki：この無限の塔を指す）的「挑戦」开战，自动攻略不算。
+永久成就「無限の塔攻略」（4101–4125，第 10、20 … 250 层「攻略完成」）：主塔这些层打赢就给（成就表 _achvParent 471 按号排，第 k 个 = 第 10k 层）。
 """
 import json
 import os
@@ -39,6 +60,8 @@ from . import bag as B
 from . import currency as CUR
 from . import dungeon_battle as DB
 from . import energy as EN
+from . import progressive_data as PD
+from . import quest as QS
 from . import schedule
 from .mail import bag_fits
 
@@ -46,7 +69,12 @@ KEY = "tower_teams"
 MAX_MEMBERS = 8                                    # 4 先发 + 4 替补
 STARTERS = 4
 DEPLOY_LEN = 8
-INVALID_TOWER_ID, KEY_NOT_ENOUGH, BACKPACK_FULL, CAN_NOT_WIPE_OUT, ACHV_NOT_ENOUGH = 1, 3, 11, 13, 15     # EndlessTowerErrorNo
+INVALID_TOWER_ID, KEY_NOT_ENOUGH, ILLEGAL_BUY_PRICE, CAN_NOT_WITHDRAW = 1, 3, 6, 7                        # EndlessTowerErrorNo
+BACKPACK_FULL, CAN_NOT_WIPE_OUT, ACHV_NOT_ENOUGH = 11, 13, 15
+MAIN_GROUP = 0
+CLEAR_ACHV_PARENT, CLEAR_ACHV_STEP = 471, 10                       # 「無限の塔攻略」：第 k 个成就 = 主塔第 10k 层
+DAILY_KEY = "d_tower"                                              # 旧成就计数（achv.on_daily）的键
+BUY_KEYS = (*EN.KEYS, "currencies", PD.KEY)
 WIPE_KEYS = (*EN.KEYS, "items", "item_slot_next", "currencies")
 READ = ("quests", "achievements", "player_lv", "orbments", "backpack_buys", "in_battle")      # in_battle：旧战斗开场记、结束清
 LINEUPS_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules", "tower_battles.json")
@@ -70,8 +98,9 @@ def lineups(path=None):
 
 
 def groups(design):
-    """{塔组: {"cron": 开放行号, "energy": 钥匙的体力类型, "repeat": _repeattimes}}（cron 的 action 4）。"""
-    return {r["_intargs"][0]: {"cron": cid, "energy": r["_intargs"][2], "repeat": r["_repeattimes"]}
+    """{塔组: {"cron": 开放行号, "energy": 钥匙的体力类型, "price": 买钥匙的价格行（progressive_data，0 = 不能买）, "repeat": _repeattimes}}
+    （cron 的 action 4）。"""
+    return {r["_intargs"][0]: {"cron": cid, "energy": r["_intargs"][2], "price": r["_intargs"][3], "repeat": r["_repeattimes"]}
             for cid, r in sorted(design.table("cron").items()) if r["_action"] == schedule.ACT_TOWER_OPEN}
 
 
@@ -190,6 +219,62 @@ def stars(row):
     return [a for a in row["_stageAchvs"] if a]
 
 
+def clear_gift(rewards, row):
+    """每次通关的ミラ和掉落（_wipeOutGift 抽一次）：{"currency": {类型: 数}, "items": {物品: 数}}。"""
+    got = (rewards.resolve(row["_wipeOutGift"], force=1) if row["_wipeOutGift"] else None) or {}
+    return {"currency": dict(got.get("currency") or {}), "items": dict(got.get("items") or {})}
+
+
+def clear_exp(row):
+    """每次通关的分队经验（_rExp 是字符串，主塔 "50"，其余塔空）。"""
+    text = str(row.get("_rExp") or "").strip()
+    return int(text) if text.isdecimal() else 0
+
+
+def clear_achievement(design, row):
+    """这一层打赢给的「無限の塔攻略」成就；没有返回 0。"""
+    if row["_group"] != MAIN_GROUP or row["_sort"] % CLEAR_ACHV_STEP:
+        return 0
+    ids = sorted(i for i, r in design.table("achievement").items() if r.get("_achvParent") == CLEAR_ACHV_PARENT)
+    k = row["_sort"] // CLEAR_ACHV_STEP
+    return ids[k - 1] if k <= len(ids) else 0
+
+
+def counts_daily(row):
+    """这一层的「挑戦」开战算不算日间「無限の塔を○回挑戦」（自动攻略不调这里，不算）。"""
+    return row["_group"] == MAIN_GROUP
+
+
+def buy_key(design, s, rules, tower, day, now_ts):
+    """买够这一层的钥匙。返回 {"energy_updates", "updates": 货币更新, "keys": 买了几把, "price": 花了多少 BC}；
+    钥匙已经够了 keys 为 0、什么都不改。不行抛 Refused（s 可能改了一半，调用方丢掉工作副本）。"""
+    row = _open_floor(design, s, tower, day)
+    group = groups(design)[row["_group"]]
+    energy = group["energy"]
+    need = row["_costKey"] - EN.get(s, rules, energy, now_ts)
+    if need <= 0:
+        return {"energy_updates": [], "updates": [], "keys": 0, "price": 0}
+    unit = PD.price(design, group["price"], PD.count(s, group["price"])) if group["price"] else -1
+    if unit <= 0:
+        raise Refused(ILLEGAL_BUY_PRICE, "塔组 %s 的钥匙买不了" % row["_group"])
+    ok, updates = CUR.spend(s, [(CUR.BC, unit * need)])
+    if not ok:
+        raise Refused(CAN_NOT_WITHDRAW, "BC 不够 %s" % (unit * need))
+    energy_updates = EN.grant(s, rules, energy, need, now_ts)[1]
+    PD.bump(s, group["price"], now_ts)
+    return {"energy_updates": energy_updates, "updates": updates, "keys": need, "price": unit * need}
+
+
+def month_reset(design, s, day, previous):
+    """业务日从 previous 换到 day 跨了月：删掉所有塔层的任务，返回删掉的任务号（客户端要推 517）。第一次登录（previous 为空）不删。"""
+    if not previous or previous[:7] == day[:7]:
+        return []
+    gone = []
+    for qid in sorted({r["_quest"] for r in design.table("endless_tower").values() if r["_quest"]}):
+        gone += [q for _, q in QS.reset(s, qid)]
+    return gone
+
+
 def wipe_out(design, s, rules, rewards, tower, day, now_ts):
     """自动攻略：不战斗，扣钥匙拿 _wipeOutGift。返回 {"energy_updates", "changes", "updates": 货币更新, "got"}；
     不行抛 Refused（s 可能改了一半，调用方丢掉工作副本）。"""
@@ -199,8 +284,7 @@ def wipe_out(design, s, rules, rewards, tower, day, now_ts):
     if not all(str(a) in (s.get("achievements") or {}) for a in stars(row)):
         raise Refused(ACHV_NOT_ENOUGH, "层 %s 评价星没拿齐" % tower)
     energy_updates = _pay_key(design, s, rules, row, now_ts)
-    got = rewards.resolve(row["_wipeOutGift"], force=1) or {}
-    got = {"currency": dict(got.get("currency") or {}), "items": dict(got.get("items") or {})}
+    got = clear_gift(rewards, row)
     equipped = B.equipped_slots(s.get("orbments"))
     if not bag_fits(design, s, got["items"], equipped):
         raise Refused(BACKPACK_FULL, "背包放不下")

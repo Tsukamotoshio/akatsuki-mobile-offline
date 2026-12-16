@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import game_server as GS                                              # noqa: E402
 from . import rewrite as RW                                           # noqa: E402
 from .services.craft import apply_extra                               # noqa: E402
+from .services.endless_tower import DAILY_KEY as TOWER_DAILY_KEY      # noqa: E402
 from .modules import role as role_module                              # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -688,10 +689,20 @@ def install_notification():
 
 def install_achievement(design):
     """旧实现的成就计数（授予、进度、通知）读奖励、分数、通知文案、门槛的元数据：从 PC 表导出的 achv_meta.json 换成手游表
-    （两边有 284 处奖励对不上）。达成的判定（progress_map、各处 bump / grant）还是旧实现的。"""
+    （两边有 284 处奖励对不上）。达成的判定（progress_map、各处 bump / grant）还是旧实现的，
+    只有日間成就的进度换成手游表的（services/achievement.daily_progress：旧实现的日間表是 PC 版的，几个 id 在手游上是别的成就）。"""
     import achv as A
     rows = design.table("achievement")
-    from .services.achievement import reward_of
+    from .services.achievement import daily_ids, daily_progress, reward_of
+    legacy_daily, progress = A.DAILY_ALL_IDS, A.progress_map
+
+    def progress_map(conn):
+        prog = {k: v for k, v in progress(conn).items() if k not in legacy_daily}
+        prog.update(daily_progress(design, A._daily(conn).get("counts") or {}))
+        return prog
+
+    A.DAILY_ALL_IDS = frozenset(daily_ids(design))
+    A.progress_map = progress_map
     rewards = {i: reward_of(design, i) for i in rows}
     meta = {"rewarded_ids": [i for i, r in rewards.items() if r],
             "rewards": {str(i): list(r) for i, r in rewards.items() if r},
@@ -810,7 +821,10 @@ def install_endless_tower(design):
     - 认塔的战斗（endless_tower.is_tower_trigger）：旧实现写死 PC 版的 200001–200200；改成手游表里 810 层的触发器。旧战斗靠它在打完时
       不推回城、不走剧情收尾（客户端自己回街区、重开塔面板）。
     - 打赢的收尾（endless_tower.after_battle，旧战斗胜利时调）：只认正在打的那一层（tower_battle）。第一次打过：这一层的任务完成
-      （旧任务推 530 / 514；旧任务表是 PC 版的，奖励触发器查不到，所以不让它发）、发设计表里的初回奖励礼盒；每次都给三颗评价星。
+      （旧任务推 530 / 514；旧任务表是 PC 版的，奖励触发器查不到，所以不让它发）、发设计表里的初回奖励礼盒；每次都给三颗评价星
+      和这一层的「無限の塔攻略」成就（有的话）。
+    - 每次通关奖励（services/endless_tower 的说明）：旧战斗胜利时先拼结算画面的奖励（battle.reward_json，在 after_battle 之前），
+      在它第一次算这一场时发ミラ、掉落、分队经验，掉落并进「獲得物一覧」（items）。
     - 战斗队伍：客户端用这座塔的编成当战斗队伍（services/endless_tower 的说明），旧战斗读的是主编成（player_starter_roles / bench_roles /
       站位 _ally_battle_slots）。塔开战时放一份 tower_party，这三个函数先看它；结算（经验分给谁）也读这几个函数，所以打完不清，
       下一场不是塔开的战斗开场时清：run_auto_battle 看 tower_armed 标记（它在开场推送前就要排队伍），push_start_battle 看这一场的触发器
@@ -819,6 +833,7 @@ def install_endless_tower(design):
     import achv
     import battle as B
     import endless_tower as LT
+    import leveling
     import quests as Q
     import rewards as RW
     from .services import endless_tower as ET
@@ -841,13 +856,38 @@ def install_endless_tower(design):
             except Exception:
                 log.exception("无限之塔第 %s 层的初回奖励 %s 发放失败", row["_id"], gift)
         try:
-            achv.grant(conn, ET.stars(row))
+            achv.grant(conn, ET.stars(row) + [a for a in [ET.clear_achievement(design, row)] if a])
         except Exception:
             log.exception("无限之塔第 %s 层的评价星发放失败", row["_id"])
         Q.persist(conn)
         log.info("无限之塔第 %s 层打赢", row["_id"])
 
+    def clear_reward(conn, out):
+        """这一场是正在打的塔层：发每次通关奖励，掉落并进结算画面的 items。"""
+        row = ET.by_trigger(design, int((conn.state.get("battle_mobs") or {}).get("trigger_id") or 0))
+        if not row or (conn.state.get(TOWER_BATTLE) or {}).get("tower") != row["_id"]:
+            return
+        got, exp = ET.clear_gift(rewards, row), ET.clear_exp(row)
+        try:
+            RW.grant_result(conn, {"currency": got["currency"], "items": got["items"], "roles": {}}, tag="无限之塔第%s层通关" % row["_id"])
+            for iid, n in got["items"].items():
+                out.setdefault("items", {})[str(iid)] = out["items"].get(str(iid), 0) + n
+            if exp:
+                leveling.add_xp(conn, exp)
+                conn.state["player_level_push_pending"] = True                 # 等级推送等结算画面点完（push_end_reward）再补，旧实现的通用做法：结算时推会在击杀动画里弹升级横幅
+        except Exception:
+            log.exception("无限之塔第 %s 层的通关奖励发放失败", row["_id"])
+        log.info("无限之塔第 %s 层通关奖励：货币 %s、物品 %s、分队经验 %s", row["_id"], got["currency"], got["items"], exp)
+
+    def reward_json(conn, win):
+        first = win and not conn.state.get("battle_rewarded")
+        out = reward(conn, win)
+        if first:
+            clear_reward(conn, out)
+        return out
+
     starters, bench, slots, run, push_start = B.player_starter_roles, B.bench_roles, B._ally_battle_slots, B.run_auto_battle, B.push_start_battle
+    reward = B.reward_json
 
     def party(conn):
         return conn.state.get(TOWER_PARTY) if conn is not None else None
@@ -879,6 +919,7 @@ def install_endless_tower(design):
     LT.after_battle = after_battle
     B.player_starter_roles, B.bench_roles, B._ally_battle_slots = player_starter_roles, bench_roles, ally_battle_slots
     B.run_auto_battle, B.push_start_battle = run_auto_battle, push_start_battle
+    B.reward_json = reward_json
 
 
 def install_orbment(design):
@@ -1022,6 +1063,7 @@ class LegacyConn(GS.Conn):
             "dungeon_mirror": self._dungeon_mirror,
             "dungeon_battle": self._dungeon_battle,
             "tower_battle": self._tower_battle,
+            "tower_challenged": lambda: self._achv(("on_daily", TOWER_DAILY_KEY),),
             "dungeon_cleared": self._dungeon_cleared,
             "advanced": self._advanced,
             "disbanded": self._disbanded,

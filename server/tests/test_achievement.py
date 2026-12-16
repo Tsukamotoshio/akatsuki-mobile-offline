@@ -178,8 +178,37 @@ def test_the_bridge_turns_the_mobile_table_into_the_metadata_the_legacy_counting
     import types
     from server import legacy_bridge as LBR
     fake = types.ModuleType("achv")
+    fake.DAILY_ALL_IDS = frozenset({9122, 9158, 9999})                      # 旧实现（PC 版）的日間 id
+    fake.progress_map = lambda conn: {9122: (3, 10), 9999: (1, 1), 3001: (1, 2)}
+    fake._daily = lambda conn: {"counts": {"d_tower": 6}}
     monkeypatch.setitem(sys.modules, "achv", fake)
-    LBR.install_achievement(D)
+    TABLES["achievement"][9122] = dict(row(9122), _achvParent=911, _checkCount=5)
+    try:
+        LBR.install_achievement(D)
+        assert fake.DAILY_ALL_IDS == {9122}
+        assert fake.progress_map(None) == {3001: (1, 2), 9122: (6, 5)}      # 旧的日間进度换成手游表的
+    finally:
+        del TABLES["achievement"][9122]
     meta = fake._load_meta()
     assert meta["rewards"]["1"] == [1, 16, 500] and meta["points"] == {"1": 10, "2": 5} and "5" not in meta["rewards"] and meta["rewards"]["10"] == [7, 777, 1]
     assert set(meta["rewarded_ids"]) == {1, 2, 3, 6, 7, 8, 9, 10, 12}
+
+
+def test_daily_progress_uses_the_mobile_ids_and_check_counts():
+    class Daily:
+        def table(self, name):
+            rows = {9110: (911, 1), 9122: (911, 5), 9123: (911, 2), 9140: (913, 10), 9141: (913, 1), 9158: (915, 15), 9160: (915, 3), 9155: (915, 3)}
+            return {i: {"_achvParent": p, "_checkCount": c} for i, (p, c) in rows.items()} if name == "achievement" else {}
+    d = Daily()
+    assert A.daily_ids(d) == {9110, 9122, 9123, 9140, 9141, 9158, 9160, 9155}
+    prog = A.daily_progress(d, {"d_tower": 10, "d_explore": 1})
+    assert prog[9122] == (10, 5) and prog[9140] == (10, 10) and prog[9158] == (10, 15)       # 手游这三个是「無限の塔を○回挑戦」
+    assert prog[9123] == (2, 2) and prog[9141] == (1, 1) and prog[9160] == (3, 3)            # 总数成就：本组完成了几个（不算自己）
+    assert 9155 not in prog and 9111 not in prog                                            # レイド不列；表里没有的不列
+
+
+def test_daily_need_follows_the_text_where_the_table_disagrees():
+    class Daily:
+        def table(self, name):
+            return {9111: {"_achvParent": 911, "_checkCount": 1}} if name == "achievement" else {}
+    assert A.daily_progress(Daily(), {"d_battle": 1})[9111] == (1, 3)
