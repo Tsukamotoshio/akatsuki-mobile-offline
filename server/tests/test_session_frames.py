@@ -36,6 +36,12 @@ class Legacy:
         self.lock = threading.RLock()
         self.healed = False
 
+    def before(self, rpcs):
+        pass
+
+    def after(self):
+        pass
+
     def feed(self, mtype, body):
         raise AssertionError("有路由的请求和登录不该交给旧实现")
 

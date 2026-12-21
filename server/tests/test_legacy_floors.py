@@ -16,7 +16,7 @@ NORMAL = "\r\n".join([
     "RNode=5", "Room=outs_202", "Rotate=270", "ModelName=outs_202", "BuildType=16",
     "$C28_29=1,10600114:1001:empty:6:0:0", "$C30_30=1,10400120:0:obj036_01:4:0:0&1&", "$C31_30=1,10200121:1005:obj005_01:2:180:0",
     "$C32_30=1,10100199:70899:empty:1:0:", ""])
-BOSS = "$Model_Char=sc033_01\nRNode=1\nRoom=outs_301\nRotate=0\nModelName=outs_301\nBuildType=16\n$C5_5=1,10100119:70803:empty:1:0:\n"
+BOSS = "$Model_Char=sc033_01\nRNode=1\nRoom=outs_301\nRotate=0\nModelName=outs_301\nBuildType=16\n$C5_5=1,10100119:70803:empty:1:0:\n$C4_3=1,10500180:0:empty:5:0:\n"
 
 
 class Design:
@@ -78,7 +78,8 @@ def test_runtime_lists_sections_with_both_floors_and_each_floor_once():
     assert "1002" not in out["sections"]                                                        # 没有头目层
     assert out["sections"]["8"] == out["sections"]["101"] == {"pool": ["20001_00001"], "boss": "20002_00000"}   # 共用楼层
     assert sorted(out["floors"]) == ["20001_00001", "20002_00000", "30001_00001", "30001_00002", "30002_00000"]
-    assert out["floors"]["30001_00001"]["born"] == 10500160 and out["floors"]["30002_00000"]["born"] == 0   # 头目层没有出生点
+    assert out["floors"]["30001_00001"]["born"] == 10500160 and out["floors"]["30001_00001"]["born_at"] == [12, 31]
+    assert out["floors"]["30002_00000"]["born"] == 10500180
     assert [10600114, 6, 1001, "empty", ["0"]] in out["floors"]["30001_00001"]["interacts"]               # 手游自己的 Kind
 
 

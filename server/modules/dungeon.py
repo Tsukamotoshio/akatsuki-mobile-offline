@@ -1,6 +1,6 @@
 """地城（活动副本）。已接管：GET_LIST 6（6a）、进本 ENTER_DUNGEON 0、楼层建好 BEGIN_TRIGGER 22、重连的 GAME_START 18、撤退 RETREAT 7、
 离开 EXIT_DUNGEON 5（6b）、交互 INTERACT 2（敌人开战、门、出口去下一层，6c）。
-宝箱、破坏箱（6d），最后一层的出口 = 通关结算（6e，services/dungeon_result）。断线续玩还没做（6h）。战斗本身还在旧实现（桥 dungeon_battle）。规则和应答格式见 services/dungeon。
+宝箱、破坏箱（6d），最后一层的出口 = 通关结算（6e，services/dungeon_result）。断线重连 RECONNECT 20（6h）。战斗本身还在旧实现（桥 dungeon_battle）。规则和应答格式见 services/dungeon。
 旧实现的战斗、物品进リュック都看它自己的地城键：进本、下一层、离开时经桥 dungeon_mirror 同步过去。
 
 步骤：本地 docs/mobile/07-进度与实施手册.md 的 6b – 6e、6h。命令号在 sint32 桶。
@@ -12,7 +12,7 @@ import logging
 import random
 
 from ..core.clock import business_day
-from ..ids import C_BACKPACK, C_DUNGEON, C_ENERGY, S_DUNGEON
+from ..ids import C_BACKPACK, C_DUNGEON, C_ENERGY, C_GENERAL, S_DUNGEON
 from ..proto import MODULES
 from ..services import dungeon as DG
 from ..services import bag as B
@@ -23,10 +23,12 @@ from ..services import dungeon_result as DR
 from ..services.rewards import Rewards
 from ..services import energy as EN
 from ..services import event_dungeon as ED
+from ..services import resume as RS
 
 M = MODULES["dungeon"]
 SAVE_KEYS = (DG.RUN, DL.WATER, *DR.KEYS)
-REPLY_ENTER, REPLY_NEXT, REPLY_INTERACT, REPLY_REWARD, REPLY_EXIT, REPLY_LIST, REPLY_GAME_START, REPLY_BREAK_BOX, REPLY_SALVAGE, REPLY_ERROR =     256, 257, 258, 259, 261, 262, 276, 278, 515, 2457
+REPLY_NEXT, REPLY_INTERACT, REPLY_REWARD, REPLY_EXIT, REPLY_LIST, REPLY_GAME_START, REPLY_BREAK_BOX, REPLY_SALVAGE, REPLY_ERROR = 257, 258, 259, 261, 262, 276, 278, 515, 2457
+CHANGE_CHECKPOINT, EXPLORATION = 532, 16                                 # 通用模块的改检查点，回探索场景
 SHOW_SEPITH, SHOW_NONE, SHOW_BC = 2, 4, 5                                # 破坏箱的显示类型（BreakBoxType）
 log = logging.getLogger(__name__)
 _rng = random.Random()
@@ -65,12 +67,32 @@ def register(router, rng=None):
         ctx.put_work(work)
         ctx.legacy["dungeon_mirror"](run)
         log.info("进本：副本 %s / %s，楼层 %s，锚点宝箱 %s", run["instance"], run["section"], run["floors"], [it[2] for it in run["dynamic"]])
-        ctx.send(C_DUNGEON, s32=[[REPLY_ENTER], [run["instance"], 0, 0]],
+        ctx.send(C_DUNGEON, s32=[[DG.REPLY_ENTER], [run["instance"], 0, 0]],
                  strs=[[DG.floor_json(data, run), DG.team_json(ctx.design, run, ctx.legacy["team_roles"]())]])
+
+    @router.route(S_DUNGEON, M.up["RECONNECT"])
+    def reconnect(ctx, rpc):
+        """登录后选了继续（0）或放弃（1）。继续：重连进本 256，楼层还原好客户端发 GAME_START。放弃：这一局不算，改检查点让客户端去街区。"""
+        run = ctx.state(DG.RUN)
+        if not RS.in_dungeon(run) or _ints(rpc)[:1] == [1]:
+            log.info("地城重连：不续，回街区")
+            ctx.put(DG.RUN, None)
+            ctx.legacy["resume_drop"](run)
+            return ctx.send(C_GENERAL, u32=[[CHANGE_CHECKPOINT], [EXPLORATION]], strs=[[]])        # 客户端固定要弹一个字符串数组
+        battle = ctx.legacy["resume_load"](run)
+        log.info("地城重连：副本 %s / %s，第 %s 层%s", run["instance"], run["section"], run["floor"] + 1, "，战斗中" if battle else "")
+        done = (ctx.state("dungeon_mob_done") or {}).get(run["floors"][run["floor"]]) or ()
+        team = DG.team_rows(ctx.design, run, ctx.legacy["team_roles"]())
+        ctx.send(C_DUNGEON, s32=[[DG.REPLY_ENTER], [run["instance"], 1, 0]],
+                 strs=[DG.reconnect_strings(DG.floors(), run, team, ctx.legacy["team_condition"](), done)])
 
     @router.route(S_DUNGEON, M.up["GAME_START"])
     def game_start(ctx, rpc):
+        """只有重连时客户端才发（楼层还原好了）：掉线时在战斗里的，接着把那一场推过去。"""
         ctx.send(C_DUNGEON, s32=[[REPLY_GAME_START], []], strs=[[]])
+        if ctx.state("in_battle"):
+            for index, u32, s32, strs in ctx.legacy["resume_battle"]():
+                ctx.send(index, u32=u32, s32=s32, strs=strs)
 
     @router.route(S_DUNGEON, M.up["BEGIN_TRIGGER"])
     def begin_trigger(ctx, rpc):
@@ -122,6 +144,9 @@ def register(router, rng=None):
             group = DL.rules()["break_box"]["by_difficulty"][0]
             return ctx.send(C_DUNGEON, s32=[[REPLY_BREAK_BOX], [uid, DG.BREAK_BOX, 1, 1]], strs=[["1", str(SHOW_NONE), str(group)]])
         if how == "open":
+            work = ctx.work((DG.RUN,))
+            DG.mark_opened(work, uid)
+            ctx.put_work(work)
             return ctx.send(C_DUNGEON, s32=[[REPLY_INTERACT], DG.interact_reply(uid, kind, True)], strs=[[]])
         log.info("交互没处理：uid %s Kind %s", uid, kind)
         _error(ctx, DG.ERR_INTERACT, [str(uid)])

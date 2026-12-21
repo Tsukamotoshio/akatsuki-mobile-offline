@@ -19,8 +19,12 @@ from .save import Store
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "legacy"))
 import game_server as GS                                              # noqa: E402
+from . import legacy_resume as LR                                     # noqa: E402
 from . import rewrite as RW                                           # noqa: E402
+from .ids import C_BATTLE, C_STATUS                                   # noqa: E402
 from .services.craft import apply_extra                               # noqa: E402
+from .services import dungeon as DG                                   # noqa: E402
+from .services import resume as RS                                    # noqa: E402
 from .services.endless_tower import DAILY_KEY as TOWER_DAILY_KEY      # noqa: E402
 from .modules import role as role_module                              # noqa: E402
 
@@ -37,7 +41,9 @@ class _LockedTimer(threading.Timer):
     def __init__(self, interval, function, args=None, kwargs=None):
         def run(*a, **k):
             with STATE_LOCK:
-                return function(*a, **k)
+                function(*a, **k)
+                if a and isinstance(a[0], LegacyConn):
+                    a[0].after()                     # 延时改的状态也要进断线续玩的快照（例：败北 2.5 秒后全队回满）
         super().__init__(interval, run, args, kwargs)
 
 
@@ -82,15 +88,12 @@ def start(design, skip_tutorials=False):
         if not hasattr(conn, "addr"):
             return
         try:
-            resume_state.snapshot(conn)              # 断线续玩的恢复点；失败也照样存档（和旧实现一致）
-        except Exception:
-            log.exception("断线续玩快照失败")
-        try:
             store.save(conn.state)
         except Exception:                            # 旧代码调 persist 时不预期异常
             log.exception("存档失败")
 
     Q.persist = persist
+    resume_state.should_reconnect = lambda conn: conn.resuming and not RS.in_dungeon(conn.state.get(DG.RUN))   # 探索同步还在旧实现，它问这里要不要弹「戦闘を再開しますか」；地城的在登录时就问过
     install_energy(design)
     install_currency()
     install_notification()
@@ -1104,6 +1107,7 @@ class LegacyConn(GS.Conn):
         self._down = RW.Downstream(say, self._shared)
         self.out = out                               # 直接发给手游（不经 rewrite 改写）；任何线程都可以调
         self.lock = STATE_LOCK                       # 会话层处理每个上行消息时持有
+        self.resuming = False                        # 登录时有可以续的战斗 / 地城，还没等到客户端选继续还是放弃
 
     def providers(self):
         """新模块还要向旧实现要的东西（Ctx.legacy）。每迁走一块就删掉对应的一项。"""
@@ -1158,7 +1162,56 @@ class LegacyConn(GS.Conn):
             "training_rushed": self._training_rushed,
             "quartz_upgraded": lambda: self._achv(("bump", "cum_quartz"), ("on_daily", "d_quartz")),
             "slot_unlocked": lambda: self._achv(("bump", "cum_slot_open"),),
+            "resume_load": self._resume_load,
+            "resume_drop": self._resume_drop,
+            "resume_battle": self._resume_battle,
+            "team_condition": lambda: LR.condition(self),
+            "exploration_sync": self._exploration_sync,
         }
+
+    def push(self, index, uint32=None, uint64=None, sint32=None, strings=None):
+        """旧代码推的战斗、状态消息顺手记下客户端那边的属性和状态图标（services/resume），续战时要。"""
+        if index in (C_BATTLE, C_STATUS):
+            cmd, strs = uint32[0][0], strings[0] if strings else []
+            try:
+                if index == C_BATTLE:
+                    RS.observe_battle(self.state, cmd, sint32[0] if sint32 else [], strs, self._battle_uid)
+                else:
+                    RS.observe_status(self.state, cmd, uint32[1] if len(uint32) > 1 else [], strs)
+            except Exception:
+                log.exception("续战要用的记录失败（消息 %s 照发）", cmd)
+        super().push(index, uint32=uint32, uint64=uint64, sint32=sint32, strings=strings)
+
+    def _battle_uid(self, order):
+        import battle as B
+        return B._enemy_uid(self, order) if B._is_enemy(self, order) else B._unit_uid(self, order)
+
+    def _resume_load(self, run):
+        """继续：装回掉线时的会话状态，返回是不是在战斗里。地城里没存下状态的（刚进本就断了）只补旧实现的地城键。"""
+        battle = LR.load(self)
+        if run and self.state.get("dungeon_instance") != run["instance"]:
+            self._dungeon_mirror(run)
+        return battle
+
+    def _resume_battle(self):
+        """续战要推的消息；拼不出来就放弃这一场，返回空的，让客户端回到楼层 / 街区。"""
+        try:
+            return LR.battle_messages(self)
+        except Exception:
+            log.exception("续战拼不出来，放弃这一场")
+            self.state.pop("in_battle", None)
+            LR.drop(self)
+            return []
+
+    def _resume_drop(self, run):
+        """放弃：这一场 / 这一局不算，地城的照离开地城收尾。"""
+        LR.drop(self)
+        if run:
+            self._dungeon_mirror(None)
+
+    def _exploration_sync(self):
+        import handlers as H
+        H.send_exploration_sync(self)
 
     def _training_enter(self):
         """打开训练活动面板（同步）时旧实现先做的事：结算上一场战斗挂起的奖励和任务、每日次数复位（落盘）。"""
@@ -1284,11 +1337,13 @@ class LegacyConn(GS.Conn):
         rows = json.loads(PD.team_order_json(self))[:2]
         return [[d for d in (PD.battle_role_def(self, index[uid][0], uid) for uid in row if uid in index) if d] for row in rows]
 
-    # 旧实现读的地城状态（战斗、物品进リュック、断线快照都看它）。新的进出（modules/dungeon）每次变化都经 dungeon_mirror 同步过来。
+    # 旧实现读的地城状态（战斗、物品进リュック都看它）。新的进出（modules/dungeon）每次变化都经 dungeon_mirror 同步过来。
     # 清理的键和旧实现离本（dungeon.push_exit）清的一致，另加 dungeon_section、dungeon_loot
     LEGACY_DUNGEON_KEYS = ("in_dungeon", "dungeon_instance", "dungeon_section", "dungeon_floor_idx", "dungeon_floor_key", "dungeon_floor_name",
                            "dungeon_floor_names", "dungeon_mob_uid", "dungeon_mob_floor", "dungeon_mob_done", "dungeon_cp", "simple_battle",
                            "used_interacts", "dead_mobs", "dyn_chest", "resume_state", "dungeon_loot", "dungeon_ko", "dungeon_boss_turns")
+    # 上一场战斗留下的账本：进本时清掉，不然没打第一场就断线会按它还原队伍的血量
+    BATTLE_LEDGER_KEYS = ("role_hp", "role_hp_max", "role_ep", "cp", "battle_order_swap", "tower_party")
 
     def _dungeon_reset(self):
         import dungeon as D
@@ -1308,6 +1363,8 @@ class LegacyConn(GS.Conn):
             return
         if run["floor"] == 0:
             self._dungeon_reset()
+            for key in self.BATTLE_LEDGER_KEYS:
+                state.pop(key, None)
             state["dungeon_loot"] = {"item": {}, "currency": {}, "role": {}}
         state.update(in_dungeon=True, dungeon_instance=run["instance"], dungeon_section=run["section"], dungeon_floor_idx=run["floor"],
                      dungeon_floor_names=list(run["floors"]), dungeon_floor_name=run["floors"][run["floor"]])
@@ -1608,6 +1665,21 @@ class LegacyConn(GS.Conn):
         for m, b in forward:
             self.handle(m, b)
 
+    def before(self, rpcs):
+        """每个上行消息处理之前 / 之后：存断线续玩要用的状态（legacy_resume）。出错只记日志。"""
+        self._checkpoint(LR.before, rpcs)
+
+    def after(self):
+        self._checkpoint(LR.after)
+
+    def _checkpoint(self, save, *args):
+        if not self.logged_in:
+            return
+        try:
+            save(self, *args)
+        except Exception:
+            log.exception("断线续玩的状态没存下")
+
     def after_login(self):
         """旧实现登录后对存档做的回填和自愈（属于还没重写的模块，随各模块迁走）。
         和旧 _after_login 一样逐项做，一项出错不影响别的。不做的：线上模式的几项（回收开局货币等），
@@ -1617,6 +1689,7 @@ class LegacyConn(GS.Conn):
         import player_data as PD
         import training as T
         self.logged_in = True
+        self.resuming = RS.wanted(self.state, self.state.get(DG.RUN))
         for fix in (T.backfill_stars, BS.backfill, BS.migrate_book_ids, PD.heal_stale_role_state, PD.heal_role_ownership,
                     *LOGIN_FIXES):
             try:

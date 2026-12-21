@@ -84,6 +84,12 @@ class Legacy:
     def __init__(self, addr, out):
         self.state, self.lock, self.fed = {}, threading.RLock(), []
 
+    def before(self, rpcs):
+        pass
+
+    def after(self):
+        pass
+
     def feed(self, mtype, body):
         self.fed.append(mtype)
 

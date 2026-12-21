@@ -5,8 +5,8 @@
        SetPersonal=276 u32 [age, sex, icon, area] + strs [team_name]（手游新增）/ CheckCustomerService=277；
   下行 512 Sync（GeneralSyncData）/ 529 改名应答 [1 成功, 0 失败] + strs ["", 新名]。
   客户端的 Name / Context / Tutorial 等只在 Sync 里更新，所以改了什么都补推一次 Sync。
-客服（277 → 531）是线上客服入口，离线不做；528 弹教程、530 弹消息、532 改检查点是服务器主动推的，用到时再加。
-做 532 时 checkpoint_id 要改成从状态里取：客户端每次收到 Sync 都会覆盖 CheckpointId。
+客服（277 → 531）是线上客服入口，离线不做；528 弹教程、530 弹消息是服务器主动推的，用到时再加。
+检查点：客户端只在登录时按它选场景，有没通关的地城时是 32（断线续玩，规则见 services/resume）；放弃时地城模块推 532 改回探索。
 
 教程：客户端打开面板时查已读表，没读过就弹，并发 272 告诉服务器（自己不改本地表，要等 Sync）。
 旧实现把全部教程标成已读（PC 版图集缺失时弹窗会卡住结算界面），这里照原版记账：
@@ -20,10 +20,12 @@ import json
 
 from ..core.context import UID
 from ..ids import C_GENERAL, S_GENERAL
+from ..services import dungeon as DG
+from ..services import resume as RS
 
 SYNC, TUTORIAL, SET_CONTEXT, CHANGE_NAME, SET_PERSONAL = 256, 272, 274, 275, 276
 SYNC_REPLY, NAME_REPLY = 512, 529
-EXPLORATION = 16              # CheckpointId：登录后进探索场景
+EXPLORATION, DUNGEON = 16, 32                        # CheckpointId：登录后进探索场景 / 问要不要续地城
 PERSONAL = ("age", "sex", "icon", "area")
 SAVE_KEYS = ("tutorials", "personal")
 
@@ -37,7 +39,7 @@ def sync_json(s):
     return _dumps({
         "acc": "", "uid": UID, "ptype": 0, "pid": "", "acc_platform": 0,
         "authority": {"acc_enabled": True, "gm_enabled": False, "console_enabled": False},
-        "checkpoint_id": EXPLORATION,
+        "checkpoint_id": DUNGEON if RS.in_dungeon(s.get(DG.RUN)) else EXPLORATION,
         "name": s.get("player_name") or "Player",
         "teamname": p.get("teamname", ""),
         "context": s.get("player_context") or "",
@@ -52,7 +54,7 @@ def sync_json(s):
 
 
 def register(router):
-    keys = ("player_name", "change_name_cnt", "player_context", "tutorials", "personal", "login_times")
+    keys = ("player_name", "change_name_cnt", "player_context", "tutorials", "personal", "login_times", DG.RUN)
 
     def push_sync(ctx):
         ctx.send(C_GENERAL, u32=[[SYNC_REPLY], []], strs=[[sync_json({k: ctx.state(k) for k in keys})]])

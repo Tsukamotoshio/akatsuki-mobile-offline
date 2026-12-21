@@ -120,6 +120,11 @@ class Session:
         if self._on_request and self._logged_in:
             self._run(self._on_request)
         rpcs = decode_client(body).rpcs if mtype == MSG_RPC else ()
+        self.legacy.before(rpcs)
+        self._requests(mtype, body, rpcs)
+        self.legacy.after()
+
+    def _requests(self, mtype, body, rpcs):
         if not any(self._router.handles(r) for r in rpcs):
             self.legacy.feed(mtype, body)                     # 排队，以及还没重写的 RPC
             return

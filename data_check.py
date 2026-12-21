@@ -13,7 +13,7 @@
     难度个数等于 _passLimit 的个数（客户端按下标同时取两边，少了越界），配的 section 在 dgn_section_info 里，
     会列出的副本每个难度都有楼层（data/dungeon_floors.json）。
   地城战斗：rules/dungeon_battles.json 配的敌人组在 mob_group 里、敌人是 role 表里的敌方角色；
-    楼层上每个敌人组都配得出敌人（配了编成，或者 dungeon_floors.json 有占位角色）。
+    楼层上每个敌人组都配得出敌人（配了编成，或者 dungeon_floors.json 有占位角色）；每层都有出生点坐标（重连用）。
   地城宝箱：rules/dungeon_chests.json 各档（和破坏箱）的奖励组在对应的表里；楼层上的每个宝箱都配了内容或分得出档；
     普通层的锚点都刷得出宝箱、分得出档，锚点配的宝箱号存在。
   地城结算：rules/dungeon_result.json 的档位字母合法、门槛从高到低在 0–1 之间，首次 S 的货币种类是整数；
@@ -148,6 +148,9 @@ def check_dungeon_battles(d):
             row = d.row("role", int(role))
             if row is None or row["_faction"] != 1:
                 problem("地城战斗配的敌人不是 role 表里的敌方角色", (group, role))
+    for name, floor in floors["floors"].items():
+        if len(floor.get("born_at") or ()) != 2:
+            problem("楼层没有出生点坐标，断线重连进不去（重新跑 legacy_data/floors.py）", name)
     groups = {it[2] for floor in floors["floors"].values() for it in floor["interacts"] if it[1] == DG.MOB}
     for group in sorted(groups):
         if DB.spec(d, group, 0, configured, floors.get("groups") or {}, DG.BATTLE_SCENE) is None:

@@ -47,6 +47,7 @@ RUN = "dungeon_run"
 KEYS = (RUN, *EN.KEYS)
 READ = ("player_lv",)                                                    # AP 上限按分队等级算
 BATTLE_SCENE = 1
+REPLY_ENTER = 256                                                        # 进本和重连进本的应答
 RETREAT = 3
 ERR_ENTER, ERR_INTERACT, ERR_AP = 2, 5, 35
 MOB, SALVAGE, GATE, ENTRANCE, PLAYER, BREAK_BOX, ANCHOR = 1, 2, 3, 4, 5, 6, 7
@@ -114,10 +115,32 @@ def floor_json(data, run):
 CP = "5"                                                                 # RoleAttribute.Cp
 
 
-def team_json(design, run, team):
-    """进本应答 strs[1]：team = [[先发 RoleData 原型], [替补]]（旧实现给）。每人开局 CP = section 的 _defalutCP。"""
+def team_rows(design, run, team):
+    """team = [[先发 RoleData 原型], [替补]]（旧实现给）。每人开局 CP = section 的 _defalutCP。"""
     cp = float(design.row("dgn_section_info", run["section"])["_defalutCP"])
-    return json.dumps([[dict(r, resume=True, attribute={CP: cp}) for r in row] for row in team], ensure_ascii=False, separators=(",", ":"))
+    return [[dict(r, resume=True, attribute={CP: cp}) for r in row] for row in team]
+
+
+def team_json(design, run, team):
+    """进本应答 strs[1]。"""
+    return json.dumps(team_rows(design, run, team), ensure_ascii=False, separators=(",", ":"))
+
+
+def reconnect_strings(data, run, team, condition, done):
+    """重连进本 256 [实例, 1, 0] 的字符串（反汇编手游 EnterDungeonHandler / ReconnectBuilder）：
+    [楼层信息, 交互物 [[uid, Kind, isLock, status], …], 队伍, 位置 x, 位置 y, 传送目标 uid, 要接着打的敌人]。
+    位置是格子坐标，给出生点的（客户端不报走到哪了）；一定要给，不给会站到房间外面。交互物只列变了样子的：打掉的敌人、用过的宝箱和破坏箱、开了的门。
+    condition：每人现在的血量、EP、CP（legacy_resume.condition），没有的照进本时的样子；done：这一层打掉的敌人 uid。"""
+    interacts = [[int(uid), MOB, 1, 0] for uid in done]
+    floor = data["floors"][run["floors"][run["floor"]]]
+    for uid, kind, *_ in (*floor["interacts"], *(run.get("dynamic") or ())):
+        if opened_key(run, uid) in (run.get("opened") or ()):
+            interacts.append(interact_reply(uid, kind, True, lock=kind != GATE))
+    for row in team:
+        for role in row:
+            role["attribute"] = {**role["attribute"], **condition.get(role["uid"], {})}
+    return [floor_json(data, run), json.dumps(interacts, separators=(",", ":")), json.dumps(team, ensure_ascii=False, separators=(",", ":")),
+            *map(str, floor["born_at"]), "0", "[]"]
 
 
 def pay(s, rules, now_ts):
@@ -179,8 +202,10 @@ def opened_key(run, uid):
 
 
 def mark_opened(s, uid):
-    """这一局这层的这个宝箱开过了（存进 s[RUN]["opened"]）。"""
+    """这一局这层的这个宝箱开过了、破坏箱打碎了、门开了（存进 s[RUN]["opened"]）。"""
     run = s[RUN]
+    if opened_key(run, uid) in (run.get("opened") or ()):
+        return
     s[RUN] = dict(run, opened=[*(run.get("opened") or ()), opened_key(run, uid)])
 
 
