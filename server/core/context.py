@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from ..net.rpc import Rpc
 
 log = logging.getLogger(__name__)
+UID = "uid-local-1"                                  # 离线只有一个玩家
 SEGMENT = 50000
 
 

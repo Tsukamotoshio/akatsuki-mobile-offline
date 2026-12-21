@@ -18,6 +18,7 @@
 """
 import json
 
+from ..core.context import UID
 from ..ids import C_GENERAL, S_GENERAL
 
 SYNC, TUTORIAL, SET_CONTEXT, CHANGE_NAME, SET_PERSONAL = 256, 272, 274, 275, 276
@@ -34,7 +35,7 @@ def _dumps(v):
 def sync_json(s):
     p, t = s.get("personal") or {}, s.get("login_times") or {}
     return _dumps({
-        "acc": "", "uid": "uid-local-1", "ptype": 0, "pid": "", "acc_platform": 0,
+        "acc": "", "uid": UID, "ptype": 0, "pid": "", "acc_platform": 0,
         "authority": {"acc_enabled": True, "gm_enabled": False, "console_enabled": False},
         "checkpoint_id": EXPLORATION,
         "name": s.get("player_name") or "Player",

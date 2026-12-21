@@ -99,6 +99,7 @@ def start(design, skip_tutorials=False):
     install_training(design)
     install_battle_start()
     install_endless_tower(design)
+    install_challenge(design)
     install_leveling(design)
     install_gacha(design)
     install_backpack(design)
@@ -690,18 +691,20 @@ def install_notification():
 def install_achievement(design):
     """旧实现的成就计数（授予、进度、通知）读奖励、分数、通知文案、门槛的元数据：从 PC 表导出的 achv_meta.json 换成手游表
     （两边有 284 处奖励对不上）。达成的判定（progress_map、各处 bump / grant）还是旧实现的，
-    只有日間成就的进度换成手游表的（services/achievement.daily_progress：旧实现的日間表是 PC 版的，几个 id 在手游上是别的成就）。"""
+    只有日間成就和週間レイドバトル的进度换成手游表的（services/achievement：旧实现的日間表是 PC 版的，几个 id 在手游上是别的成就）。"""
     import achv as A
     rows = design.table("achievement")
-    from .services.achievement import daily_ids, daily_progress, reward_of
+    from .services.achievement import WEEKLY_RAID, daily_ids, daily_progress, reward_of, weekly_raid_progress
     legacy_daily, progress = A.DAILY_ALL_IDS, A.progress_map
 
     def progress_map(conn):
         prog = {k: v for k, v in progress(conn).items() if k not in legacy_daily}
         prog.update(daily_progress(design, A._daily(conn).get("counts") or {}))
+        prog.update(weekly_raid_progress(design, A._period(conn, "week").get("counts") or {}))
         return prog
 
     A.DAILY_ALL_IDS = frozenset(daily_ids(design))
+    A.WEEKLY_ALL_IDS = A.WEEKLY_ALL_IDS | frozenset(WEEKLY_RAID)                # 换周时撤销
     A.progress_map = progress_map
     rewards = {i: reward_of(design, i) for i in rows}
     meta = {"rewarded_ids": [i for i, r in rewards.items() if r],
@@ -922,6 +925,85 @@ def install_endless_tower(design):
     B.reward_json = reward_json
 
 
+RAID_HPS = "raid_hps"                             # 这一场レイドバトル敌方各只的开场血量
+
+
+def install_challenge(design):
+    """レイドバトル的战斗还是旧战斗，开战由新模块做（modules/challenge → LegacyConn._raid_battle），这里改旧代码里的三处：
+    - 战斗中的分数（battle._raid_score，每次造成伤害推给客户端）：旧实现只算第一只敌人（PC 版只有 BOSS），手游带三只跟班，算敌方全体。
+    - 打完的收尾（challenge.on_battle_end，赢、输、撤退点完结算都调）：记伤害、发参加赏、推 786（客户端重开面板）、记成就。
+    - 中途断掉的一场留下的标记：下一场不是レイドバトル的战斗开场时清掉，免得被当成レイドバトル结算。
+    旧公会成员列表的贡献度读 challenge._st 的 total，换成今天的公会分数。"""
+    import achv
+    import battle as B
+    import challenge as LC
+    import guild as G
+    import items as IT
+    import quests as Q
+    from .core.clock import SystemClock, business_day
+    from .ids import C_CHALLENGE
+    from .modules import challenge as MC
+    from .services import challenge as CH
+    clock, push_start = SystemClock(), B.push_start_battle
+
+    def clear_marks(conn):
+        for key in ("challenge_battle", "challenge_dmg", RAID_HPS):
+            conn.state.pop(key, None)
+        if conn.state.get("battle_type") == 2:                                 # 3 是别的玩法（Conquering）自己设的
+            conn.state.pop("battle_type")
+
+    def raid_score(conn):
+        full = conn.state.get(RAID_HPS)
+        return CH.damage_dealt(full, conn.state.get("mob_hp")) if full else None
+
+    def count(conn, damage):
+        """成就计数：日間 / 週間在各自的计数里，永久的在 raid_all（旧成就表的 raid_*_all）。"""
+        for period, mark in (("day", "d"), ("week", "w")):
+            counts = achv._period(conn, period)["counts"]
+            counts[mark + "_raid"] = int(counts.get(mark + "_raid") or 0) + 1
+            counts[mark + "_raid_damage"] = int(counts.get(mark + "_raid_damage") or 0) + damage
+        total = conn.state.setdefault("raid_all", {})
+        total.update(total=int(total.get("total") or 0) + damage, battles=int(total.get("battles") or 0) + 1, best=max(int(total.get("best") or 0), damage))
+        achv.sync_progress(conn)
+        if not damage:
+            achv.bump(conn, "cum_raid_zero")
+
+    def on_battle_end(conn):
+        damage = raid_score(conn) or 0
+        clear_marks(conn)
+        now = clock.now()
+        st = CH.settle(conn.state.get(CH.KEY), business_day(now), damage, bool(conn.state.get("guild")))
+        conn.state[CH.KEY] = st
+        Q.persist(conn)
+        got = []
+        for iid, n in CH.fight_reward(design):
+            try:
+                IT.grant(conn, iid, n)
+                got.append((iid, n))
+            except Exception:
+                log.exception("レイドバトル的参加赏 %s ×%s 发放失败", iid, n)
+        try:
+            count(conn, damage)
+        except Exception:
+            log.exception("レイドバトル的成就计数失败")
+        Q.persist(conn)                                                        # 计数没有带来新成就时，achv 自己不落盘
+        if conn.state.get("guild"):
+            G.push_members(conn)                                               # 「ギルドメンバー」排行读成员的贡献度
+        index, u32, s32, strs = MC.sync_rpc(st, now)
+        conn.push(index, uint32=u32, sint32=s32, strings=strs)
+        conn.push(C_CHALLENGE, uint32=[[MC.D["battle_end_reply"]]], sint32=[[]], strings=[[CH.items_json(got)]])
+        log.info("レイドバトル打完：伤害 %s，今天累计 %s", damage, st["damage"])
+
+    def push_start_battle(conn):
+        if not (conn.state.get("battle_mobs") or {}).get("raid"):
+            clear_marks(conn)
+        return push_start(conn)
+
+    B._raid_score, B.push_start_battle = raid_score, push_start_battle
+    LC.on_battle_end = on_battle_end
+    LC._st = lambda conn: {"total": CH.guild_score(CH.roll(conn.state.get(CH.KEY), business_day(clock.now()))["guild_damage"])}
+
+
 def install_orbment(design):
     """导力器由新模块管（modules/orbment.py）。旧代码里拼导力器同步的函数（角色有增减后补发用）换成新的拼法。"""
     import handlers as H
@@ -1064,6 +1146,7 @@ class LegacyConn(GS.Conn):
             "dungeon_battle": self._dungeon_battle,
             "tower_battle": self._tower_battle,
             "tower_challenged": lambda: self._achv(("on_daily", TOWER_DAILY_KEY),),
+            "raid_battle": self._raid_battle,
             "dungeon_cleared": self._dungeon_cleared,
             "advanced": self._advanced,
             "disbanded": self._disbanded,
@@ -1254,6 +1337,12 @@ class LegacyConn(GS.Conn):
         import quests as Q
         Q.start(self, quest)
         self.state.update({TOWER_BATTLE: {"tower": int(tower)}, TOWER_PARTY: party, TOWER_ARMED: True})
+        B.run_auto_battle(self, spec)
+
+    def _raid_battle(self, spec):
+        """レイドバトル开战（新模块已经扣了次数）：记下开场血量，交给旧战斗（install_challenge）。battle_type 2 让客户端显示分数。"""
+        import battle as B
+        self.state.update({"battle_type": 2, "challenge_battle": True, "challenge_dmg": 0, RAID_HPS: list(spec["hps"])})
         B.run_auto_battle(self, spec)
 
     def _dungeon_cleared(self, exp, instance, section, first):

@@ -178,9 +178,11 @@ def test_the_bridge_turns_the_mobile_table_into_the_metadata_the_legacy_counting
     import types
     from server import legacy_bridge as LBR
     fake = types.ModuleType("achv")
+    fake.WEEKLY_ALL_IDS = frozenset({9210})
     fake.DAILY_ALL_IDS = frozenset({9122, 9158, 9999})                      # 旧实现（PC 版）的日間 id
     fake.progress_map = lambda conn: {9122: (3, 10), 9999: (1, 1), 3001: (1, 2)}
     fake._daily = lambda conn: {"counts": {"d_tower": 6}}
+    fake._period = lambda conn, kind: {}
     monkeypatch.setitem(sys.modules, "achv", fake)
     TABLES["achievement"][9122] = dict(row(9122), _achvParent=911, _checkCount=5)
     try:
@@ -204,7 +206,9 @@ def test_daily_progress_uses_the_mobile_ids_and_check_counts():
     prog = A.daily_progress(d, {"d_tower": 10, "d_explore": 1})
     assert prog[9122] == (10, 5) and prog[9140] == (10, 10) and prog[9158] == (10, 15)       # 手游这三个是「無限の塔を○回挑戦」
     assert prog[9123] == (2, 2) and prog[9141] == (1, 1) and prog[9160] == (3, 3)            # 总数成就：本组完成了几个（不算自己）
-    assert 9155 not in prog and 9111 not in prog                                            # レイド不列；表里没有的不列
+    assert prog[9155] == (0, 3) and 9111 not in prog                                        # 表里没有的不列
+    assert A.daily_progress(d, {"d_raid_damage": 5})[9155] == (5, 3)
+    assert A.weekly_raid_progress(d, {"w_raid": 1}) == {}
 
 
 def test_daily_need_follows_the_text_where_the_table_disagrees():

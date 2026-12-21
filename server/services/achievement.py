@@ -33,16 +33,21 @@ TRAINING_EVENT_CHAPTER = 6
 # 日間成就（_achvParent 911 基礎挑戦 / 913 ノーマル挑戦 / 915 上級挑戦，_achvExpire 1，每个业务日重置）。计数还在旧实现（achv.on_daily 的键），
 # 旧实现的这几张表是 PC 版的：手游 9122 / 9140 / 9158 是「無限の塔を 5 / 10 / 15 回挑戦」，PC 的 9122 / 9140 是本组的总数成就、9158 是レイド；
 # 手游的总数成就是 9123（基礎 10 個）、9141（ノーマル 8 個）、9160（三组合计 28 個）。门槛用手游表的 _checkCount。
-# 这里给出 成就 → 计数键（按各自的说明文本对的）；レイド（9139、9155–9157）离线版没有，不列。
+# 这里给出 成就 → 计数键（按各自的说明文本对的）。
 DAILY_GROUPS = (911, 913, 915)
 DAILY_COUNTERS = {
     9110: "d_explore", 9111: "d_battle", 9112: "d_support", 9113: "d_char", 9114: "d_prof", 9115: "d_quartz", 9116: "d_airship",
     9117: "d_expedition", 9118: "d_event_exp", 9119: "d_quest", 9120: "d_shop", 9121: "d_ap", 9122: "d_tower",
     9130: "d_explore", 9131: "d_battle", 9132: "d_role_get", 9133: "d_named", 9134: "d_char", 9135: "d_airship", 9136: "d_expedition",
-    9137: "d_tournament", 9138: "d_event_exp", 9140: "d_tower",
-    9150: "d_material", 9151: "d_accessory", 9152: "d_cooking", 9153: "d_mira", 9154: "d_awaken", 9158: "d_tower"}
+    9137: "d_tournament", 9138: "d_event_exp", 9139: "d_raid", 9140: "d_tower",
+    9150: "d_material", 9151: "d_accessory", 9152: "d_cooking", 9153: "d_mira", 9154: "d_awaken",
+    9155: "d_raid_damage", 9156: "d_raid_damage", 9157: "d_raid_damage", 9158: "d_tower"}
 DAILY_META = {9123: (911,), 9141: (913,), 9160: (911, 913, 915)}       # 本组（各组）完成了几个（不算总数成就自己）
 DAILY_NEED = {9111: 3}                  # 门槛和说明文本对不上的按文本：9111 表里 _checkCount 1，说明是「戦闘訓練 3回達成」（其余 28 条一致）
+
+# 週間「レイドバトル挑戦」（_achvParent 923）：参加次数、一周的总伤害。
+WEEKLY_RAID = {9230: "w_raid", 9232: "w_raid", 9234: "w_raid", 9235: "w_raid_damage", 9236: "w_raid_damage", 9237: "w_raid_damage",
+               9238: "w_raid_damage", 9239: "w_raid_damage"}
 
 
 class Refused(Exception):
@@ -64,6 +69,11 @@ def daily_progress(design, counts):
             done = sum(1 for i, (cur, n) in prog.items() if i in DAILY_COUNTERS and cur >= n and (rows.get(i) or {}).get("_achvParent") in groups)
             prog[meta] = (done, need[meta])
     return prog
+
+
+def weekly_raid_progress(design, counts):
+    rows = design.table("achievement")
+    return {i: (int(counts.get(k) or 0), rows[i]["_checkCount"]) for i, k in WEEKLY_RAID.items() if i in rows}
 
 
 class Already(Refused):
