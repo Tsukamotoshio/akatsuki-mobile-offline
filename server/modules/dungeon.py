@@ -114,6 +114,12 @@ def register(router, rng=None):
         uid, kind = args[0], args[1]
         data, run = DG.floors(), ctx.state(DG.RUN)
         how = DG.interaction(data, run, uid, kind)
+        act(ctx, uid, kind, data, run, how)
+        now = ctx.state(DG.RUN)
+        if how != "ignore" and len(args) >= 6 and now["floor"] == run["floor"]:       # [uid, Kind, x, y, …]，x、y 是队长站的格子，重连时站回去
+            ctx.put(DG.RUN, dict(now, at=args[2:4]))
+
+    def act(ctx, uid, kind, data, run, how):
         if how == "battle":
             sid = DG.find(data, run, uid, kind)[2]
             spec = DB.spec(ctx.design, sid, uid, DB.rules(), data.get("groups") or {}, DG.BATTLE_SCENE)

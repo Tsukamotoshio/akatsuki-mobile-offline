@@ -152,6 +152,18 @@ def test_login_checkpoint(run, checkpoint):
     assert json.loads(general.sync_json({DG.RUN: run}))["checkpoint_id"] == checkpoint
 
 
+def test_reconnecting_stands_where_the_last_interaction_was(monkeypatch):
+    monkeypatch.setattr(DG, "floors", lambda path=None: FLOORS)
+    session = {DG.RUN: dict(RUN, opened=[])}
+    legacy = Legacy(session, {})
+    call(session, legacy, S_DUNGEON, s32=[[2], [30, 3, 40, 41]])                                        # 开门；整数后两个是队长站的格子
+    call(session, legacy, S_DUNGEON, s32=[[2], [999, 3, 1, 1]])                                         # 不在这层上的不算
+    [reply] = call(session, legacy, S_DUNGEON, s32=[[20], [0]])
+    assert reply.strs[0][3:5] == ("40", "41")
+    DG.next_floor(session)
+    assert not session[DG.RUN]["at"]
+
+
 def test_an_opened_gate_is_remembered_once():
     s = {DG.RUN: dict(RUN, opened=[])}
     DG.mark_opened(s, 30)
