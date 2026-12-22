@@ -13,7 +13,7 @@ import math
 
 # 服务器 → 客户端
 START_BATTLE, END_BATTLE, ATTACK, RETREAT, SPELL, MOVE, WAIT, END_REWARD, START_TURN, CONTINUE = 201, 202, 203, 204, 205, 206, 207, 209, 211, 212
-SBREAK, ITEM_RANGE = 210, 223
+SBREAK, RETREAT_RATE, ITEM_RANGE, FORCE_QUIT = 210, 221, 223, 235
 RETARGET, SINGLE_RETREAT, OPENING, CHANGE, ATTR_UPDATE, POLLING, END_TURN = 215, 217, 218, 222, 224, 225, 226
 FLAGS, SKILL_TARRY, SPELL_TARRY, SYNC, APPEND, REMOVE, TICK, USE = 213, 219, 220, 512, 513, 514, 515, 516      # 后五个是状态模块的
 CANNOT = ("5", "9", "12")                                          # 不能行动、混乱、挑発：不给菜单，直接要 111
@@ -24,6 +24,7 @@ EP_ATTR, SPD_ATTR = 3, 10
 MAX_SPD = 130
 INIT_TARRY = MOVE_TARRY = 20
 FLOATING = 100000                                                  # 没有动作的跳字技能，不用预载（旧实现一直在用）
+COMMON = range(100000, 100101)                                     # BattleResUtil.OrderBattleCommonSkill：总会预载的
 RUSH = 21                                                          # at_bonus._case：连续行动
 PLAYER, ENEMY = "player", "enemy"
 
@@ -45,7 +46,7 @@ class Unit:
         self.flags, self.attrs = {}, {}                            # attrs：224 给过的能力值
         self.rates = {}                                            # {(219 / 220, 键): 延迟率}
         self.ep = self.cp = None                                   # 消息里给过才知道
-        self.item_range = 0
+        self.item_range = self.retreat = 0
         self.area = None                                           # 正在咏唱：{"skill", "point" 或 "target"}
 
 
@@ -59,7 +60,7 @@ class Client:
         self.server, self.team, self.bench, self.mob, self.skill, self.bonus_case = server, team, bench, mob, skill, bonus_case
         self.units, self.line = {}, []                             # line：[[单位, 延迟]]，按行动先后
         self.cmds, self.pending = [], None                         # 命令队列；正在拼的一手
-        self.finished, self.win = False, None
+        self.finished, self.win, self.fled, self.again = False, None, False, 0
         self.item_delay = None                                     # 正在用的道具的延迟，不看技能的
         self.previous_bonus, self.bonuses, self.sync = None, [], {}
         self.sbreak = None                                         # 210 的回答
@@ -140,7 +141,16 @@ class Client:
             self._unit(ints[0]).rates[cmd, ints[1]] = ints[2]
         elif cmd == ITEM_RANGE:
             self._unit(ints[0]).item_range = ints[1]
-        elif cmd in (CONTINUE, CHANGE):
+        elif cmd == RETREAT_RATE:
+            self._unit(ints[0]).retreat = ints[1]
+        elif cmd == CONTINUE:                                      # 没有 226，直接进命令队列
+            json.loads(strs[0])
+            self.again = ints[0]
+            self.sync = json.loads(strs[2])["timeline_infos"]
+            self.cmds.append({"cmd": cmd, "attacks": json.loads(strs[1]), "ticks": []})
+        elif cmd == FORCE_QUIT:
+            self.finished = True
+        elif cmd == CHANGE:
             raise NotImplementedError("客户端模型还没有 %d" % cmd)
 
     @staticmethod
@@ -221,7 +231,7 @@ class Client:
         return self.sbreak
 
     def turn(self, auto=0, choose=None, sbreak=None):
-        """走一回合；sbreak：在这一手的操作菜单里抢 S 的单位（只有手动时）；choose(client, unit) 给手动操作：("attack", [目标 Order], 技能, (x, y)) / ("spell", 技能, (x, y)) / ("item", 格子, 道具, 延迟, [目标 Order], (x, y)) / ("move", (x, y)) / ("wait",)。"""
+        """走一回合；sbreak：在这一手的操作菜单里抢 S 的单位（只有手动时）；choose(client, unit) 给手动操作：("attack", [目标 Order], 技能, (x, y)) / ("spell", 技能, (x, y)) / ("item", 格子, 道具, 延迟, [目标 Order], (x, y)) / ("move", (x, y)) / ("wait",) / ("retreat",)。"""
         self.turns += 1
         self.send(109, [auto])
         self._perform(self._wait(START_TURN))
@@ -235,6 +245,11 @@ class Client:
             cmd = self._wait(*ACTIONS)
         else:
             cmd = self._manual(unit, choose(self, unit))
+        if cmd["cmd"] == RETREAT and cmd["ints"][0] > 0:           # 撤退成功：点掉提示就离开战斗，不看 202
+            if self.finished:
+                raise Hang("撤退时收到了 202，IsRetreat 会被它清掉")
+            self.fled = True
+            return False
         self._perform(cmd)
         self._settle(unit, cmd)
         self.send(115, [], [json.dumps([[self.units[o].hp if o in self.units else 0 for o in range(max(self.units) + 1)]])])
@@ -246,10 +261,29 @@ class Client:
                     raise Hang("%s 全倒了，226 之前没有收到 202" % side)
         return not cmd.get("finished")
 
-    def fight(self, auto=0, choose=None, limit=2000, sbreak=lambda client: None):
-        """打到结束，返回胜负。sbreak(client) 每一手前问一次谁要抢 S。"""
+    def go_on(self):
+        """输了以后选「コンティニュー」：110 → 212，演完行动条按服务器的重建，直接轮到下一手。"""
+        if self.win is not False:
+            raise Hang("没有输，不会出现「コンティニュー」")
+        self.finished, self.win = False, None                      # 发请求时就先清掉
+        self.send(110, [1, 1])
+        self._perform(self._wait(CONTINUE))
+        self._rebuild()
+        if not self.alive(PLAYER):
+            raise Hang("续战以后我方还是全倒")
+        if len(self.line) != len(self.alive(PLAYER)) + len(self.alive(ENEMY)):
+            raise Hang("续战以后行动条缺单位")
+
+    def fight(self, auto=0, choose=None, limit=2000, sbreak=lambda client: None, again=0, watch=lambda client: None):
+        """打到结束，返回胜负（撤退了是 None）。sbreak(client) 每一手前问一次谁要抢 S；again：输了最多续战几次；watch(client)：每一手、每次续战之后。"""
         self.open()
-        while self.turn(auto, choose, sbreak(self)):
+        while True:
+            more = self.turn(auto, choose, sbreak(self))
+            if not more:
+                if self.win is not False or self.again >= again:
+                    break
+                self.go_on()
+            watch(self)
             if self.turns >= limit:
                 raise Hang("%d 回合还没打完" % limit)
         self.send(107)
@@ -291,6 +325,9 @@ class Client:
         if kind == "move":
             self.send(104, [unit.order + 1, *args[0]])
             return self._wait(MOVE)
+        if kind == "retreat":
+            self.send(102)
+            return self._wait(RETREAT)
         self.send(105)
         return self._wait(WAIT)
 
@@ -328,7 +365,7 @@ class Client:
             raise Hang("%d 不演 225 的 strs[0]，里面的伤害客户端看不到" % kind)
         if kind == SPELL:
             self._begin_spell(self.first, cmd["spelling"])
-        elif kind in (MOVE, WAIT):
+        elif kind in (MOVE, WAIT, RETREAT):
             self._advance(self._tarry(MOVE_TARRY))
         for info in cmd["attacks"]:
             skill = self._check(info)
@@ -370,7 +407,7 @@ class Client:
         return skill
 
     def _loaded(self, order, sid):
-        if self.known and sid != FLOATING and sid not in self.known(int(order)):
+        if self.known and sid not in COMMON and sid not in self.known(int(order)):
             raise Hang("Order %s 没有预载技能 %s" % (order, sid))
 
     def _apply(self, info):

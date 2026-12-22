@@ -11,7 +11,8 @@ import random
 from ..ids import C_BACKPACK, C_BATTLE, C_STATUS, S_BATTLE
 from ..proto import MODULES
 from ..services import bag
-from ..services.battle import bonus, damage, note, passive, start, turn
+from ..services import currency
+from ..services.battle import bonus, damage, note, passive, start, state, turn
 from ..services.battle import skill as K
 from ..services.battle.hero import Heroes
 from ..services.battle.status import APPEND, REMOVE, SYNC, TICK, USE
@@ -20,11 +21,16 @@ from ..services.role_data import RoleData
 
 M = MODULES["battle"]
 FIGHT = start.FIGHT
+FREE_LEVEL = 5                                                     # 分隊レベル到这里为止续战不要 BC
 log = logging.getLogger(__name__)
 _rng = random.Random()
 
 
 def fighting(session):
+    return bool(start.running(session))
+
+
+def ours(session):
     return bool(session.get(FIGHT))
 
 
@@ -46,6 +52,7 @@ def open_battle(ctx, spec, side, cp):
     enemies = start.mobs(design, spec["roles"], spec["uids"], spec["lv"], place, len(everyone))
     battle = start.create(everyone[:first], everyone[first:], enemies, design.row("mob_group", spec["group"]), spec, place)
     rules = damage.load()
+    battle["info"]["retreat_rate"] = rules["retreat"]
     battle["pool"] = bonus.pool(design, rules)
     battle["bonus"] = [bonus.roll(battle["pool"], _rng) for _ in battle["bonus"]]
     passive.opening(battle, lambda sid: K.load(design, sid), rules, _rng, lambda sid: note.read(design, sid))
@@ -61,9 +68,9 @@ def subscribe(events):
 def register(router, rng=None, rules=None):
     rng = rng or _rng
 
-    def route(name):
+    def route(name, when=fighting):
         def wrap(fn):
-            @router.route(S_BATTLE, M.up[name], when=fighting)
+            @router.route(S_BATTLE, M.up[name], when=when)
             def handler(ctx, rpc):
                 fn(ctx, moves(ctx, ctx.state(FIGHT)), rpc.s32[0] if rpc.s32 else [], [json.loads(s) for s in rpc.strs[0]] if rpc.strs else [])
             handler.__qualname__ = "battle." + name
@@ -72,8 +79,12 @@ def register(router, rng=None, rules=None):
 
     def moves(ctx, battle):
         def settle(won):
-            log.info("战斗结束：%s，%d 手", won, battle["turns"])
-            ctx.put(FIGHT, None)
+            """won：None 是撤退了。输了的留着，玩家可能续战；放弃的话由旧实现收尾，下一场开战时清掉。"""
+            log.info("战斗结束：%s，%d 手", won or "撤退", battle["turns"])
+            if won == state.ENEMY and battle["info"]["continue"]:
+                battle["lost"] = True
+            else:
+                ctx.put(FIGHT, None)
             return ctx.legacy["battle_over"](battle)
 
         return turn.Turn(battle, lambda sid: K.load(ctx.design, sid), rules or damage.load(), rng, sender(ctx), settle)
@@ -149,7 +160,32 @@ def register(router, rng=None, rules=None):
     def hp_record(ctx, act, ints, strs):
         """客户端报的血量，这里自己有账，不用。"""
 
-    for name in ("Retreat", "Continue"):
-        @route(name)
-        def todo(ctx, act, ints, strs, name=name):
-            log.warning("战斗请求 %s 还没做，客户端会停在这里", name)
+    @route("Retreat")
+    def retreat(ctx, act, ints, strs):
+        if act.expects():
+            act.retreat()
+
+    @route("Continue", when=ours)
+    def go_on(ctx, act, ints, strs):
+        """コンティニュー：BC 按 progressive_price 一次比一次贵，有价格的次数用完就不能再续；分隊レベル 5 以下不要 BC（文本 9510）。"""
+        if fighting(ctx.session):                                  # 重复的
+            return
+        times = ctx.state(FIGHT).get("again", 0) + 1
+        price = (ctx.design.row("progressive_price", times) or {}).get("_continue_price")
+        purse = {"currencies": ctx.state("currencies", {})}
+        paid, updates = (True, []) if (ctx.session.get("player_lv") or 1) <= FREE_LEVEL else currency.spend(purse, [(currency.BC, price or 0)])
+        if not price or not paid:                                  # 客户端按同样的规则锁着按钮
+            log.warning("第 %d 次续战不行：价格 %s", times, price)
+            return ctx.send(C_BATTLE, u32=[[M.down["Error"]], []], s32=[[M.errno["DataNotMatch"]]], strs=[[]])
+        act.again()
+        ctx.legacy["battle_again"](times)
+        for update in updates:
+            ctx.send(*currency.update_rpc(update))
+
+    @router.route(S_BATTLE, M.up["ForceQuitBattle"])
+    def force_quit(ctx, rpc):
+        """「緊急脱出」：还在打的算输，已经分出胜负的收尾，客户端收到应答就重启。旧战斗的也归这里，旧实现没有应答。"""
+        battle = start.running(ctx.session)
+        ctx.put(FIGHT, None)
+        ctx.legacy["battle_quit"](battle)
+        ctx.send(C_BATTLE, u32=[[M.down["ForceQuitBattle"]], []], s32=[[]], strs=[[]])

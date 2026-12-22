@@ -25,11 +25,12 @@ SHIELDS = {768: (False, None), 769: (True, None), 770: (False, False), 771: (Tru
 PIERCE = 1090                                                      # 贯穿护盾 [_, 招式种类, %]
 INVISIBLE, UNDYING, TAUNT = 1049, 1058, 1088
 COUNTED = (*SHIELDS, INVISIBLE, UNDYING, HURT_TO_HP)                          # 按次数用掉的
-CASES = (*ELEMENT_DEALT, *ELEMENT_TAKEN, *HEALED, *SKILL_TARRY, *ANY_TARRY, *CAST_TARRY, *ANY_CAST_TARRY, *HEALING, BY_TYPE, BY_MAX_HP, BY_LOST_HP, OVERCOMING,
+RETREAT = {1283: 1, 1284: -1}                                       # 撤退的成功率 [_, %]
+CASES = (*RETREAT, *ELEMENT_DEALT, *ELEMENT_TAKEN, *HEALED, *SKILL_TARRY, *ANY_TARRY, *CAST_TARRY, *ANY_CAST_TARRY, *HEALING, BY_TYPE, BY_MAX_HP, BY_LOST_HP, OVERCOMING,
          CRITICAL, HURT_TO_HP, DAMAGE_TO_HP, *SHIELDS, PIERCE, INVISIBLE, UNDYING, TAUNT)
-HARMFUL = (711, 712, 715, 1062, 1064, 1067, 1072, 1074, TAUNT)
+HARMFUL = (711, 712, 715, 1062, 1064, 1067, 1072, 1074, 1284, TAUNT)
 VALUE_AT = {**dict.fromkeys((*ELEMENT_DEALT, *ELEMENT_TAKEN, *HEALED, *ANY_TARRY, *CAST_TARRY), 2), **dict.fromkeys((*SKILL_TARRY, BY_TYPE), 3),
-            **dict.fromkeys((*ANY_CAST_TARRY, *HEALING, CRITICAL, OVERCOMING), 1)}      # 增减的值在第几个参数；负数是反过来
+            **dict.fromkeys((*ANY_CAST_TARRY, *HEALING, *RETREAT, CRITICAL, OVERCOMING), 1)}      # 增减的值在第几个参数；负数是反过来
 
 PHYSICAL, MAGIC, HEAL_ARTS, ARTS_CRITICAL, DRAIN = "physical", "magic", "heal_arts", "arts_critical", "drain"      # unit["traits"]：随机伤害率的上限、回复アーツ、アーツ的暴击率、普攻和战技吸血
 ITEM_HEAL, ITEM_RANGE, ITEM_KEPT = "item_heal", "item_range", "item_kept"      # 也在 traits：回復アイテム的 HP 回复量、道具的射程、回復アイテム不消耗的概率
@@ -47,6 +48,11 @@ def of(unit, *cases):
 
 def _total(unit, signs, at, fits=lambda p: True):
     return sum(signs[s["case"]] * s["params"][at] for s in of(unit, *signs) if fits(s["params"]))
+
+
+def retreat(unit):
+    """他撤退时成功率多加多少。"""
+    return _total(unit, RETREAT, 1)
 
 
 def is_magic(skill):

@@ -1,4 +1,5 @@
 """重写的战斗接进服务器的部分（modules/battle、services/battle 的 turn、start、ground）。技能、能力值是编的，不依赖游戏数据。"""
+import copy
 import json
 import os
 import random
@@ -10,7 +11,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_BACKPACK, C_BATTLE, C_STATUS, S_BATTLE              # noqa: E402
+from server.ids import C_BACKPACK, C_BATTLE, C_CURRENCY, C_STATUS, S_BATTLE              # noqa: E402
 from server.modules import battle as module                        # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import resume as RS                           # noqa: E402
@@ -28,11 +29,12 @@ from server.services.battle import start as BS                     # noqa: E402
 from server.services.battle import state as S                      # noqa: E402
 from server.services.battle import status as ST                    # noqa: E402
 from server.services.battle import timeline as T                   # noqa: E402
+from server.services.battle import turn                           # noqa: E402
 from server.services.battle.turn import begin                      # noqa: E402
 from server.tests.battle_client import Client                      # noqa: E402
 
 RULES = {"attack": 2.5, "defense": 1.25, "spread": 0.0667, "critical": 1.5, "critical_value": 0.5, "advantage": 1.34, "disadvantage": 0.66, "heal": 1, "hit": 1,
-         "scraft_full": 1.5, "cp": 10, "cp_big": 15, "cp_big_share": 25, "ai_skill": 50, "ai_heal": 50, "ai_save": 90,
+         "scraft_full": 1.5, "cp": 10, "cp_big": 15, "cp_big_share": 25, "retreat": 50, "ai_skill": 50, "ai_heal": 50, "ai_save": 90,
          "status_chance": 30, "status_chance_high": 60, "poison": 7, "burn": 10, "freeze": 13, "petrify_break": 20, "blind": 30}
 NEAR, FAR = 1, 2                                                   # 射程 1、射程 = 角色射程
 
@@ -58,7 +60,9 @@ def skill(sid, **more):
                 HEAL_SCRAFT: {"_type": 0, "_subType": 1, "_expend": 1, "_costType": 1, "_costBattle": 100, "_skillTarget": TEAM},
                 POTION: {"_type": 0, "_subType": 2, "_expend": 1, "_skillTarget": TEAM, "_rng": 3, "_power": 0, "_add1": E.GAIN_HP, "_add1_replace": False, "_add1_param": []},
                 LINE: {"_type": 0, "_subType": 2, "_skillTarget": ROW, "_rng": 3}}.get(sid, {}))
-    if sid > PASSIVE:
+    if sid == turn.AGAIN:
+        row.update({"_type": 0, "_subType": 2, "_skillTarget": ALL_ALLIES, "_add1": E.REVIVE, "_add1_replace": True, "_add1_param": [2, 100, 2, 100, 3, 100]})
+    elif sid > PASSIVE:
         case = sid % 2000
         row.update({"_type": 3 if sid < COMMAND else 4, "_skillTarget": MYSELF if sid < COMMAND else ALL_FOES if case in ST.HARMFUL else ALL_ALLIES, "_add1": case, "_add1_replace": True,
                     "_add1_param": [5, 0, 0, 0, 0, 0] if case in E.INSTANT else [0, *PARAMS.get(case, (2, 25)), 0, 0, 0][:6]})
@@ -87,6 +91,8 @@ class Design:
             return skill(rid)
         if table in ("item", "text_jp"):
             return ITEMS.get(rid) if table == "item" else None
+        if table == "progressive_price":
+            return {"_continue_price": {1: 35, 2: 70, 3: 140}.get(rid, 0)}
         if table == "skill_target":
             return dict(zip(("_sMaps", "_select", "_cast", "_area"), self.TARGETS[rid]))
         if table == "status":                                      # 编号就是 StatusCase；两回合，增减 25%
@@ -157,12 +163,14 @@ class World:
         mobs = [fighter(S.ENEMY, rng, cells[8 + i], team + bench + i, seed, size=int(i == 0 and rng.random() < 0.3)) for i in range(foes)]
         spec = {"roles": list(range(foes)), "uids": [u["uid"] for u in mobs], "lv": 1, "group": 1, "scene": 1}
         group = {"_plusCpPlayer": 50, "_plusCpEnemy": 25, "_combatState": 4}
-        self.session = {module.FIGHT: BS.create(ours[:team], ours[team:], mobs, group, spec, place), "items": {str(iid): {"a": 3, "slot": iid - 400, "bp": 2} for iid in ITEMS}}
+        self.session = {module.FIGHT: BS.create(ours[:team], ours[team:], mobs, group, spec, place), "items": {str(iid): {"a": 3, "slot": iid - 400, "bp": 2} for iid in ITEMS},
+                        "player_lv": 50, "currencies": {"1": [500, 0]}}
+        self.fight["info"]["retreat_rate"] = 20
         self.fight["pool"] = POOL
         self.fight["bonus"] = [BONUS.roll(POOL, rng) for _ in self.fight["bonus"]]
         P.opening(self.fight, lambda sid: K.load(Design(), sid), RULES, rng)
         self.router, self.rng, self.over, self.opened = Router(), rng, [], False
-        self.used, self.pushed = [], []
+        self.used, self.pushed, self.agains, self.quit = [], [], [], []
         module.register(self.router, rng=rng, rules=RULES)
         self.known = known = {o: {u["atk"], u["counter"], *u["skills"], *(row["_param1"] for row in ITEMS.values())} for o, u in self.fight["units"].items()}
         self.client = Client(self, [(u["raw"][S.MAX_HP], u["raw"][S.SPD]) for u in ours[:team]], bench,
@@ -178,7 +186,7 @@ class World:
         return self.session[module.FIGHT]
 
     def _settle(self, battle):
-        won = S.winner(battle)
+        won = S.winner(battle)                                     # 撤退了是 None
         self.over.append(won)
         return ["true", "{}", "[]"] if won == S.PLAYER else ["false", "{}", "[]"]
 
@@ -191,11 +199,12 @@ class World:
         if not self.router.handles(rpc, self.session):
             assert self.over and cmd in (107, 115)                 # 打完以后归旧实现
             return [(209, [], [])] if cmd == 107 else []
-        before = {o: (u["pos"], u["attrs"][11]) for o, u in self.fight["units"].items()}
-        out = self.router.dispatch(Ctx(None, self.session, design=Design(), legacy={"battle_over": self._settle, "battle_item": self.used.append}), rpc)
+        before = {o: (u["pos"], u["attrs"][11]) for o, u in (self.fight or {"units": {}})["units"].items()}
+        out = self.router.dispatch(Ctx(None, self.session, design=Design(), legacy={"battle_over": self._settle, "battle_item": self.used.append, "battle_again": self.agains.append, "battle_quit": self.quit.append}), rpc)
         self.pushed += [m for m in out if m.index == C_BACKPACK]
-        out = [m for m in out if m.index != C_BACKPACK]
-        assert all(m.index == (C_STATUS if m.u32[0][0] > 512 else C_BATTLE) for m in out)
+        self.money = [m for m in out if m.index == C_CURRENCY]
+        out = [m for m in out if m.index not in (C_BACKPACK, C_CURRENCY)]
+        assert all(m.index == (C_STATUS if 512 <= m.u32[0][0] <= 516 else C_BATTLE) for m in out)
         shown = [json.loads(m.strs[0][0], parse_float=lambda text: pytest.fail("225 里有小数 " + text)) for m in out if m.u32[0][0] == 225]
         self._check_cells(before, {int(o) for infos in shown for info in infos for o, a in info["attackees_info"].items() if "new_position" in a})
         return [(m.u32[0][0], m.s32[0] if m.s32 else m.u32[1], m.strs[0]) for m in out]
@@ -224,7 +233,7 @@ class World:
     def choose(self, client, unit):
         me = self.fight["units"][unit.order]
         usable = [s for s in (K.load(Design(), s) for s in me["skills"]) if K.usable(me, s)]
-        kind = self.rng.choice(("attack", "attack", "skill", "skill", "skill", "item", "move", "wait"))
+        kind = self.rng.choice(("attack", "attack", "skill", "skill", "skill", "item", "move", "wait") + ("retreat",) * (self.rng.random() < 0.5))
         if kind == "item" and (action := self.item(me)):
             return action
         if kind == "skill" and usable:
@@ -243,22 +252,24 @@ class World:
                 return ("wait",)
             foe = self.rng.choice(foes)
             return "attack", [foe], self.fight["units"][unit.order]["atk"], self.fight["units"][foe]["pos"]
-        return ("move", (self.rng.randint(0, 16), self.rng.randint(0, 16))) if kind == "move" else ("wait",)
+        return ("move", (self.rng.randint(0, 16), self.rng.randint(0, 16))) if kind == "move" else (kind if kind == "retreat" else "wait",)
 
 
 @pytest.mark.parametrize("part", range(4))
 def test_random_battles_never_hang(part):
     """手动（什么都随机点）、半自动、自动各三分之一。"""
-    results, spelled, moved, broke = set(), 0, 0, 0
+    results, spelled, moved, broke, again = set(), 0, 0, 0, 0
     for seed in range(part * 125, part * 125 + 125):
         world = World(seed)
-        results.add(world.client.fight(auto=seed % 3, choose=world.choose, sbreak=world.sbreak))
+        results.add(world.client.fight(auto=seed % 3, choose=world.choose, sbreak=world.sbreak, again=int(seed % 4 == 3)))
+        again += world.client.again
         spelled += any(m[:2] == ("S", 205) for m in world.client.log)
         moved += any(m[:2] == ("S", 215) for m in world.client.log)
         broke += any(m[:2] == ("S", 210) for m in world.client.log)
-        assert out_of_line(world.client) == [] and len(world.over) == 1 and not world.fight
-        assert world.client.win == (world.over == [S.PLAYER])
-    assert results == {True, False} and spelled > 25 and moved > 0 and broke > 2       # 咏唱、换目标、抢 S 都真的走到了
+        assert out_of_line(world.client) == [] and world.over[:-1] == [S.ENEMY] * world.client.again and world.agains == [i + 1 for i in range(world.client.again)]
+        assert {True: S.PLAYER, False: S.ENEMY, None: None}[world.client.win] == world.over[-1] and bool(world.fight) == (world.client.win is False)
+        assert not module.fighting(world.session)
+    assert results == {True, False, None} and again > 10 and spelled > 25 and moved > 0 and broke > 2       # 咏唱、换目标、抢 S 都真的走到了
 
 
 def _matches(world):
@@ -274,6 +285,7 @@ def _matches(world):
         assert u["hp"] <= 0 or client.icons.get(o, {}) == left
         assert (mine.flags or ST.flags(u)) == ST.flags(u) and mine.spd == u["attrs"][S.SPD]
         assert {(M.TARRY if cmd == 219 else M.CAST) + key: rate for (cmd, key), rate in mine.rates.items() if rate != 100} == u["rates"]
+        assert mine.retreat == M.retreat(u)
         assert all(value == D.value(u["attrs"], attr) for attr, value in mine.attrs.items() if attr not in (1, 3))
         assert u["hp"] <= 0 or bool(mine.area) == bool(u["spelling"])
     return seen
@@ -287,11 +299,15 @@ def test_statuses_shown_to_the_client_match(part):
         world, down = World(seed), set()
         client = world.client
         client.open()
-        while client.turns < 400 and client.turn(auto=seed % 3, choose=world.choose):      # 加成凑得巧会谁也打不死谁
+        while client.turns < 400:                                  # 加成凑得巧会谁也打不死谁
+            if not client.turn(auto=seed % 3, choose=world.choose):
+                if client.win is not False or client.again:
+                    break
+                client.go_on()
             _matches(world)
             now = {o for o, u in client.units.items() if u.dead}
             raised, down = raised + len(down - now), now
-        assert out_of_line(client) == [] and not (client.finished and any(client.pools.values()))
+        assert out_of_line(client) == [] and not ((client.win or client.fled) and any(client.pools.values()))
     assert raised
 
 
@@ -476,6 +492,76 @@ def test_raised_healing_stays_whole():
     assert [type(E.amount(me, "hp", kind, 115.5)) for kind in (1, 2)] == [int, int]
 
 
+def lose(world):
+    """我方全倒。"""
+    for u in world.fight["units"].values():
+        u["hp"] = 0 if u["side"] == S.PLAYER else u["hp"]
+    return world(105, [], [])
+
+
+def test_continuing_costs_more_each_time_and_runs_out():
+    world, _ = ready_world()
+    for left, times in ((465, 1), (395, 2), (255, 3)):
+        out = lose(world)
+        assert [m[0] for m in out[-2:]] == [202, 226] and world.fight["lost"]
+        out = world(110, [1, 1], [])
+        assert out[-1][0] == 212 and list(out[-1][1]) == [times] and world.session["currencies"]["1"][0] == left and len(world.money) == 1
+        team = [u for u in world.fight["units"].values() if u["side"] == S.PLAYER]
+        assert [(u["hp"], u["ep"], u["cp"]) for u in team] == [(u["attrs"][S.MAX_HP], u["attrs"][S.MAX_EP], 100) for u in team]
+        assert module.fighting(world.session)
+        assert world(110, [1, 1], []) == [] and world.session["currencies"]["1"][0] == left      # 重复的
+        world(109, [0], [])
+    lose(world)
+    assert world(110, [1, 1], [])[0][0] == 9999 and world.fight["lost"] and world.session["currencies"]["1"][0] == 255 and world.agains == [1, 2, 3]
+
+
+def test_the_last_hand_of_a_lost_battle_is_still_a_whole_hand():
+    """毒照样扣血、状态过一回合；看条件给的，全灭以后续战还能再给。"""
+    world, me = ready_world()
+    foe = S.foes(world.fight, me)[0]
+    T.interrupt(world.fight["line"], foe["order"])
+    ST.attach(foe, Q._add(ST.POISON, 3), 0)
+    me["triggers"] = [TR.make(TR.WHILE, [(TR.ME, Q._add(516, 0, 2, 25))], need=[["ep", True, "以上", 100]], times=2)]
+    me["triggers"][0]["on"] = True
+    hp = foe["hp"]
+    lose(world)
+    foe, me = world.fight["units"][foe["order"]], world.fight["units"][me["order"]]
+    assert world.fight["lost"] and foe["hp"] < hp and foe["status"][0]["tick"] == 1 and not me["triggers"][0]["on"]
+    world(110, [1, 1], [])
+    world(109, [0], [])
+    world(105, [], [])
+    assert 516 in [s["case"] for s in world.fight["units"][me["order"]]["status"]]
+
+
+@pytest.mark.parametrize("lv, money, back", [(5, 0, True), (6, 34, False), (6, 35, True)])
+def test_continuing_is_free_for_beginners_only(lv, money, back):
+    world, _ = ready_world()
+    lose(world)
+    world.session.update(player_lv=lv, currencies={"1": [money, 0]})
+    world(110, [1, 1], [])
+    assert module.fighting(world.session) is back and world.session["currencies"]["1"][0] == (money if lv == 5 or not back else 0)
+
+
+@pytest.mark.parametrize("base, own, away", [(0, 100, False), (40, 60, True), (100, 0, True), (1, -1, False)])
+def test_retreating(base, own, away):
+    world, me = ready_world()
+    world.fight["info"]["retreat_rate"] = base
+    ST.attach(me, Q._add(1283, own), 0)
+    me["status"][-1]["params"] = [0, own, 0, 0, 0, 0]
+    before = me["hp"]
+    out = [m for m in world(102, [], []) if m[0] in (202, 204, 226)]
+    assert [m[0] for m in out] == [204, 226] and list(out[0][1]) == [int(away), base]
+    assert world.over == ([None] if away else []) and bool(world.fight) is not away
+    assert away or not world.fight["ready"] and world.fight["units"][me["order"]]["hp"] == before
+
+
+def test_force_quit_answers_and_drops_the_battle():
+    world, _ = ready_world()
+    assert [m[0] for m in world(121, [], [])] == [235] and not world.fight and len(world.quit) == 1
+    world.session["in_battle"] = True                              # 旧战斗的也应答
+    assert [m[0] for m in world(121, [], [])] == [235] and world.quit[1] is None
+
+
 def test_silenced_people_can_still_use_items():
     world, me = ready_world()
     ST.attach(me, Q._add(ST.NO_CRAFT, 2), 0)
@@ -559,6 +645,59 @@ def test_settlement_writes_the_ledgers_back_and_holds_only_the_end_message(monke
     with pytest.raises(RuntimeError):
         conn._battle_over(fight)
     assert "push" not in vars(conn)
+
+
+def test_retreat_continue_and_quit_keep_the_ledgers(monkeypatch):
+    from server import legacy_bridge as LB
+    fight = World(1).fight
+    fight["ko"] = True
+    ends, state = [], {"dungeon_instance": 1, "in_battle": True, "battle_mobs": {}}
+
+    def end_battle(conn, win):
+        ends.append(win)
+        conn.state.pop("in_battle", None)
+        conn.push(C_BATTLE, uint32=[[202], []], sint32=[[]], strings=[["false"]])
+    conn, sent, _ = bridge(monkeypatch, state, end_battle)
+    conn._battle_over(fight)                                       # 双方都站着：撤退
+    assert state["battle_lost"] and state["dungeon_ko"] == 1 and ends == [False] and max(state["role_hp"]) > 0
+    B, healed = sys.modules["battle"], []
+    B.push_end_reward = lambda c: ends.append("reward")
+    B._restore_after_loss = lambda c: healed.append(c)
+    LB.install_retreat()
+    B._restore_after_loss(conn)
+    assert not healed and state["role_hp"] and not {"battle_lost", "battle_mobs"} & set(state)
+    B._restore_after_loss(conn)
+    assert healed == [conn]
+    state["in_battle"] = True                                      # 已经又开了一场
+    B._restore_after_loss(conn)
+    assert healed == [conn]
+    state.update(battle_lost=True, in_battle=None)
+    conn._battle_again(2)
+    assert state["in_battle"] and "battle_lost" not in state and (state["battle_continue_times"], state["dungeon_continue"]) == (2, 1)
+    assert conn.snapshot                                           # 付过钱了，马上存一份
+    monkeypatch.setattr(LB.LR, "persist", lambda c, frozen: ends.append(frozen["battle"] and frozen["state"]["fight"]))
+    monkeypatch.setattr(LB.LR, "saved_keys", lambda: ())
+    state["fight"], conn.resuming = {"again": 2, "units": {}}, False
+    LB.LR.after(conn)
+    LB.LR.after(conn)
+    assert ends[1:] == [repr(state["fight"])] and not conn.snapshot
+    state["fight"]["lost"] = True
+    B.push_end_reward(conn)                                        # 107：放弃了
+    assert "fight" not in state and ends[2:] == ["reward"]
+
+
+@pytest.mark.parametrize("now, expected", [({"in_battle": True, "battle_mobs": {1: 1}}, [False, "reward", "healed"]), ({"battle_mobs": {1: 1}}, ["reward"]),
+                                           ({"battle_lost": True, "battle_mobs": {1: 1}}, ["reward", "healed"]), ({}, [])])
+def test_force_quit_finishes_whatever_was_left(monkeypatch, now, expected):
+    """旧战斗的、赢了停在结算的、输了停在菜单的、已经收完尾的。重写的战斗也是同一条路。"""
+    done = []
+    for fight in (None, World(1).fight)[:1 + ("in_battle" in now)]:
+        done.clear()
+        conn, _, _ = bridge(monkeypatch, copy.deepcopy(now), lambda c, win: (done.append(win), c.push(C_BATTLE, uint32=[[202], []], strings=[["false"]])))
+        B = sys.modules["battle"]
+        B.push_end_reward, B._restore_after_loss = lambda c: done.append("reward"), lambda c: done.append("healed")
+        conn._battle_quit(fight)
+        assert done == expected and conn.quitting
 
 
 # ---- 格子 ----

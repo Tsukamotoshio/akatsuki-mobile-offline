@@ -34,11 +34,12 @@ def before(conn, rpcs):
 
 
 def after(conn):
-    """请求处理完：不在战斗里时，地城里存一份，别的地方清掉。登录后还没决定续不续（resuming）时不动。"""
-    if conn.resuming or conn.state.get("in_battle"):
+    """请求处理完：不在战斗里（或者刚付钱续战，conn.snapshot）时，地城里存一份，别的地方清掉。登录后还没决定续不续（resuming）时不动。"""
+    if conn.resuming or conn.state.get("in_battle") and not conn.snapshot:
         return
+    conn.snapshot = False
     run = conn.state.get(DG.RUN)
-    persist(conn, RS.freeze(conn.state, saved_keys()) if RS.in_dungeon(run) else None)
+    persist(conn, RS.freeze(conn.state, saved_keys()) if RS.in_dungeon(run) or conn.state.get("in_battle") else None)
 
 
 def saved_keys():
@@ -70,8 +71,8 @@ def condition(conn):
     血量至少 1（客户端打完把战斗单位写回队伍时的规则）。"""
     import battle as B
     state = conn.state
-    if state.get(BS.FIGHT):
-        return {u["uid"]: {RS.HP: max(1, u["hp"]), RS.EP: u["ep"], RS.CP: u["cp"]} for u in BS.members(state[BS.FIGHT]).values() if u["side"] == ST.PLAYER}
+    if fight := BS.running(state):
+        return {u["uid"]: {RS.HP: max(1, u["hp"]), RS.EP: u["ep"], RS.CP: u["cp"]} for u in BS.members(fight).values() if u["side"] == ST.PLAYER}
     hps, eps, cps = state.get("role_hp") or [], _int_keys(state.get("role_ep")), _int_keys(state.get("cp"))
     out = {}
     if not hps:
@@ -127,7 +128,7 @@ def fight_units(conn, fight):
         ours = u["side"] == ST.PLAYER
         base = PD.battle_role_def(conn, u["role"], u["uid"]) if ours else {"id": u["role"], "uid": u["uid"], "level": u["lv"], "attribute": RS.MOB_DEFAULTS}
         changed = {str(a): v for a, v in u["attrs"].items() if v != u["raw"].get(a)}
-        base = {**base, "attribute": {**(base.get("attribute") or {}), **changed}, "item_range": u["traits"].get(M.ITEM_RANGE, 0)}
+        base = {**base, "attribute": {**(base.get("attribute") or {}), **changed}, "item_range": u["traits"].get(M.ITEM_RANGE, 0), "retreat_rate": M.retreat(u)}
         out.append(RS.unit(conn.state, order, base, RS.PLAYER if ours else RS.ENEMY, order in there, u["hp"], ep=u["ep"], cp=u["cp"],
                            max_hp=u["attrs"][ST.MAX_HP], max_ep=u["attrs"][ST.MAX_EP], spelling=u["spelling"], flags=STATUS.flags(u),
                            tarry=[(*divmod(key, 100), rate) for key, rate in u["rates"].items()]))
@@ -160,7 +161,7 @@ def battle_messages(conn):
     fight = state.get(BS.FIGHT)
     if fight:
         statuses = json.dumps(STATUS.pools(fight["units"].values()), separators=(",", ":"))
-        strings = RS.resume_strings(fight_units(conn, fight), BS.battle_input(fight), 0, 0, fight["sbreak"] is not None)
+        strings = RS.resume_strings(fight_units(conn, fight), BS.battle_input(fight), 0, fight.get("again", 0), fight["sbreak"] is not None)
     else:
         statuses = RS.status_json(state)
         strings = RS.resume_strings(units(conn), battle_input(conn), B._raid_score(conn) or 0, state.get("battle_continue_times") or 0)

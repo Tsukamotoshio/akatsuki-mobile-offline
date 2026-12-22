@@ -1,6 +1,6 @@
 """一回合：客户端的一条战斗请求 → 要回的消息。消息的种类和顺序见 docs/mobile/07 第 9 节「W0 结论」，回错一条客户端就停住。
 
-做了开场、普攻、クラフト、アーツ的咏唱和发动、S クラフト、移动、待机、倒下、胜负。附加的状态在 status.py，它们对伤害、护盾、延迟的影响在 modifier.py，当场结算的效果在 effect.py。
+做了开场、普攻、クラフト、アーツ的咏唱和发动、S クラフト、道具、移动、待机、撤退、倒下、胜负、续战。附加的状态在 status.py，它们对伤害、护盾、延迟的影响在 modifier.py，当场结算的效果在 effect.py。
 """
 import json
 import logging
@@ -21,11 +21,12 @@ from . import trigger as Q
 from .master import CRITICAL_RATE
 
 START_BATTLE, END_BATTLE, ATTACK, SPELL, MOVE, WAIT, SBREAK, START_TURN, FLAGS, RETARGET, OPENING, SKILL_TARRY, SPELL_TARRY, ITEM_RANGE, ATTR = 201, 202, 203, 205, 206, 207, 210, 211, 213, 215, 218, 219, 220, 223, 224
-POLLING, END_TURN, SHOW_LOADING = 225, 226, 229
+POLLING, END_TURN, SHOW_LOADING, RETREAT, CONTINUE, RETREAT_RATE = 225, 226, 229, 204, 212, 221
 POLLING_END = 4
 ROOM_MAKER = 1                                                     # 229：自己是房主，不是的话客户端当成旁观
 MANUAL, HALF_AUTO, AUTO = 0, 1, 2                                  # BattleAiMode
 FLOATING = 100000                                                  # 没有动作的技能，行动结束的跳字用它演
+AGAIN = 100001                                                     # 续战时把全队扶起来的那一招，客户端开战时总会预载
 MAX_BOUNCES = 20                                                   # 双方都能反射、又不限次数时，弹这么多下就算了
 log = logging.getLogger(__name__)
 
@@ -79,7 +80,7 @@ class Turn:
 
     def __init__(self, battle, skill, rules, rng, send, settle):
         self.battle, self.skill, self.rules, self.rng, self.send, self.settle = battle, skill, rules, rng, send, settle
-        self.before = {o: (u["attrs"], ST.flags(u)) for o, u in battle["units"].items()}      # 客户端现在的能力值和标志
+        self.before = {o: (u["attrs"], ST.flags(u), M.retreat(u)) for o, u in battle["units"].items()}      # 客户端现在的能力值和标志
         self.revived, self.delayed, self.floats = [], [], []       # 这一手扶起来的、推迟或提前的 Order；另外演的跳字 [(单位, attackees_info 的一项)]
         self.notes, self.fresh, self.given = [], [], []            # 这一手的状态池消息；这一手加上的状态，其中不是续期的
         self.slain = {}                                            # {倒下的 Order: 打倒他的人}
@@ -100,7 +101,7 @@ class Turn:
             self.battle["turns"] += 1
             self.battle["ready"] = True
             if self.battle["turns"] == 1:                          # 常驻加成：客户端开场时只有自己算的能力值
-                self.before = {o: (u["raw"], ST.NO_FLAGS) for o, u in self.battle["units"].items()}
+                self.before = {o: (u["raw"], ST.NO_FLAGS, 0) for o, u in self.battle["units"].items()}
                 self._sync()
                 for order, u in self.battle["units"].items():
                     if more := u["traits"].get(M.ITEM_RANGE):
@@ -176,6 +177,47 @@ class Turn:
     def wait(self):
         self.send(WAIT, [], [])
         self._finish(T.MOVE_TARRY, [])
+
+    def retreat(self):
+        """撤退：成功就结束这一场，失败花掉这一手。每个人带着的成功率另加。"""
+        battle, base = self.battle, self.battle["info"]["retreat_rate"]
+        away = bool(base) and self.rng.random() * 100 < base + M.retreat(S.current(battle))
+        self.send(RETREAT, [int(away), base], [])
+        if not away:
+            return self._finish(T.MOVE_TARRY, [])
+        battle["ready"] = False
+        for u in battle["units"].values():
+            self._note(u, ST.remove(u))
+        for note in self.notes:
+            self.send(*note)
+        self.settle(None)                                          # 不发 202：客户端收到它会当成没撤退
+        self.send(END_TURN, [], [self._line(), dump(B.payload(battle["bonus"][-1]))])
+
+    def again(self):
+        """续战：全倒的我方按「コンティニュー」那一招（全满，CP 到 100）起来，接着打。敌人的状态、咏唱不动。"""
+        battle, skill = self.battle, self.skill(AGAIN)
+        team = [u for u in battle["units"].values() if u["side"] == S.PLAYER]
+        orders, revive = [u["order"] for u in team], next(a for a in skill["adds"] if a["case"] == E.REVIVE)
+        for u in team:                                             # 先算站着，才补得上常驻加成；血量按补完的上限回
+            u["hp"] = 1
+        joined = P.rejoin(battle, self.skill, orders, set(), self.rules, self.rng)
+        shown = {}
+        for u in team:
+            u.update(hp=0, cp=0)                                   # CP 是「变成 100」，不是加
+            out = {"is_hit": True, "status": []}
+            self._raise(u, revive, out)
+            differ(out, **E.revive(u, revive))
+            shown[str(u["order"])] = out
+        battle["lost"], battle["again"] = False, battle.get("again", 0) + 1
+        T.join(battle["line"], orders)
+        scenes = [self._scene(team[0], skill, team[0]["pos"], team, shown, {}, updates(), True)]
+        if joined:
+            scenes.append({**floating(team[0]), "extra_status": {str(o): self._note(battle["units"][o], changes) for o, changes in joined.items()}})
+        for note in self.notes:
+            self.send(*note)
+        self._sync()
+        self._rates()
+        self.send(CONTINUE, [battle["again"]], ["true", dump(scenes), self._line()])
 
     def act(self, mode=MANUAL):
         """替轮到的单位决定（ai.choose）。mode：我方的自动模式，敌人不看。"""
@@ -631,7 +673,7 @@ class Turn:
     def _sync(self):
         """能力值、标志变了的单位告诉客户端。行动后的延迟按这时的 SPD 算，客户端也是收到 226 才算。"""
         for order, u in self.battle["units"].items():
-            attrs, flags = self.before[order]
+            attrs, flags, retreat = self.before[order]
             for attr in sorted({*attrs, *u["attrs"]}):             # 状态解除后，表里没有的属性从 attrs 里消失，要还原成默认值
                 value = D.value(u["attrs"], attr)
                 if value != D.value(attrs, attr):
@@ -641,17 +683,20 @@ class Turn:
             now = ST.flags(u)
             if now != flags:
                 self.send(FLAGS, [order], [dump(now)])
+            if M.retreat(u) != retreat:
+                self.send(RETREAT_RATE, [order, M.retreat(u)], [])
 
     def _finish(self, tarry, attacks, shift=0):
         """shift：self.delayed 里的单位推迟几格。一手结束：演出、行动顺序、倒下的离场，分出胜负就结算，最后 226。"""
         battle = self.battle
         battle["ready"], battle["sbreak"] = False, None
-        me, won = S.current(battle), S.winner(battle)
-        if not won and me["hp"] > 0:
+        me = S.current(battle)
+        done = S.winner(battle) == S.PLAYER                        # 打输了还可能续战，敌人的这一手照常收尾
+        if not done and me["hp"] > 0:
             self._fire(me, Q.END, among=Q.held(me))                # 身上的状态带着的在过回合之前：最后一回合的也算
-        ticks = [floating(u, out) for u, out in self.floats] + ([] if won or me["hp"] <= 0 else self._tick(me))      # 跳字带着现值，最后才拼
+        ticks = [floating(u, out) for u, out in self.floats] + ([] if done or me["hp"] <= 0 else self._tick(me))      # 跳字带着现值，最后才拼
         self.floats = []
-        if not won:
+        if not done:
             self._fire(me, Q.END, among=me["triggers"])
             self._lapse()
             for u in battle["units"].values():
@@ -660,15 +705,15 @@ class Turn:
             while down := [o for o, _ in battle["line"] if battle["units"][o]["hp"] <= 0 and o not in fallen]:      # 倒下的效果还会打倒人
                 fallen.append(down[0])
                 self._fire(battle["units"][down[0]], Q.FALL, foes=[self.slain[down[0]]] if down[0] in self.slain else ())
-            won = S.winner(battle)                                 # 触发效果也会打倒人
+        won = S.winner(battle)                                     # 毒、触发效果也会打倒人
         me["acted"] += 1
         for u in battle["units"].values():                         # 倒下的、打完的不留状态：客户端的状态池跨场保留
-            if won or u["hp"] <= 0:
+            if won == S.PLAYER or u["hp"] <= 0:
                 self._note(u, ST.remove(u))
         ticks += [floating(u, out) for u, out in self.floats]
         if glow := battle["bonus"][0].get("glow"):                 # 没出手的话客户端不会自己收
             ticks.append({**floating(battle["units"][glow[0]]), "extra_status": {str(glow[0]): glow[1:]}})
-        joined = {} if won else P.rejoin(battle, self.skill, self.revived, self.expired, self.rules, self.rng)
+        joined = {} if won == S.PLAYER else P.rejoin(battle, self.skill, self.revived, self.expired, self.rules, self.rng)
         if joined:
             ticks.append({**floating(me), "extra_status": {str(o): self._note(battle["units"][o], changes) for o, changes in joined.items()}})
         for info in (*attacks, *ticks):                            # 客户端演到时才写这些现值，上限却先变了：这一手里没了的加成要算进去
@@ -684,6 +729,7 @@ class Turn:
         T.act(battle["line"], tarry if battle["bonus"][0]["case"] != B.RUSH else 0, me["attrs"][S.SPD], self.delayed, shift)
         for order, late in sorted(self.shifts.items()):            # 客户端不知道触发的提前和推迟，收到 226 会重建行动条
             T.push(battle["line"], [order], late)
+        battle["ko"] = battle.get("ko", False) or any(u["side"] == S.PLAYER and u["hp"] <= 0 for u in battle["units"].values())
         cut = [u["order"] for u in battle["units"].values() if u["hp"] <= 0 and u["spelling"]]
         for caster in S.retarget(battle, S.bury(battle)):
             self.send(RETARGET, [caster["order"]], [dump(spelling_info(caster["spelling"]))])

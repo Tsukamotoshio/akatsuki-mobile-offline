@@ -106,6 +106,7 @@ def start(design, skip_tutorials=False, new_battle=()):
     install_monster_book(design)
     install_training(design)
     install_battle_start()
+    install_retreat()
     install_endless_tower(design)
     install_challenge(design)
     install_leveling(design)
@@ -769,6 +770,7 @@ def install_monster_book(design):
     BS.record_payload = lambda conn: N.record(BS.stats(conn))
 
 
+FLED = "battle_fled"        # 从重写的战斗撤退了，旧实现收尾之前记着
 SHOW_LOADING = 229          # BattleRpcClientCmd.ShowLoading
 
 
@@ -786,13 +788,40 @@ def install_battle_start():
         # 训练关自己开战前会先标一个 quickbattle_armed（training_run），这里认出来、保留。
         if not conn.state.pop("quickbattle_armed", False):
             conn.state.pop("quickbattle", None)
-        conn.state.pop(BS.FIGHT, None)
+        for key in (BS.FIGHT, FLED):
+            conn.state.pop(key, None)
         if conn.new_opening:                             # 归重写的战斗：开场由它推，这里只借旧实现开战时的记账
             return None
         conn.push(R.C_BATTLE, uint32=[[SHOW_LOADING], []], sint32=[[1]], strings=[[]])
         return original(conn)
 
     B.push_start_battle = push_start_battle
+
+
+def install_retreat():
+    """重写的战斗里撤退：旧实现按败北收尾，只有这一处不一样。"""
+    import battle as B
+    restore = B._restore_after_loss
+
+    def restore_after_loss(conn):
+        """败北之后过 2.5 秒全队回满、清掉战斗的账。撤退的带着现在的血量接着走，只清账；这中间又开了一场的不能动它的账。"""
+        fled = conn.state.pop(FLED, None)
+        if conn.state.get("in_battle"):
+            return
+        if not fled:
+            return restore(conn)
+        for key in ("battle_lost", "battle_mobs"):
+            conn.state.pop(key, None)
+
+    end = B.push_end_reward
+
+    def push_end_reward(conn):
+        """输了不续战：客户端发 107 就是放弃，留着等续战的那一场不要了。"""
+        if conn.state.get(BS.FIGHT) and not BS.running(conn.state):
+            conn.state.pop(BS.FIGHT)
+        return end(conn)
+
+    B._restore_after_loss, B.push_end_reward = restore_after_loss, push_end_reward
 
 
 def install_training(design):
@@ -1121,6 +1150,8 @@ def add_save_keys(store, keys):
 class LegacyConn(GS.Conn):
     design = None                                    # install_role 设（新模块拼同步数据要用）
     new_battle = frozenset()                         # 归重写的战斗的来源（start 按配置设）
+    snapshot = False                                 # 这条请求处理完就存一份战斗，不等下一个 109
+    quitting = False                                 # 強制終了了，客户端正在重启，旧实现的定时器也别再推
     new_opening = False                              # 正在替重写的战斗开战
     def __init__(self, addr, out):
         super().__init__(None, addr)                 # 只设属性、登记到 ACTIVE_CONNS（GM 触发要用），不 start
@@ -1173,6 +1204,8 @@ class LegacyConn(GS.Conn):
             "dungeon_battle": self._dungeon_battle,
             "battle_over": self._battle_over,
             "battle_item": self._battle_item,
+            "battle_again": self._battle_again,
+            "battle_quit": self._battle_quit,
             "tower_battle": self._tower_battle,
             "tower_challenged": lambda: self._achv(("on_daily", TOWER_DAILY_KEY),),
             "raid_battle": self._raid_battle,
@@ -1196,6 +1229,8 @@ class LegacyConn(GS.Conn):
 
     def push(self, index, uint32=None, uint64=None, sint32=None, strings=None):
         """旧代码推的战斗、状态消息顺手记下客户端那边的属性和状态图标（services/resume），续战时要。"""
+        if self.quitting:
+            return
         if index in (C_BATTLE, C_STATUS):
             cmd, strs = uint32[0][0], strings[0] if strings else []
             try:
@@ -1367,7 +1402,7 @@ class LegacyConn(GS.Conn):
     # 清理的键和旧实现离本（dungeon.push_exit）清的一致，另加 dungeon_section、dungeon_loot
     LEGACY_DUNGEON_KEYS = ("in_dungeon", "dungeon_instance", "dungeon_section", "dungeon_floor_idx", "dungeon_floor_key", "dungeon_floor_name",
                            "dungeon_floor_names", "dungeon_mob_uid", "dungeon_mob_floor", "dungeon_mob_done", "dungeon_cp", "simple_battle",
-                           "used_interacts", "dead_mobs", "dyn_chest", "resume_state", "dungeon_loot", "dungeon_ko", "dungeon_boss_turns")
+                           "used_interacts", "dead_mobs", "dyn_chest", "resume_state", "dungeon_loot", "dungeon_ko", "dungeon_continue", "dungeon_boss_turns")
     # 上一场战斗留下的账本：进本时清掉，不然没打第一场就断线会按它还原队伍的血量
     BATTLE_LEDGER_KEYS = ("role_hp", "role_hp_max", "role_ep", "cp", "battle_order_swap", "tower_party")
 
@@ -1441,17 +1476,47 @@ class LegacyConn(GS.Conn):
         if kind:
             self._achv(("on_battle_item", kind))
 
+    def _battle_again(self, times):
+        """重写的战斗续战：收回败北时记的账。"""
+        self.state.pop("battle_lost", None)
+        self.state.update(in_battle=True, battle_continue_times=times)
+        self.snapshot = True                                        # BC 已经扣了，这时断线也要能接着打
+        if self.state.get("dungeon_instance"):
+            self.state["dungeon_continue"] = 1
+
+    def _battle_quit(self, battle):
+        """強制終了：还在打的按败北收尾，但什么都不推，客户端马上重启。battle：还在打的重写的战斗；旧战斗的是 None。
+        已经分出胜负、没等到 107 的只补上 107 的收尾。"""
+        import battle as B
+        self.quitting = True
+        if battle:
+            self._battle_over(battle)
+        elif self.state.get("in_battle"):
+            self.state["battle_lost"] = True
+            B.push_end_battle(self, False)
+        lost = self.state.get("battle_lost")
+        if self.state.get("battle_mobs"):
+            B.push_end_reward(self)
+        if lost:                                                    # 旧实现过 2.5 秒才做，那时可能已经重新登录了
+            self.state.pop(FLED, None)
+            B._restore_after_loss(self)
+
     def _battle_over(self, battle):
         """重写的战斗分出了胜负：血量写回旧实现的账本（下一场、地城里回血都看它），由它发奖励、计数。
-        返回 202 的字符串（要排在这一手的演出后面，由新战斗推）；别的它照常直接推。"""
+        返回 202 的字符串（要排在这一手的演出后面，由新战斗推）；别的它照常直接推。双方都还站着就是撤退了，旧实现按败北收尾。"""
         import battle as B
         everyone = [u for _, u in sorted(BS.members(battle).items())]
-        win = ST.winner(battle) == ST.PLAYER
+        winner = ST.winner(battle)
+        win = winner == ST.PLAYER
         hps = [u["hp"] for u in everyone]
         self.state.update(role_hp=hps, role_hp_initial=hps, role_hp_max=[u["attrs"][ST.MAX_HP] for u in everyone], role_ep={i: u["ep"] for i, u in enumerate(everyone)},
                           cp={i: u["cp"] for i, u in enumerate(everyone)}, battle_boss_acts=battle["turns"])
         if not win:
             self.state["battle_lost"] = True
+        if not winner:
+            self.state[FLED] = True
+        if battle.get("ko") and self.state.get("dungeon_instance"):
+            self.state["dungeon_ko"] = 1                            # 评价看；旧战斗在 115 里记
         end = []
 
         def push(index, uint32=None, uint64=None, sint32=None, strings=None):

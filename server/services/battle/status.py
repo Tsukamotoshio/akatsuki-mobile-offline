@@ -45,7 +45,7 @@ TOTAL_CAP = 100                                                    # 各来源�
 ATTACHED = {*AILMENTS, *CHANGES, *SHIFTS, *M.CASES}                 # 会留在身上的
 HARMFUL = {*AILMENTS, INTERRUPT, *E.LOSSES, E.DEATH, E.FIXED, *M.HARMFUL, *(case for case, (_, sign) in CHANGES.items() if sign < 0),
            *(case for case, (_, sign) in SHIFTS.items() if (sign > 0) == (case in WORSE_UP))}
-LATER = {1044: "撤退（W4b）", 1076: "主石英按说明做", 1077: "主石英按说明做", 1282: "宝箱奖励（W5）", 1283: "撤退（W4b）", 1284: "撤退（W4b）", 4102: "地城士气"}      # 技能表里有、还没做的
+LATER = {1044: "敌人逃走，没有人带", 1076: "主石英按说明做", 1077: "主石英按说明做", 1282: "宝箱奖励（W5）", 4102: "地城士气"}      # 技能表里有、还没做的
 RESIST_GROUPS = {200000: tuple(case for case, (_, sign) in CHANGES.items() if sign < 0), 199999: (E.GAIN_DELAY,), 200001: (E.DEATH,)}
 # ↑ 抗性表里代表一类的编号：能力低下、遅延、即死；其余编号就是那个状态
 WORDS = {NO_CRAFT: "封技", NO_ART: "封魔", STUN: "気絶", PETRIFY: "石化", CHAOS: "混乱", BLIND: "暗闇", SLEEP: "睡眠", POISON: "毒", BURN: "炎傷", FREEZE: "凍結", INTERRUPT: "駆動解除", E.DEATH: "戦闘不能", M.TAUNT: "挑発"}

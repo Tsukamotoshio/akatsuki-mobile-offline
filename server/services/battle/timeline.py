@@ -48,6 +48,12 @@ def revive(line, order, spd):
     line.sort(key=lambda x: x[1])
 
 
+def join(line, orders):
+    """续战：全员一起回来，排在现在就轮到的人后面。"""
+    line += [[order, 0] for order in orders]
+    line.sort(key=lambda x: x[1])
+
+
 def interrupt(line, order):
     """抢先行动（S ブレイク）：排到队首，其他人延迟 +1。"""
     for x in line:

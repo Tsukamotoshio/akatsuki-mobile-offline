@@ -1,7 +1,7 @@
 """开战：拼一场战斗的状态，和发给客户端的 BattleInput（201 开场、214 续战都用它）。纯函数。
 
 battle 在 state.create 的基础上加：
-  "bench"：替补（不进战场，占 Order，回血时要带着）；"bonus"：AT 奖励的几格，"pool"：会出现哪些（bonus.py）；"turns"：到第几手；"ready"：这一手问过 109、还没行动；"sbreak"：抢 S 插到队首、还没出手的 Order；
+  "bench"：替补（不进战场，占 Order，回血时要带着）；"bonus"：AT 奖励的几格，"pool"：会出现哪些（bonus.py）；"turns"：到第几手；"ready"：这一手问过 109、还没行动；"lost"：我方全倒，在等玩家选不选续战；"again"：续战过几次；"ko"：我方有人倒下过；"sbreak"：抢 S 插到队首、还没出手的 Order；
   "place"：{Order: {"position", "direction"}} 开场站位；"info"：BattleInput 里开场定下就不变的部分。
 """
 from ..role_data import instances
@@ -64,9 +64,15 @@ def create(starters, bench, enemies, group, spec, place):
     battle = S.create(starters, len(bench), enemies)
     info = {"type": 0, "mob_ids": spec["roles"], "mob_uids": spec["uids"], "mob_lv": spec["lv"], "enemy_roles": None, "battle_scene_id": spec["scene"],
             "combat_state": group["_combatState"], "total_mob_ids": spec["roles"], "mob_group_id": spec["group"], "deployment": 0, "trigger_id": 0,
-            "continue": False, "retreat_rate": 0,                  # 还没做续战和撤退：客户端不给这两个选项
+            "continue": True, "retreat_rate": 0,                   # 成功率由 modules/battle 按 rules 填；0 的话客户端锁住「撤退」
             "now_wave": 0, "max_wave": 1, "has_next": False, "dead_disappear": False, "deny_change": True, "can_force_retreat": False}
     return {**battle, "bench": bench, "bonus": [B.EMPTY] * B.SLOTS, "pool": [], "turns": 0, "ready": False, "sbreak": None, "place": place, "info": info}
+
+
+def running(session):
+    """还在打的那一场；没有、或者已经输了在等玩家选不选续战的是 None。"""
+    battle = session.get(FIGHT)
+    return battle if battle and not battle.get("lost") else None
 
 
 def members(battle):
