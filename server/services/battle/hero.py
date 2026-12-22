@@ -11,7 +11,7 @@ from .mob import ELEMENT_COLUMNS
 from .single import add, f32, mul
 
 POINT, PERCENT = 1, 2                                              # ValueType；equipment 表里全是 0，当点数
-MINIMUM = {2: 1, 10: 1, 15: -1000, 16: -1000, 17: -1000, 18: -1000, 26: -1000, 27: -1000}      # RoleDefine.ATTRIBUTE_MIN，其余 0
+MINIMUM = {2: 1, 10: 1, 15: -1000, 16: -1000, 17: -1000, 18: -1000, 26: -1000, 27: -1000, 49: -1000}      # RoleDefine.ATTRIBUTE_MIN，其余 0
 OFF_MASTER = 0.7                                                   # 武器 / 防具的系统和角色不合
 WEAPON, ARMOR = 1, 2                                               # EquipmentItemType
 KIZUNA_ATTRS = (6, 7, 8, 9)

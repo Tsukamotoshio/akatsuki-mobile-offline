@@ -17,8 +17,8 @@ from server.tests.test_battle_skill import battle, turn, unit      # noqa: E402
 STR_UP, STR_DOWN, DEF_DOWN, SPD_DOWN, MAX_HP_UP = 516, 517, 519, 525, 512
 
 
-def add(case, turns=2, kind=0, value=0, sid=None, without=()):
-    return {"id": sid or case, "case": case, "params": [turns, kind, value, 0, 0, 0], "chance": 100, "bonus": 0, "without": without, "cures": ()}
+def add(case, turns=2, kind=0, value=0, sid=None, without=(), cap=0, bound=0):
+    return {"id": sid or case, "case": case, "params": [turns, kind, value, 0, 0, 0], "chance": 100, "bonus": 0, "without": without, "cures": (), "cap": cap, "bound": bound, "harmful": ST.harmful(case, [turns, kind, value, 0])}
 
 
 def two(case=None, **more):
@@ -263,7 +263,7 @@ class Design:
         if table == "text_jp":
             return {"_text": self.TEXT[rid]} if rid in self.TEXT else None
         case, group = self.STATUS.get(rid, (None, 0))
-        return {"_id": rid, "_case": case, "_caseParams": [3, 0, 0], "_excludingGroupId": group} if case else None
+        return {"_id": rid, "_case": case, "_caseParams": [3, 0, 0], "_excludingGroupId": group, "_event": 0, "_eventCounterCap": 0} if case else None
 
     def table(self, name):
         keys = ("_group", "_groupSubset", "_statusId", "_statusCase")

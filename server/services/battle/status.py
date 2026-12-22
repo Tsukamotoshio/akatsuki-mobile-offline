@@ -1,63 +1,100 @@
 """状态：技能附加了什么、中不中、能力值怎么变、不能做什么、回合怎么数。纯函数。
 
-单位身上的状态 = {"id"（status 表）, "case"（StatusCase）, "params"（6 个数，头一个是回合数，0 不限）, "tick"（过了几回合）}，放在 unit["status"]。
+单位身上的状态 = {"id"（status 表）, "case"（StatusCase）, "params"（6 个数，头一个是回合数，0 不限）, "tick"（过了几回合）, "used" / "cap"（用了几次、能用几次，0 不限）, "bound"（跟着哪个状态一起没，0 没有）, "src"（谁加的 Order）}，放在 unit["status"]。
 能力值：unit["raw"] 是没有状态时的，unit["bare"] 是没算装备的（百分比按它算），unit["attrs"] 是算进状态后的，状态一变就重算。
-做了能力值增减、AILMENTS 里的异常和它们的解除；当场结算的效果（effect.INSTANT）也从 adds 列出，由 turn.py 结算；别的 StatusCase 不附加（W3b）。
+做了能力值增减、AILMENTS 里的异常和它们的解除、modifier.py 里的；当场结算的效果（effect.INSTANT）也从 adds 列出，由 turn.py 结算；别的 StatusCase 不附加。
 """
 import functools
+import logging
 import math
 import re
 
 from . import damage as D
 from . import effect as E
+from . import modifier as M
 from . import state as S
 from .hero import MINIMUM, PERCENT, POINT
 
-APPEND, REMOVE, TICK = 513, 514, 515                               # C_STATUS 的命令
-ADDED, REMOVED, UPDATED = 1, 2, 3                                  # 演出里的 status_change
+APPEND, REMOVE, TICK, USE = 513, 514, 515, 516                     # C_STATUS 的命令
+ADDED, REMOVED, UPDATED, USED = 1, 2, 3, 4                         # 前三个是演出里的 status_change；USED 是用掉一次，演出里也算更新
+BASIC = 1                                                          # 没有效果的状态，有的带着要解除的组
 NO_CRAFT, NO_ART, NO_ITEM, STUN, PETRIFY, CHAOS, BLIND, SLEEP, POISON, BURN, FREEZE, INTERRUPT = 1024, 1025, 1026, 1040, 1041, 1042, 1043, 1045, 1046, 1047, 1048, 1059
 FROZEN = (STUN, PETRIFY, SLEEP, FREEZE)                            # 不能行动
 HELPLESS = (*FROZEN, CHAOS)                                        # 必中；也不能自己操作
 OPEN = (STUN, SLEEP, CHAOS)                                        # 必暴击
 BREAKS = (*HELPLESS, NO_ART, INTERRUPT)                            # 打断咏唱（文本 76603）
 DOT = {POISON: "poison", BURN: "burn", FREEZE: "freeze"}           # 行动结束时扣血，比例在 rules/battle.json
-AILMENTS = (NO_CRAFT, NO_ART, NO_ITEM, STUN, PETRIFY, CHAOS, BLIND, SLEEP, POISON, BURN, FREEZE)
-FLAGS = {NO_ART: 1, NO_CRAFT: 2, NO_ITEM: 3, **{case: 5 for case in FROZEN}, CHAOS: 9}        # → RoleStatusFlag，客户端要 1–13 全给
+AILMENTS = (NO_CRAFT, NO_ART, NO_ITEM, STUN, PETRIFY, CHAOS, BLIND, SLEEP, POISON, BURN, FREEZE, M.TAUNT)
+FLAGS = {NO_ART: 1, NO_CRAFT: 2, NO_ITEM: 3, **{case: 5 for case in FROZEN}, CHAOS: 9, M.UNDYING: 6, M.INVISIBLE: 11, M.TAUNT: 12}        # → RoleStatusFlag，客户端要 1–13 全给
 _PAIRS = [*enumerate((2, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 19), 256), *enumerate((16, 18, 20, 21), 336)]
 CHANGES = {2 * half + down: (attr, -1 if down else 1) for half, attr in _PAIRS for down in (0, 1)}      # 能力值增减：case → (属性, 正负)
+SHIFTS = {**{first + 2 * e + down: ((base + 1 + e,), -1 if down else 1) for first, base in ((542, D.ELEMENT), (680, D.EP_COST)) for e in range(7) for down in (0, 1)},
+          **{first + down: (tuple(range(base + 1, base + 8)), -1 if down else 1) for first, base in ((556, D.ELEMENT), (1060, D.EP_COST)) for down in (0, 1)},
+          **{first + down: ((attr,), -1 if down else 1) for first, attr in ((694, D.CP_COST), (696, D.CP_COST_POINT), (698, 22), (700, 23), (702, D.DAMAGE_RATE), (704, D.DAMAGE_POINT), (706, D.REDUCE_RATE), (708, D.REDUCE_POINT))
+             for down in (0, 1)}}                                  # 率和消耗的增减：case → (哪些属性, 正负)。百分比和点数一样直接加，没有上限
+WORSE_UP = (*range(542, 558), *range(680, 698), 1060, 1061)        # 这些是越高越坏
 RATES = range(15, 22)                                              # 命中、回避、暴击这几个本身就是率，百分比直接加
 CAPS = {4: 100, 19: 75, **{a: 50 for a in (6, 7, 8, 9, 10, 12, 13)}}                          # 客户端 ATTR_CAP_PERCENT：一个来源最多加减百分之几
 TOTAL_CAP = 100                                                    # 各来源合计
-HARMFUL = {*AILMENTS, INTERRUPT, *E.LOSSES, E.DEATH, E.FIXED, *(case for case, (_, sign) in CHANGES.items() if sign < 0)}
+ATTACHED = {*AILMENTS, *CHANGES, *SHIFTS, *M.CASES}                 # 会留在身上的
+HARMFUL = {*AILMENTS, INTERRUPT, *E.LOSSES, E.DEATH, E.FIXED, *M.HARMFUL, *(case for case, (_, sign) in CHANGES.items() if sign < 0),
+           *(case for case, (_, sign) in SHIFTS.items() if (sign > 0) == (case in WORSE_UP))}
+LATER = {1044: "撤退（W4b）", 1282: "宝箱奖励（W5）", 1283: "撤退（W4b）", 1284: "撤退（W4b）", 4102: "地城士气"}      # 技能表里有、还没做的
 RESIST_GROUPS = {200000: tuple(case for case, (_, sign) in CHANGES.items() if sign < 0), 199999: (E.GAIN_DELAY,), 200001: (E.DEATH,)}
 # ↑ 抗性表里代表一类的编号：能力低下、遅延、即死；其余编号就是那个状态
-WORDS = {NO_CRAFT: "封技", NO_ART: "封魔", STUN: "気絶", PETRIFY: "石化", CHAOS: "混乱", BLIND: "暗闇", SLEEP: "睡眠", POISON: "毒", BURN: "炎傷", FREEZE: "凍結", INTERRUPT: "駆動解除", E.DEATH: "戦闘不能"}
-EFFECT_WORDS = {E.GAIN_DELAY: "遅延", E.LOSE_CP: "CP", E.LOSE_EP: "EP"}
+WORDS = {NO_CRAFT: "封技", NO_ART: "封魔", STUN: "気絶", PETRIFY: "石化", CHAOS: "混乱", BLIND: "暗闇", SLEEP: "睡眠", POISON: "毒", BURN: "炎傷", FREEZE: "凍結", INTERRUPT: "駆動解除", E.DEATH: "戦闘不能", M.TAUNT: "挑発"}
+EFFECT_WORDS = {E.GAIN_DELAY: "遅延", E.LOSE_CP: "CP", E.LOSE_EP: "EP", 712: "崩し", 707: "被ダメージ", 696: "CP消費", **dict.fromkeys(M.SHIELDS, "領域|防御|反射|シールド|障壁")}
 ATTR_WORDS = {2: "HP", 4: "EP", 6: "STR", 7: "DEF", 8: "ATS", 9: "ADF", 10: "SPD", 11: "MOV", 12: "DEX", 13: "AGL", 14: "RNG", 15: "命中", 16: "命中", 17: "回避", 18: "回避",
               19: "クリティカル", 20: "クリティカル", 21: "クリティカル"}
 CURE_ALL, CURE_DECREASES, CURE = 10111, 10112, range(10101, 10111)  # 解除用的状态：全部异常、全部能力低下、10000 + 那种异常的编号。技能说明对出来的
 NUMBER = r"(\d+)[%％]の?確率|確率は?(\d+)[%％]"
 NO_TEXT = (0, 20000)                                               # 文本编号没填、填了空文本
+log = logging.getLogger(__name__)
 
 
 # ---- 技能附加的状态 ----
 def adds(design, skill):
-    """技能附加的状态 [{"id", "case", "params", "chance", "bonus", "without", "cures"}]，没做的不列。chance：数字或 rules 里的键，bonus：等级加成；without：附加时一起解除哪些（group_rows 的行）；cures：不附加，只解除这些 case。"""
+    """技能附加的状态 [{"id", "case", "params", "chance", "bonus", "without", "cures", "cap", "bound", "harmful"}]，没做的不列。chance：数字或 rules 里的键，bonus：等级加成；without：附加时一起解除哪些（group_rows 的行）；
+    cures：不附加，只解除这些 case；cap：能用几次；bound：跟着哪个护盾状态一起没（「領域」那样，几条不限回合的和有次数的护盾一起给）；harmful：坏的给对方，好的给自己人。"""
     out = []
     for n in range(1, 13):
         row = design.row("status", skill["_add%d" % n]) if skill.get("_add%d" % n) else None
         cures = _cured(design, row["_id"]) if row else ()
         if cures:
-            out.append({"id": row["_id"], "case": row["_case"], "params": [], "chance": 100, "bonus": 0, "without": [], "cures": cures})
+            out.append({"id": row["_id"], "case": row["_case"], "params": [], "chance": 100, "bonus": 0, "without": [], "cures": cures, "cap": 0, "bound": 0, "harmful": False})
             continue
-        if not row or row["_case"] not in CHANGES and row["_case"] not in (*AILMENTS, INTERRUPT, *E.INSTANT):
+        if not row:
+            continue
+        case, without = row["_case"], _members(group_rows(design), row["_excludingGroupId"]) if row["_excludingGroupId"] else []
+        dispel = case == BASIC and without and not row["_event"]
+        if not dispel and case not in ATTACHED and case not in (INTERRUPT, *E.INSTANT):
+            if case != BASIC:
+                log.info("技能 %d 的状态 %d 没有附加：%s", skill["_id"], row["_id"], LATER.get(case, "case %d 不认识" % case))
             continue
         params = skill["_add%d_param" % n] if skill["_add%d_replace" % n] else row["_caseParams"]
-        if row["_case"] in (INTERRUPT, *E.INSTANT) or params[0] >= 0:
-            group, (percent, bonus) = row["_excludingGroupId"], _odds(design, skill, row["_case"])
-            out.append({"id": row["_id"], "case": row["_case"], "params": list(params), "chance": percent, "bonus": bonus,
-                        "without": _members(group_rows(design), group) if group else [], "cures": ()})
+        if dispel or case in (INTERRUPT, M.PIERCE, *E.INSTANT) or params[0] >= 0:
+            percent, bonus = _odds(design, skill, case)
+            out.append({"id": row["_id"], "case": case, "params": list(params), "chance": percent, "bonus": bonus, "without": without, "cures": (),
+                        "cap": row["_eventCounterCap"] if case in M.COUNTED else 0, "bound": 0, "harmful": _strips(design, without) if dispel else harmful(case, params)})
+    shield = next((a for a in out if a["case"] in M.SHIELDS and a["cap"]), None)
+    if shield:
+        for a in out:
+            if a is not shield and a["case"] in ATTACHED and a["case"] not in M.COUNTED and not a["params"][0]:
+                a["bound"] = shield["id"]
+        out.sort(key=lambda a: a is not shield)                    # 护盾先附加，没中的话跟着它的也不给
     return out
+
+
+def harmful(case, params):
+    """是不是坏的状态；增减写成负数的反过来。"""
+    at = 2 if case in SHIFTS else M.VALUE_AT.get(case)
+    return (case in HARMFUL) != (at is not None and params[at] < 0)
+
+
+def _strips(design, members):
+    """解除一组状态：组里好的不比坏的少，就是用来对付敌人的。"""
+    cases = [row["_statusCase"] or (design.row("status", row["_statusId"]) or {"_case": BASIC})["_case"] for row in members]
+    return 2 * sum(case in HARMFUL for case in cases) <= sum(case in ATTACHED for case in cases)
 
 
 def _cured(design, sid):
@@ -74,14 +111,14 @@ def chance(notes, case):
 
 def _said(text, case):
     drop = case not in WORDS                                       # 能力低下、遅延等隔着「、」就不归前面的「確率で」管，异常和即死归
-    word = _word(case)
+    word = _word(case) or ""
     if case == E.DEATH:
         text = text.replace("即死", word)
     for clause in re.split(r"[・\n。](?![^「]*」)" + ("|、(?![^「]*」)" if drop else ""), text) if word else ():
-        at = clause.find(word)
-        if at >= 0:
+        at = re.search(word, clause)
+        if at:
             found = list(re.finditer(NUMBER + "|(高)?確率", clause))
-            before = [m for m in found if m.start() < at]
+            before = [m for m in found if m.start() < at.start()]
             hit = before[-1] if before else found[0] if found and not drop else None
             if not hit:
                 return 100
@@ -97,7 +134,7 @@ def by_level(text, case):
     """说明三写的这一级：(概率, 加成)，没写的是 None、0。点了名的只管那一种，「追加効果の発生確率+N%」这样没点名的管全部。"""
     word = _word(case)
     parts = [x for x in re.split(r"[、・\n。]", text) if "確率" in x]
-    mine = [x for x in parts if word and word in x] or [x for x in parts if "「" not in x and not any(w in x for w in (*WORDS.values(), *ATTR_WORDS.values()))]
+    mine = [x for x in parts if word and re.search(word, x)] or [x for x in parts if "「" not in x and not any(w in x for w in (*WORDS.values(), *ATTR_WORDS.values()))]
     for part in mine:
         fixed, more = re.search(NUMBER, part), re.search(r"確率[^+＋]*[+＋](\d+)[%％]", part)
         if fixed or more:
@@ -166,9 +203,12 @@ def lands(add, target, rules, roll):
 
 
 # ---- 加上、去掉、过一回合。返回演出用的变化 [(ADDED / REMOVED / UPDATED, 状态)] ----
-def attach(unit, add):
+def attach(unit, add, src=None):
+    """src：谁加的（Order）。"""
     if add["cures"]:
         return remove(unit, lambda s: s["case"] in add["cures"])
+    if add["bound"] and not any(s["id"] == add["bound"] for s in unit["status"]):
+        return []
     if add["case"] in BREAKS:
         unit["spelling"] = None
     if add["case"] == INTERRUPT:
@@ -179,7 +219,9 @@ def attach(unit, add):
             any(row[k] for k in ("_statusId", "_statusCase")) and row["_statusId"] in (0, s["id"]) and row["_statusCase"] in (0, s["case"]) for row in add["without"])
 
     out = remove(unit, replaced)
-    status = {"id": add["id"], "case": add["case"], "params": add["params"], "tick": 0}
+    if add["case"] == BASIC:                                       # 只解除，自己不留下
+        return out
+    status = {"id": add["id"], "case": add["case"], "params": add["params"], "tick": 0, "used": 0, "cap": add["cap"], "bound": add["bound"], "src": src}
     unit["status"].append(status)
     refresh(unit)
     return [*out, (ADDED, status)]
@@ -188,9 +230,16 @@ def attach(unit, add):
 def remove(unit, which=lambda s: True):
     gone = [s for s in unit["status"] if which(s)]
     if gone:
-        unit["status"] = [s for s in unit["status"] if not which(s)]
+        gone += [s for s in unit["status"] if s["bound"] and any(s["bound"] == g["id"] for g in gone) and not any(s is g for g in gone)]
+        unit["status"] = [s for s in unit["status"] if not any(s is g for g in gone)]
         refresh(unit)
     return [(REMOVED, s) for s in gone]
+
+
+def use(unit, status):
+    """用掉一次，次数到了就解除。"""
+    status["used"] += 1
+    return remove(unit, lambda s: s is status) if status["used"] == status["cap"] else [(USED, status)]
 
 
 def tick(unit, skip=()):
@@ -203,7 +252,7 @@ def tick(unit, skip=()):
 
 def shown(status):
     """客户端的 Status。"""
-    return {"id": status["id"], "case_params": status["params"], "tick_counter": status["tick"], "event_counter": 0}
+    return {"id": status["id"], "case_params": status["params"], "tick_counter": status["tick"], "event_counter": status["used"]}
 
 
 # ---- 效果 ----
@@ -217,7 +266,7 @@ def banned(unit, art):
 
 
 def refresh(unit):
-    """重算能力值：百分比按 bare 算，一个来源不超过 CAPS、合计不超过 ±100%，再加固定值。血量、EP 超过新上限的截掉。"""
+    """重算能力值：百分比按 bare 算，一个来源不超过 CAPS、合计不超过 ±100%，再加固定值和 SHIFTS。血量、EP 超过新上限的截掉。"""
     percent, points = {}, {}
     for s in unit["status"]:
         if s["case"] in CHANGES:
@@ -225,6 +274,9 @@ def refresh(unit):
             kind, value = s["params"][1:3]
             book = percent if kind == PERCENT else points
             book[attr] = book.get(attr, 0) + sign * (min(value, CAPS.get(attr, value)) if kind == PERCENT else value)
+        elif s["case"] in SHIFTS:
+            attrs, sign = SHIFTS[s["case"]]
+            points.update({attr: points.get(attr, 0) + sign * s["params"][2] for attr in attrs})
     unit["attrs"] = dict(unit["raw"])
     for attr in {*percent, *points}:
         rate = max(-TOTAL_CAP, min(TOTAL_CAP, percent.get(attr, 0))) if attr not in RATES else percent.get(attr, 0)
@@ -256,7 +308,8 @@ def _blindness(params):
 
 
 def critical_rate(me, foe, rules):
-    return 100 if has(foe, *OPEN) else D.critical_rate(me, rules)
+    """隐身时出手必暴击（wiki）。"""
+    return 100 if has(foe, *OPEN) or has(me, M.INVISIBLE) else D.critical_rate(me, rules)
 
 
 def losses(unit, rules):

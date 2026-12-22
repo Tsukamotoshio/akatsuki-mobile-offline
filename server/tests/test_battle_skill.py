@@ -161,7 +161,7 @@ def test_art_is_paid_on_release_and_does_not_move():
     act.spell(B.ART, (12, 5))
     me = fight["units"][0]
     assert [m[0] for m in sent] == [205, 225, 226] and sent[0][1] == [0] and json.loads(sent[0][2][0])["target_battle_order"] == 2
-    assert me["ep"] == 100 and me["spelling"] == {"skill": B.ART, "target": 1, "ally": False, "fallen": False}
+    assert me["ep"] == 100 and me["spelling"] == {"skill": B.ART, "target": 1, "ally": False, "fallen": False, "cost": 20}
     fight["line"].sort(key=lambda x: x[0])
     act.attack([1], B.NEAR, (12, 5))                                # 发动用的是咏唱的技能，不看客户端给的号
     assert me["ep"] == 80 and me["pos"] == [5, 5] and me["spelling"] is None and fight["units"][1]["hp"] < 1000

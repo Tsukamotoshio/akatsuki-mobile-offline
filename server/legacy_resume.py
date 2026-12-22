@@ -128,7 +128,8 @@ def fight_units(conn, fight):
         changed = {str(a): v for a, v in u["attrs"].items() if v != u["raw"].get(a)}
         base = {**base, "attribute": {**(base.get("attribute") or {}), **changed}}
         out.append(RS.unit(conn.state, order, base, RS.PLAYER if ours else RS.ENEMY, order in there, u["hp"], ep=u["ep"], cp=u["cp"],
-                           max_hp=u["attrs"][ST.MAX_HP], max_ep=u["attrs"][ST.MAX_EP], spelling=u["spelling"], flags=STATUS.flags(u)))
+                           max_hp=u["attrs"][ST.MAX_HP], max_ep=u["attrs"][ST.MAX_EP], spelling=u["spelling"], flags=STATUS.flags(u),
+                           tarry=[(*divmod(key, 100), rate) for key, rate in u["rates"].items()]))
     return out
 
 

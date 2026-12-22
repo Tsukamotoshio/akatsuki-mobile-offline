@@ -15,7 +15,8 @@ import math
 START_BATTLE, END_BATTLE, ATTACK, RETREAT, SPELL, MOVE, WAIT, END_REWARD, START_TURN, CONTINUE = 201, 202, 203, 204, 205, 206, 207, 209, 211, 212
 SBREAK = 210
 RETARGET, SINGLE_RETREAT, OPENING, CHANGE, ATTR_UPDATE, POLLING, END_TURN = 215, 217, 218, 222, 224, 225, 226
-FLAGS, APPEND, REMOVE, TICK = 213, 513, 514, 515                    # 后三个是状态模块的
+FLAGS, SKILL_TARRY, SPELL_TARRY, APPEND, REMOVE, TICK, USE = 213, 219, 220, 513, 514, 515, 516      # 后四个是状态模块的
+CANNOT = ("5", "9", "12")                                          # 不能行动、混乱、挑発：不给菜单，直接要 111
 OPENS_ACTION = (ATTACK, RETREAT, SPELL, MOVE, WAIT)                # 这几个只开一手，等 226 才进命令队列
 ACTIONS = (ATTACK, SPELL, MOVE, WAIT, SINGLE_RETREAT)              # AI 状态认的行动
 SILENT = (RETREAT, SPELL, MOVE, WAIT)                              # 只演 225 的 strs[1]
@@ -41,14 +42,15 @@ class Unit:
         self.order, self.side, self.hp, self.spd = order, side, hp, spd
         self.dead = False
         self.spelling = None                                       # RoleData.spellingInfo
-        self.flags = {}
+        self.flags, self.attrs = {}, {}                            # attrs：224 给过的能力值
+        self.rates = {}                                            # {(219 / 220, 键): 延迟率}
         self.ep = self.cp = None                                   # 消息里给过才知道
         self.area = None                                           # 正在咏唱：{"skill", "point" 或 "target"}
 
 
 class Client:
     """team：[(hp, spd)]，先发在前；bench：替补人数（占 Order，不进场）。
-    mob(role, lv) → (hp, spd)；skill(id) → {"delay", "spell_delay", "affected", "select_map"}，没有返回 None；bonus_case(id) → at_bonus._case；
+    mob(role, lv) → (hp, spd)；skill(id) → {"delay", "spell_delay", "affected", "select_map", "type", "element"}，没有返回 None；bonus_case(id) → at_bonus._case；
     known(Order) → 开战时预载了的技能，None 就不查。"""
 
     def __init__(self, server, team, bench, mob, skill, bonus_case=lambda i: 0, known=None, case=lambda i: i):
@@ -61,7 +63,7 @@ class Client:
         self.sbreak = None                                         # 210 的回答
         self.segments, self.left = [], 0
         self.resyncs, self.turns, self.log = [], 0, []
-        self.pools, self.icons = {}, {}                            # 状态池 {uid: {状态: 剩下的数}}；演出过的图标 {Order: 同样}
+        self.pools, self.icons = {}, {}                            # 状态池 {uid: {状态: [剩下的回合, 用了几次]}}；演出过的图标 {Order: 同样}
 
     # ---- 收发 ----
     def send(self, cmd, ints=(), strs=()):
@@ -108,10 +110,13 @@ class Client:
             self.sbreak = ints[0] == 1
         elif cmd == RETARGET:
             self._unit(ints[0]).spelling = self._spelling(strs[0])
-        elif cmd == ATTR_UPDATE and ints[1] == SPD_ATTR:
-            self._unit(ints[0]).spd = int(ints[2])
-        elif cmd == ATTR_UPDATE and ints[1] == EP_ATTR:
-            self._unit(ints[0]).ep = int(ints[2])
+        elif cmd == ATTR_UPDATE:
+            unit = self._unit(ints[0])
+            if ints[1] == SPD_ATTR:
+                unit.spd = int(ints[2])
+            elif ints[1] == EP_ATTR:
+                unit.ep = int(ints[2])
+            unit.attrs[ints[1]] = ints[2]
         elif cmd == FLAGS:
             flags = json.loads(strs[0])
             if set(flags) != {str(i) for i in range(1, 14)}:
@@ -123,13 +128,17 @@ class Client:
         elif cmd == REMOVE:
             self.pools.get(strs[0], {}).pop(ints[0], None)
         elif cmd == TICK and ints[0] in self.pools.get(strs[0], {}):
-            self.pools[strs[0]][ints[0]] -= 1
+            self.pools[strs[0]][ints[0]][0] -= 1
+        elif cmd == USE and ints[0] in self.pools.get(strs[0], {}):
+            self.pools[strs[0]][ints[0]][1] += 1
+        elif cmd in (SKILL_TARRY, SPELL_TARRY):
+            self._unit(ints[0]).rates[cmd, ints[1]] = ints[2]
         elif cmd in (CONTINUE, CHANGE):
             raise NotImplementedError("客户端模型还没有 %d" % cmd)
 
     @staticmethod
     def _left(status):
-        return status["case_params"][0] - status["tick_counter"]
+        return [status["case_params"][0] - status["tick_counter"], status["event_counter"]]
 
     def _icons(self, order, changes):
         icons = self.icons.setdefault(int(order), {})
@@ -213,7 +222,7 @@ class Client:
             unit = sbreak
         if unit.area is not None:
             cmd = self._cast(unit)
-        elif unit.side == ENEMY or auto or choose is None:
+        elif unit.side == ENEMY or auto or choose is None or any(unit.flags.get(f) for f in CANNOT):
             self.send(111, [auto])
             cmd = self._wait(*ACTIONS)
         else:
@@ -295,6 +304,11 @@ class Client:
         bonus = self.previous_bonus or self.bonuses[0]
         return 0 if self.bonus_case(bonus["id"]) == RUSH else tarry
 
+    @staticmethod
+    def _rated(unit, cmd, key, tarry):
+        """技能的延迟率、咏唱的延迟率。"""
+        return tarry * unit.rates.get((cmd, key), 100) // 100
+
     def _perform(self, cmd):
         """命令里的演出逐条执行（时间轴先于伤害）。"""
         kind = cmd["cmd"]
@@ -312,7 +326,7 @@ class Client:
             if kind == ATTACK:
                 hit = [int(o) for o, a in info["attackees_info"].items() if a.get("is_delay")] if skill["affected"] else []
                 if info.get("is_main_skill"):
-                    self._advance(self._tarry(skill["delay"]), hit, skill["affected"])
+                    self._advance(self._tarry(self._rated(self.first, SKILL_TARRY, skill.get("type", 0) * 10 + skill.get("element", 0), skill["delay"])), hit, skill["affected"])
                 elif hit:
                     self._shift(hit, skill["affected"])
             self._apply(info)
@@ -376,7 +390,7 @@ class Client:
         if not skill["select_map"] and point:
             raise Hang("技能 %s 选单位，SpellingInfo 给了 target_point" % info["skill_id"])
         unit.area = {"skill": info["skill_id"], "point": (point["x"], point["y"])} if point else {"skill": info["skill_id"], "target": self._unit(target).order}
-        self._advance(self._tarry(skill["spell_delay"]))
+        self._advance(self._tarry(self._rated(unit, SPELL_TARRY, skill.get("element", 0), skill["spell_delay"])))
 
     def _settle(self, unit, cmd):
         """DeathPerform + DeathCheck：换法术区域的目标、移除倒下的单位、和服务器的时间轴对账。"""

@@ -1,6 +1,6 @@
 """一回合：客户端的一条战斗请求 → 要回的消息。消息的种类和顺序见 docs/mobile/07 第 9 节「W0 结论」，回错一条客户端就停住。
 
-做了开场、普攻、クラフト、アーツ的咏唱和发动、S クラフト、移动、待机、倒下、胜负。附加的状态在 status.py，当场结算的效果在 effect.py。
+做了开场、普攻、クラフト、アーツ的咏唱和发动、S クラフト、移动、待机、倒下、胜负。附加的状态在 status.py，它们对伤害、护盾、延迟的影响在 modifier.py，当场结算的效果在 effect.py。
 """
 import json
 import logging
@@ -10,12 +10,13 @@ from . import ai
 from . import damage as D
 from . import effect as E
 from . import ground as G
+from . import modifier as M
 from . import skill as K
 from . import state as S
 from . import status as ST
 from . import timeline as T
 
-START_BATTLE, END_BATTLE, ATTACK, SPELL, MOVE, WAIT, SBREAK, START_TURN, FLAGS, RETARGET, OPENING, ATTR = 201, 202, 203, 205, 206, 207, 210, 211, 213, 215, 218, 224
+START_BATTLE, END_BATTLE, ATTACK, SPELL, MOVE, WAIT, SBREAK, START_TURN, FLAGS, RETARGET, OPENING, SKILL_TARRY, SPELL_TARRY, ATTR = 201, 202, 203, 205, 206, 207, 210, 211, 213, 215, 218, 219, 220, 224
 POLLING, END_TURN, SHOW_LOADING = 225, 226, 229
 POLLING_END = 4
 ROOM_MAKER = 1                                                     # 229：自己是房主，不是的话客户端当成旁观
@@ -23,6 +24,7 @@ MANUAL, HALF_AUTO, AUTO = 0, 1, 2                                  # BattleAiMod
 FLOATING = 100000                                                  # 没有动作的技能，行动结束的跳字用它演
 NO_BONUS = 2                                                       # at_bonus 表里没有效果的一格
 BONUS_SLOTS = 4
+MAX_BOUNCES = 20                                                   # 双方都能反射、又不限次数时，弹这么多下就算了
 log = logging.getLogger(__name__)
 
 
@@ -72,8 +74,9 @@ class Turn:
     def __init__(self, battle, skill, rules, rng, send, settle):
         self.battle, self.skill, self.rules, self.rng, self.send, self.settle = battle, skill, rules, rng, send, settle
         self.before = {o: (u["attrs"], ST.flags(u)) for o, u in battle["units"].items()}      # 客户端现在的能力值和标志
-        self.revived, self.delayed, self.floats = [], [], []       # 这一手扶起来的、推迟或提前的 Order；行动者自己的跳字
+        self.revived, self.delayed, self.floats = [], [], []       # 这一手扶起来的、推迟或提前的 Order；另外演的跳字 [(单位, attackees_info 的一项)]
         self.notes, self.fresh = [], []                            # 这一手的状态池消息；这一手加上的状态
+        self.saved = set()                                         # 这一手靠「戦闘不能回避」撑住的
 
     # ---- 不占回合的 ----
     def opening(self):
@@ -83,7 +86,21 @@ class Turn:
         if not self.battle["ready"]:                               # 重复的 109 只回应答
             self.battle["turns"] += 1
             self.battle["ready"] = True
+            self._rates()
         self.send(START_TURN, [], ["[]"])
+
+    def _rates(self, but=None):
+        """延迟率变了的告诉客户端。别人的在一手结束时发，客户端收尾时刷新招式，下一手的预览就对；行动者（but）的留到下一手开始，
+        这一手的行动条客户端收到 226 才按手里的率算，不能先变。普攻的预览客户端从不刷新，显示的总是原来的延迟。"""
+        for order, u in self.battle["units"].items():
+            if order == but:
+                continue
+            old, u["rates"] = u["rates"], M.rates(u)
+            for key in sorted({*old, *u["rates"]}):
+                rate = u["rates"].get(key, 100)
+                if rate != old.get(key, 100):
+                    kind = M.CAST if key >= M.CAST else M.TARRY
+                    self.send(SPELL_TARRY if kind == M.CAST else SKILL_TARRY, [order, key - kind, rate], [])
 
     # ---- 行动 ----
     def expects(self, order=None):
@@ -100,7 +117,7 @@ class Turn:
             anchor = None if skill["on_map"] else self._aimed(me, skill, at)
             cells = G.body(anchor["pos"], anchor["size"]) if anchor else {tuple(at)}
             to, _ = G.stand(me, cells, ai.reach(me, skill), self._steps(me))
-        self._strike(me, [units[o] for o in targets if o in units and K.allowed(me, units[o], skill["cast"])], skill, to, at)
+        self._strike(me, [units[o] for o in targets if o in units and K.allowed(me, units[o], skill["cast"])], skill, to, at, casting and casting.get("cost"))
 
     def spell(self, sid, at):
         """玩家开始咏唱。"""
@@ -111,7 +128,7 @@ class Turn:
     def sbreak(self, order):
         """S ブレイク：插到队首，马上轮到。客户端随时能发（这一手行动前、两手之间），不影响 ready。"""
         unit = self.battle["units"].get(order)
-        ok = bool(unit) and unit["side"] == S.PLAYER and unit["hp"] > 0 and unit["cp"] >= K.S_CRAFT_CP and not ST.has(unit, ST.NO_CRAFT, *ST.HELPLESS)
+        ok = bool(unit) and unit["side"] == S.PLAYER and unit["hp"] > 0 and unit["cp"] >= K.S_CRAFT_CP and not ST.has(unit, ST.NO_CRAFT, M.TAUNT, *ST.HELPLESS)
         if ok:
             unit["spelling"] = None                                # 客户端这时会收掉它的法术区域
             T.interrupt(self.battle["line"], order)
@@ -159,17 +176,21 @@ class Turn:
         self._finish(T.MOVE_TARRY, [])
 
     def _cast(self, me, skill, at, target):
-        """开始咏唱。EP 到发动时才扣：205 不带角色数据，而且被打断就不该花。"""
+        """开始咏唱。EP 到发动时才扣：205 不带角色数据，而且被打断就不该花。价钱按这时候的记下，咏唱当中消费率变了也不改（自定）。"""
         aim = {"point": list(at)} if skill["on_map"] else {"target": target}
-        me["spelling"] = {"skill": skill["_id"], **aim, "ally": not skill["cast"] & K.FOE, "fallen": bool(skill["select"] & K.TEAM_FALLEN)}
+        me["spelling"] = {"skill": skill["_id"], **aim, "ally": not skill["cast"] & K.FOE, "fallen": bool(skill["select"] & K.TEAM_FALLEN), "cost": K.cost(me, skill)[1]}
         self.send(SPELL, [me["order"]], [dump(spelling_info(me["spelling"]))])
-        self._finish(skill["_spellDelay"], [])
+        self._finish(M.cast_tarry(me, skill), [])
 
-    def _strike(self, me, targets, skill, to, at):
+    def _strike(self, me, targets, skill, to, at, price=None):
+        """price：咏唱开始时记下的价钱。"""
         me["pos"] = list(to)
-        if K.usable(me, skill):
-            key, amount = K.cost(me, skill)
-        else:                                                      # 客户端自己会锁按钮；不扣也不生效，但 203 必须回
+        key, amount = K.cost(me, skill)
+        if price is not None and key:
+            amount, ready = price, me[key] >= price
+        else:
+            ready = K.usable(me, skill)
+        if not ready:                                              # 客户端自己会锁按钮；不扣也不生效，但 203 必须回
             log.warning("Order %d 付不起技能 %d，这一手落空", me["order"], skill["_id"])
             key, amount, targets = None, 0, []
         boost = self.rules["scraft_full"] if K.is_scraft(skill) and me["cp"] == S.MAX_CP else 1
@@ -177,15 +198,18 @@ class Turn:
             S.change(me, **{key: -amount})
         paid = updates({str(me["order"]): {key: me[key]}} if key else None)
         shown = {str(u["order"]): self._hit(me, u, skill, boost) if self._hostile(me, u) else self._heal(me, u, skill) for u in targets}
-        struck = [u for u in targets if self._hostile(me, u) and shown[str(u["order"])]["is_hit"]]
+        hit = [u for u in targets if self._hostile(me, u) and shown[str(u["order"])]["is_hit"]]
+        struck = [u for u in hit if not shown[str(u["order"])].get("is_guard")]
         dealt = sum(x.pop("dealt", 0) for x in shown.values())
         gains = [x.pop("gain") for x in shown.values() if "gain" in x]
-        if gains and not K.is_scraft(skill):
-            S.change(me, cp=max(gains))
-        own = self._profit(me, struck, skill, dealt) if struck else []            # 跳字带着现值、后演，要在上面加完 CP 之后
+        own = self._use(me, M.of(me, M.INVISIBLE)) if hit else []                 # 打中了就现身
+        if me["hp"] > 0:                                           # 可能被反射打倒
+            if gains and not K.is_scraft(skill):
+                S.change(me, cp=max(gains))
+            own += self._profit(me, struck, skill, dealt) if struck else []
         self._knock(me, struck, skill, at, shown)
         self.send(ATTACK, [], [dump(point(to))])
-        self._finish(skill["_delay"], [{
+        self._finish(M.tarry(me, skill), [{
             "caster": [me["order"]], "skill": skill["_id"], "target": point(at), "is_opening": False, "is_main_skill": True,
             "total_damage": sum(x.get("diff_hp", 0) for x in shown.values()), "attackees_info": shown, "extra_status": {str(me["order"]): own} if own else {}, "cost_update": paid,
             "roles_data_update": updates({str(u["order"]): {k: u[k] for k in ("hp", "ep", "cp")} for u in (me, *targets)})}], skill["shift"])
@@ -201,24 +225,60 @@ class Turn:
         out, amount = {"is_hit": True, "status": []}, 0
         if skill["_power"]:
             critical, side = self.rng.random() * 100 < ST.critical_rate(me, foe, self.rules), D.affinity(me["element"], foe["element"])
-            amount = D.damage(me, foe, skill, self.rules, self.rng.uniform(-1, 1), critical, boost)
+            amount = M.damage(me, foe, skill, self.rules, self.rng.uniform(-1, 1), critical, boost)
             out.update(is_critical=critical, is_overcoming=side > 0, is_resistant=side < 0)
         amount += sum(E.fixed(me, add) for add in skill["adds"] if add["case"] == E.FIXED)
+        shield = M.shield(foe, M.is_magic(skill)) if amount else None
+        if shield:                                                 # 出手的一方一手只用掉对方一次，弹回来的另算；贯穿的也用掉
+            out["status"] += self._use(foe, [shield])
+            if self.rng.random() * 100 >= M.piercing(me, skill):
+                out["is_guard"] = True
+                if M.reflects(shield):
+                    self._reflect(me, foe, amount, out)
+                return out
         if amount:
             out["gain"] = self.rules["cp_big" if amount * 100 >= foe["attrs"][S.MAX_HP] * self.rules["cp_big_share"] else "cp"]
-            out["dealt"] = -S.change(foe, hp=-amount, cp=out["gain"])["hp"]
-            differ(out, hp=-amount)
+            out["dealt"] = self._hurt(foe, amount, out, cp=out["gain"])
             out["status"] += self._note(foe, ST.remove(foe, lambda s: s["case"] == ST.SLEEP))
             if foe["hp"] > 0 and ST.has(foe, ST.PETRIFY) and self._lands({"case": E.DEATH, "chance": "petrify_break", "bonus": 0}, foe):
-                differ(out, hp=S.change(foe, hp=-foe["hp"])["hp"])
+                self._hurt(foe, foe["hp"], out, back=False)
         if foe["hp"] > 0:
-            self._inflict(foe, skill, out)
+            self._inflict(me, foe, skill, out)
         return out
+
+    def _hurt(self, unit, amount, out, cp=0, back=True):
+        """掉血，记进 out。会倒下而有「戦闘不能回避」的留 1，同一手里再挨也一样、只用掉一次。back：挨打的一部分转成 HP。返回实际掉的血。"""
+        fatal, order = amount >= unit["hp"], unit["order"]
+        saved = M.of(unit, M.UNDYING)[:1] if fatal and order not in self.saved else []
+        self.saved |= {order for _ in saved}
+        lost = -S.change(unit, hp=1 - unit["hp"] if fatal and order in self.saved else -amount, cp=cp)["hp"]
+        differ(out, hp=-amount)
+        out["status"] += self._use(unit, saved)
+        if back and unit["hp"] > 0:
+            differ(out, hp=S.change(unit, hp=M.converted(unit, M.HURT_TO_HP, amount))["hp"])
+            out["status"] += self._use(unit, [s for s in M.of(unit, M.HURT_TO_HP) if s["cap"]])
+        return lost
+
+    def _reflect(self, me, foe, amount, out):
+        """反射回去的按魔法伤害打给出手的人（自定），防御、暴击不再算；对方也能反射就再弹回来。"""
+        outs = {me["order"]: {"is_hit": True, "status": []}, foe["order"]: out}
+        self.floats.append((me, outs[me["order"]]))
+        for bounce in range(MAX_BOUNCES):
+            hit = foe if bounce % 2 else me
+            shown, shield = outs[hit["order"]], M.shield(hit, True)
+            if not shield:
+                shown["is_guard"] = False
+                return self._hurt(hit, amount, shown)
+            shown["is_guard"] = True
+            shown["status"] += self._use(hit, [shield])
+            if not M.reflects(shield):
+                return None
+        return None
 
     def _lands(self, add, foe):
         return ST.lands(add, foe, self.rules, self.rng.random() * 100)
 
-    def _inflict(self, foe, skill, out):
+    def _inflict(self, me, foe, skill, out):
         """打中之后附加状态和效果，记进 out（attackees_info 里的一项）。"""
         casting = foe["spelling"]
         for add in skill["adds"]:
@@ -227,14 +287,16 @@ class Turn:
                 out["show_mob_info"] = True
             elif case in E.DELAYS and not out.get("is_delay"):
                 self._delay(foe, out, skill, self._lands(add, foe))
-            elif case == E.FIXED or case not in ST.HARMFUL or foe["hp"] <= 0 or not self._lands(add, foe):
+            elif case == E.FIXED or not add["harmful"] or foe["hp"] <= 0 or not self._lands(add, foe):
                 continue
             elif case == E.DEATH:
-                differ(out, hp=S.change(foe, hp=-foe["hp"])["hp"])
+                self._hurt(foe, foe["hp"], out, back=False)
+            elif case == E.LOSE_HP:
+                self._hurt(foe, E.amount(foe, "hp", *add["params"][:2]), out, back=False)
             elif case in E.RESOURCES:
                 differ(out, **E.resource(foe, add))
             else:
-                out["status"] += self._attach(foe, add)
+                out["status"] += self._attach(foe, add, me["order"])
         if casting and not foe["spelling"]:
             out["cancel_spell"] = True
 
@@ -245,18 +307,18 @@ class Turn:
             if not revive:
                 return out
             self.revived.append(ally["order"])
-            out["status"].append({"status_change": ST.ADDED, "status": ST.shown({**revive, "tick": 0})})      # 客户端看到它才把人扶起来；不进状态池
+            out["status"].append({"status_change": ST.ADDED, "status": ST.shown({**revive, "tick": 0, "used": 0})})      # 客户端看到它才把人扶起来；不进状态池
         if revive:
             differ(out, **E.revive(ally, revive))
         if skill["_power"]:
-            differ(out, **S.change(ally, hp=D.heal(me, skill, self.rules)))
+            differ(out, **S.change(ally, hp=M.heal(me, ally, skill, self.rules)))
         for add in skill["adds"]:
             if add["case"] in E.RESOURCES:
                 differ(out, **E.resource(ally, add, spare=True))
             elif add["case"] in E.DELAYS and not out.get("is_delay"):
                 self._delay(ally, out, skill, True)
-            elif add["case"] not in E.INSTANT:
-                out["status"] += self._attach(ally, add)
+            elif add["case"] not in E.INSTANT and (add["harmful"] or self._lands(add, ally)):
+                out["status"] += self._attach(ally, add, me["order"])
         return out
 
     def _delay(self, unit, out, skill, lands):
@@ -267,15 +329,16 @@ class Turn:
     def _profit(self, me, foes, skill, dealt):
         """打人的招式给施放者自己的：增益状态、资源、吸收。返回状态变化；资源的变化用跳字演。"""
         changes, gains = [], E.drain(me, foes, skill["adds"], dealt)
+        gains["hp"] += S.change(me, hp=M.converted(me, M.DAMAGE_TO_HP, dealt))["hp"]
         for add in skill["adds"]:
-            if add["case"] in ST.CHANGES and add["case"] not in ST.HARMFUL:
-                changes += self._attach(me, add)
-            elif add["case"] in E.GAINS:
+            if add["case"] in E.GAINS:
                 gains = {k: v + gains[k] for k, v in E.resource(me, add).items()}
+            elif add["case"] not in E.INSTANT and not add["harmful"] and (add["case"] != M.PIERCE or add["params"][0] > 0) and self._lands(add, me):
+                changes += self._attach(me, add, me["order"])
         if any(gains.values()):
             out = {"is_hit": True}
             differ(out, **gains)
-            self.floats.append(floating(me, out))
+            self.floats.append((me, out))
         return changes
 
     def _knock(self, me, struck, skill, at, shown):
@@ -290,17 +353,21 @@ class Turn:
                 foe["pos"] = list(to)
                 shown[str(foe["order"])]["new_position"] = point(to)
 
-    def _attach(self, unit, add):
-        changes = ST.attach(unit, add)
+    def _attach(self, unit, add, src):
+        """回合数是负的贯穿只管那一招，不留在身上。"""
+        changes = ST.attach(unit, add, src) if add["case"] != M.PIERCE or add["params"][0] >= 0 else []
         self.fresh += [s for what, s in changes if what == ST.ADDED]
         return self._note(unit, changes)
+
+    def _use(self, unit, statuses):
+        return [shown for s in statuses for shown in self._note(unit, ST.use(unit, s))]
 
     def _note(self, unit, changes):
         """状态变化 → 演出里的 StatusData；状态池的消息先记着，225 之后发。"""
         for what, s in changes:
             text = dump({"uid": unit["uid"], "status": ST.shown(s)}) if what == ST.ADDED else unit["uid"]
-            self.notes.append(({ST.ADDED: ST.APPEND, ST.REMOVED: ST.REMOVE, ST.UPDATED: ST.TICK}[what], [] if what == ST.ADDED else [s["id"]], [text]))
-        return [{"status_change": what, "status": ST.shown(s)} for what, s in changes]
+            self.notes.append(({ST.ADDED: ST.APPEND, ST.REMOVED: ST.REMOVE, ST.UPDATED: ST.TICK, ST.USED: ST.USE}[what], [] if what == ST.ADDED else [s["id"]], [text]))
+        return [{"status_change": ST.UPDATED if what == ST.USED else what, "status": ST.shown(s)} for what, s in changes]
 
     def _tick(self, me):
         """自己的一手结束：毒、炎傷、凍結扣血，状态过一回合。返回 225 的 strs[1]。"""
@@ -333,7 +400,7 @@ class Turn:
         battle = self.battle
         battle["ready"], battle["sbreak"] = False, None
         me, won = S.current(battle), S.winner(battle)
-        ticks = self.floats + ([] if won else self._tick(me))
+        ticks = [floating(u, out) for u, out in self.floats] + ([] if won or me["hp"] <= 0 else self._tick(me))      # 跳字带着现值，最后才拼
         for u in battle["units"].values():                         # 倒下的、打完的不留状态：客户端的状态池跨场保留
             if won or u["hp"] <= 0:
                 self._note(u, ST.remove(u))
@@ -341,6 +408,7 @@ class Turn:
         for note in self.notes:
             self.send(*note)
         self._sync()
+        self._rates(me["order"])
         for order in self.revived:
             T.revive(battle["line"], order, battle["units"][order]["attrs"][S.SPD])
         T.act(battle["line"], tarry, me["attrs"][S.SPD], self.delayed, shift)

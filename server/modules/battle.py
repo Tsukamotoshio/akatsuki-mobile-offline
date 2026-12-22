@@ -13,7 +13,7 @@ from ..proto import MODULES
 from ..services.battle import damage, start, turn
 from ..services.battle import skill as K
 from ..services.battle.hero import Heroes
-from ..services.battle.status import APPEND, REMOVE, TICK
+from ..services.battle.status import APPEND, REMOVE, TICK, USE
 from ..services.craft import Crafts
 from ..services.role_data import RoleData
 
@@ -29,7 +29,7 @@ def fighting(session):
 
 def sender(ctx):
     def send(cmd, ints, strs):
-        if cmd in (APPEND, REMOVE, TICK):                          # 状态池归另一个模块，参数在 u32
+        if cmd in (APPEND, REMOVE, TICK, USE):                          # 状态池归另一个模块，参数在 u32
             ctx.send(C_STATUS, u32=[[cmd], ints], strs=[strs])
         else:
             ctx.send(C_BATTLE, u32=[[cmd], []], s32=[ints], strs=[strs])

@@ -15,8 +15,10 @@ from server.modules import battle as module                        # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import resume as RS                           # noqa: E402
 from server.services.battle import ai                             # noqa: E402
+from server.services.battle import damage as D                     # noqa: E402
 from server.services.battle import effect as E                     # noqa: E402
 from server.services.battle import ground as G                     # noqa: E402
+from server.services.battle import modifier as M                   # noqa: E402
 from server.services.battle import skill as K                     # noqa: E402
 from server.services.battle import start as BS                     # noqa: E402
 from server.services.battle import state as S                      # noqa: E402
@@ -54,6 +56,10 @@ def skill(sid, **more):
     return {**row, **more}
 
 
+PARAMS = {M.BY_TYPE: (0, 0, 25), M.BY_MAX_HP: (10, 0, 5), M.BY_LOST_HP: (10, 0, 5), 1062: (0, 0, 50), 1063: (0, 0, 50), M.PIERCE: (0, 50),
+          **{case: (0, 50) for case in (*M.ANY_TARRY, *M.CAST_TARRY)}, **{case: (50,) for case in (*M.ANY_CAST_TARRY, *M.HEALING, M.CRITICAL, M.OVERCOMING)}}      # 状态的参数，回合数后面的
+
+
 class Design:
     """role_target：1 选格子、3 自己和队友、9 敌人（和真表同号）。"""
     TARGETS = {ONE_FOE: (False, 9, 9, 1), FOES: (False, 9, 9, 2), FIELD: (True, 1, 9, 3), ALL_FOES: (False, 9, 9, 0), TEAM: (False, 3, 3, 2), ROW: (True, 1, 9, 10), REVIVAL: (False, 4, 4, 2)}
@@ -67,18 +73,19 @@ class Design:
         if table == "status":                                      # 编号就是 StatusCase；两回合，增减 25%
             if rid in E.INSTANT:
                 return {"_id": rid, "_case": rid, "_caseParams": [6, 50, 0, 0, 0, 0] if rid == E.FIXED else [15] if rid in E.DELAYS else [2, 25, 1, 0, 1, 20], "_excludingGroupId": 0}
-            return {"_id": rid, "_case": rid, "_caseParams": [2, 2, 25, 0, 0, 0], "_excludingGroupId": 0}
+            return {"_id": rid, "_case": rid, "_caseParams": [2, *PARAMS.get(rid, (2, 25)), 0, 0, 0], "_excludingGroupId": 0, "_eventCounterCap": 1 + rid % 2}
         return {"_flags": [bool(self.FLAGS[rid] >> i & 1) for i in range(9)]}
 
 
-CASES = sorted({*ST.AILMENTS, ST.INTERRUPT, *E.INSTANT, *(c for c in ST.CHANGES if c < 540)})
+CASES = sorted({*ST.ATTACHED, ST.INTERRUPT, *E.INSTANT})
 
 
-def fighter(side, rng, pos, order, size=0):
+def fighter(side, rng, pos, order, turn, size=0):
+    """turn：第几场，附加状态的招式轮着发，每种都有人会。"""
     attrs = {1: 0, 2: rng.randint(60, 400), 3: 100, 4: 100, 6: rng.randint(30, 80), 7: rng.randint(10, 60), 8: rng.randint(30, 80), 9: rng.randint(10, 60), 10: rng.randint(5, 150), 11: rng.choice((1, 3, 5) if side == S.PLAYER else (0, 1, 3, 5)),
              12: rng.randint(0, 40), 13: rng.randint(0, 40), 14: rng.choice((1, 2, 5))}
     return S.unit(side, "u%d" % order, 1, 1, attrs, pos, element=rng.randint(0, 7), atk=rng.choice((NEAR, FAR)), size=size,
-                  skills=rng.sample((CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE), rng.randint(0, 7)) + [ADDING + case for case in random.Random(attrs[2] * 97 + order).sample(CASES, 3)] + [ADDING + E.REVIVE] * (order == 1))
+                  skills=rng.sample((CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE), rng.randint(0, 7)) + [ADDING + CASES[(turn * 41 + order * 6 + i) % len(CASES)] for i in range(6)] + [ADDING + E.REVIVE] * (order == 1))
 
 
 class World:
@@ -89,21 +96,21 @@ class World:
         team, bench, foes = rng.randint(1, 4), rng.randint(0, 4), rng.randint(1, 5)
         cells = [(7, 10), (8, 12), (9, 10), (10, 13), (5, 15), (6, 15), (7, 15), (8, 15), (7, 4), (10, 5), (13, 8), (4, 7), (7, 7)]
         place = {str(o): {"position": {"x": 0, "y": 0}, "direction": 6} for o in range(16)}
-        ours = [fighter(S.PLAYER, rng, cells[o], o) for o in range(team + bench)]
-        mobs = [fighter(S.ENEMY, rng, cells[8 + i], team + bench + i, size=int(i == 0 and rng.random() < 0.3)) for i in range(foes)]
+        ours = [fighter(S.PLAYER, rng, cells[o], o, seed) for o in range(team + bench)]
+        mobs = [fighter(S.ENEMY, rng, cells[8 + i], team + bench + i, seed, size=int(i == 0 and rng.random() < 0.3)) for i in range(foes)]
         spec = {"roles": list(range(foes)), "uids": [u["uid"] for u in mobs], "lv": 1, "group": 1, "scene": 1}
         group = {"_plusCpPlayer": 50, "_plusCpEnemy": 25, "_combatState": 4}
         self.session = {module.FIGHT: BS.create(ours[:team], ours[team:], mobs, group, spec, place)}
         self.router, self.rng, self.over, self.opened = Router(), rng, [], False
         module.register(self.router, rng=rng, rules=RULES)
-        known = {o: {u["atk"], *u["skills"]} for o, u in self.fight["units"].items()}
+        self.known = known = {o: {u["atk"], *u["skills"]} for o, u in self.fight["units"].items()}
         self.client = Client(self, [(u["hp"], u["attrs"][S.SPD]) for u in ours[:team]], bench,
                              lambda role, lv: (mobs[role]["hp"], mobs[role]["attrs"][S.SPD]), self._skill, known=lambda o: known[o])
 
     @staticmethod
     def _skill(sid):
         row = K.load(Design(), sid)
-        return {"delay": row["_delay"], "spell_delay": row["_spellDelay"], "affected": row["shift"], "select_map": row["on_map"]}
+        return {"delay": row["_delay"], "spell_delay": row["_spellDelay"], "affected": row["shift"], "select_map": row["on_map"], "type": row["_type"], "element": row["_element"]}
 
     @property
     def fight(self):
@@ -150,20 +157,27 @@ class World:
         if kind == "skill" and usable:
             row = self.rng.choice(usable)
             flags = row["cast"] if row["on_map"] else row["select"]
-            at = tuple(self.rng.choice([u for u in S.on_field(self.fight) if K.allowed(me, u, flags)])["pos"])
+            aims = [u for u in S.on_field(self.fight) if K.allowed(me, u, flags) and (row["on_map"] or u["side"] == me["side"] or not ST.has(u, M.INVISIBLE))]
+            if not aims:
+                return ("wait",)
+            at = tuple(self.rng.choice(aims)["pos"])
             if ai.is_cast(row):
                 return "spell", row["_id"], at
             return "attack", [u["order"] for u in K.hits(me, S.on_field(self.fight), row, at)], row["_id"], at
         if kind == "attack":
-            foe = self.rng.choice(client.alive("enemy")).order
+            foes = [u.order for u in client.alive("enemy") if u.flags.get("11", 0) == 0]
+            if not foes:
+                return ("wait",)
+            foe = self.rng.choice(foes)
             return "attack", [foe], self.fight["units"][unit.order]["atk"], self.fight["units"][foe]["pos"]
         return ("move", (self.rng.randint(0, 16), self.rng.randint(0, 16))) if kind == "move" else ("wait",)
 
 
-def test_random_battles_never_hang():
+@pytest.mark.parametrize("part", range(4))
+def test_random_battles_never_hang(part):
     """手动（什么都随机点）、半自动、自动各三分之一。"""
     results, spelled, moved, broke = set(), 0, 0, 0
-    for seed in range(500):
+    for seed in range(part * 125, part * 125 + 125):
         world = World(seed)
         results.add(world.client.fight(auto=seed % 3, choose=world.choose, sbreak=world.sbreak))
         spelled += any(m[:2] == ("S", 205) for m in world.client.log)
@@ -171,32 +185,65 @@ def test_random_battles_never_hang():
         broke += any(m[:2] == ("S", 210) for m in world.client.log)
         assert world.client.resyncs == [] and len(world.over) == 1 and not world.fight
         assert world.client.win == (world.over == [S.PLAYER])
-    assert results == {True, False} and spelled > 100 and moved > 5 and broke > 10       # 咏唱、换目标、抢 S 都真的走到了
+    assert results == {True, False} and spelled > 25 and moved > 0 and broke > 2       # 咏唱、换目标、抢 S 都真的走到了
 
 
-def test_statuses_shown_to_the_client_match():
-    """图标、状态池、标志、能力值每一手之后都和服务器一致；打完状态池是空的。"""
-    seen, raised = set(), 0
-    for seed in range(150):
-        world = World(seed)
+def _matches(world):
+    """图标、状态池、标志、延迟率、资源和服务器一致。返回场上有哪些状态。"""
+    client, seen = world.client, set()
+    assert {o for o, u in world.fight["units"].items() if u["hp"] <= 0} == {o for o, u in client.units.items() if u.dead}
+    for o, u in world.fight["units"].items():
+        left = {s["id"]: [s["params"][0] - s["tick"], s["used"]] for s in u["status"]}
+        seen |= {s["case"] for s in u["status"]}
+        mine = client.units[o]
+        assert client.pools.get(u["uid"], {}) == left
+        assert mine.ep in (None, u["ep"]) and mine.cp in (None, u["cp"])
+        assert u["hp"] <= 0 or client.icons.get(o, {}) == left
+        assert (mine.flags or ST.flags(u)) == ST.flags(u) and mine.spd == u["attrs"][S.SPD]
+        assert {(M.TARRY if cmd == 219 else M.CAST) + key: rate for (cmd, key), rate in mine.rates.items() if rate != 100} == u["rates"]
+        assert all(value == D.value(u["attrs"], attr) for attr, value in mine.attrs.items() if attr not in (1, 3))
+        assert u["hp"] <= 0 or bool(mine.area) == bool(u["spelling"])
+    return seen
+
+
+@pytest.mark.parametrize("half", [0, 1])
+def test_statuses_shown_to_the_client_match(half):
+    """每一手之后都一致；打完状态池是空的。"""
+    raised = 0
+    for seed in range(half * 75, half * 75 + 75):
+        world, down = World(seed), set()
         client = world.client
         client.open()
-        down = set()
         while client.turn(auto=seed % 3, choose=world.choose):
-            now = {o for o, u in world.fight["units"].items() if u["hp"] <= 0}
-            raised += len(down - now)
-            down = now
-            assert down == {o for o, u in client.units.items() if u.dead}
-            for o, u in world.fight["units"].items():
-                left = {s["id"]: s["params"][0] - s["tick"] for s in u["status"]}
-                seen |= {s["case"] for s in u["status"]}
-                assert client.pools.get(u["uid"], {}) == left
-                assert client.units[o].ep in (None, u["ep"]) and client.units[o].cp in (None, u["cp"])
-                assert u["hp"] <= 0 or client.icons.get(o, {}) == left
-                assert (client.units[o].flags or ST.flags(u)) == ST.flags(u) and client.units[o].spd == u["attrs"][S.SPD]
-                assert u["hp"] <= 0 or bool(client.units[o].area) == bool(u["spelling"])
+            _matches(world)
+            now = {o for o, u in client.units.items() if u.dead}
+            raised, down = raised + len(down - now), now
         assert not any(client.pools.values()) and client.resyncs == []
-    assert seen == {*CASES} - {ST.INTERRUPT, *E.INSTANT} and raised > 5
+    assert raised > 5
+
+
+@pytest.mark.parametrize("case", sorted(ST.ATTACHED))
+def test_each_status_reaches_the_client(case):
+    """人人只会附加这种状态的一招，附上以后一直和服务器一致。"""
+    for seed in range(60):
+        world, seen = World(seed), False
+        for u in world.fight["units"].values():
+            u["skills"].append(ADDING + case)
+            world.known[u["order"]].add(ADDING + case)
+        me = next(u for u in world.fight["units"].values() if u["side"] == S.PLAYER)
+        world.client.open()
+
+        def choose(client, unit):
+            at = me if K.load(Design(), ADDING + case)["cast"] & K.TEAM else next(world.fight["units"][u.order] for u in client.alive("enemy"))
+            return "attack", [at["order"]], ADDING + case, tuple(at["pos"])
+
+        for _ in range(12):
+            if not world.client.turn(choose=choose):
+                break
+            seen |= case in _matches(world)
+        if seen:
+            return
+    raise AssertionError("一次都没附上")
 
 
 def test_health_shown_to_the_client_matches():
@@ -247,12 +294,14 @@ def test_resume_leaves_fallen_enemies_out_and_fallen_allies_in(monkeypatch):
     foes = [u for u in fight["units"].values() if u["side"] == S.ENEMY]
     team[0]["hp"] = foes[0]["hp"] = 0
     foes[-1]["spelling"] = {"skill": ART, "target": 0, "ally": False, "fallen": False}
+    team[0]["rates"] = {M.TARRY + 23: 50, M.CAST + 3: 180}
     team[-1]["spelling"] = {"skill": FIELD_ART, "point": [3, 4], "ally": False, "fallen": False}
     monkeypatch.setitem(sys.modules, "player_data", SimpleNamespace(battle_role_def=lambda conn, rid, uid: {"id": rid, "uid": uid, "level": 1}))
     units = LR.fight_units(SimpleNamespace(state={}), fight)
     assert [u["uid"] for u in units] == [u["uid"] for _, u in sorted(BS.members(fight).items())]
     shown = {u["uid"] for u in units if u["appear"]}
     assert shown == {u["uid"] for u in fight["units"].values()} - {foes[0]["uid"]}
+    assert (units[0]["skill_tarry_change"], units[0]["spelling_tarry_change"]) == ({"23": 50}, {"3": 180})
     assert units[0]["attribute"]["1"] == 0 and units[0]["attribute"]["2"] == team[0]["attrs"][S.MAX_HP]
     aims = [units[u["order"]]["spelling_info"] for u in (foes[-1], team[-1])]
     assert [(a["skill_id"], a["target_battle_order"], a["target_point"]) for a in aims] == [(ART, 1, None), (FIELD_ART, 0, {"x": 3, "y": 4})]

@@ -3,7 +3,7 @@
 battle：{"units": {Order: 单位}, "line": 行动顺序（timeline.py）}
 单位：{"order", "side"（player / enemy）, "uid", "role", "lv", "attrs"（RoleAttribute → 值）, "element", "size"（1 占 3×3）, "atk"（普攻的技能）, "skills"（会的其他技能）, "hp", "ep", "cp", "pos": [x, y], "spelling"（咏唱中：{"skill", "point" 或 "target", "ally", "fallen"}，否则 None；
   ally：对自己人用，fallen：能选倒下的单位，如复活魔法），
-  "raw" / "bare" / "status" / "resist"：没有状态时的能力值、百分比增减按它算的基础值、身上的状态、抗性，见 status.py}
+  "raw" / "bare" / "status" / "resist"：没有状态时的能力值、百分比增减按它算的基础值、身上的状态、抗性，见 status.py；"rates"：客户端现在按哪些延迟率算，见 modifier.rates}
 Order：我方先发从 0 起，替补只占号不进场，敌人接在替补后面。
 """
 from . import timeline as T
@@ -14,7 +14,7 @@ MAX_CP = 200
 
 
 def unit(side, uid, role, lv, attrs, pos, hp=None, ep=None, cp=0, element=0, size=0, atk=0, skills=(), bare=None, resist=None):
-    return {"side": side, "uid": uid, "role": role, "lv": lv, "attrs": dict(attrs), "raw": dict(attrs), "bare": dict(bare or attrs), "status": [], "resist": resist or {}, "pos": list(pos), "spelling": None, "element": element, "size": size, "atk": atk, "skills": list(skills),
+    return {"side": side, "uid": uid, "role": role, "lv": lv, "attrs": dict(attrs), "raw": dict(attrs), "bare": dict(bare or attrs), "status": [], "resist": resist or {}, "pos": list(pos), "spelling": None, "rates": {}, "element": element, "size": size, "atk": atk, "skills": list(skills),
             "hp": attrs[MAX_HP] if hp is None else hp, "ep": attrs[MAX_EP] if ep is None else ep, "cp": cp}
 
 

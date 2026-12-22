@@ -4,7 +4,9 @@
 范围照客户端 SkillAreaData、MapCircleArea、MapRectangleArea：单位占的格子有一格在里面就算打到。
 """
 import functools
+import math
 
+from . import damage as D
 from . import effect as E
 from . import state as S
 from . import status as ST
@@ -61,12 +63,18 @@ def is_scraft(skill):
 
 
 def cost(unit, skill):
-    """(资源, 数量)，不花东西是 (None, 0)。_costType：0 固定值，1 现有的百分比，2 上限的百分比。"""
+    """(资源, 数量)，不花东西是 (None, 0)。_costType：0 固定值，1 现有的百分比，2 上限的百分比。
+    消耗的增减照客户端 SkillInfo.ComputeCost：EP 按アーツ的属性，CP 不管 S クラフト。"""
     key = RESOURCE.get(skill["_expend"])
     if not key:
         return None, 0
     base = {0: 100, 1: unit[key], 2: {"cp": S.MAX_CP, "ep": unit["attrs"][S.MAX_EP], "hp": unit["attrs"][S.MAX_HP]}[key]}[skill["_costType"]]
-    return key, base * skill["_costBattle"] // 100
+    price, attrs = skill["_costBattle"], unit["attrs"]
+    if key == "ep" and skill["_element"]:
+        price = price * D.value(attrs, D.EP_COST + skill["_element"]) // 100
+    elif key == "cp" and not is_scraft(skill):
+        price = max(0, math.floor(price * D.value(attrs, D.CP_COST) / 100 + D.value(attrs, D.CP_COST_POINT)))
+    return key, base * price // 100
 
 
 def usable(unit, skill):

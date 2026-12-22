@@ -5,6 +5,7 @@
 import math
 
 from . import damage as D
+from . import modifier as M
 from . import state as S
 from .hero import PERCENT
 
@@ -27,6 +28,8 @@ def resource(unit, add, spare=False):
     """spare：扣 HP 时留 1（自己人的代价）。"""
     key, sign = RESOURCES[add["case"]]
     change = sign * amount(unit, key, *add["params"][:2])
+    if add["case"] == GAIN_HP:
+        change = M.received(unit, change)
     if spare and key == "hp":
         change = max(change, 1 - unit["hp"])
     return S.change(unit, **{key: change})
@@ -69,6 +72,6 @@ def healing(me, ally, skill, rules):
     limit = ally["attrs"][S.MAX_HP]
     if ally["hp"] <= 0:
         return limit if REVIVE in adds else 0
-    total = D.heal(me, skill, rules) if skill["_power"] else 0
-    total += sum(amount(ally, "hp", *adds[case]["params"][:2]) for case in (GAIN_HP, REVIVE) if case in adds)
+    total = M.heal(me, ally, skill, rules) if skill["_power"] else 0
+    total += M.received(ally, sum(amount(ally, "hp", *adds[case]["params"][:2]) for case in (GAIN_HP, REVIVE) if case in adds))
     return min(limit - ally["hp"], total)

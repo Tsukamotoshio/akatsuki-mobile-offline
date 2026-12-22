@@ -17,7 +17,7 @@ from server.tests.test_battle_skill import battle, turn, unit     # noqa: E402
 
 
 def add(case, *params, chance=100):
-    return {"id": case, "case": case, "params": [*params, 0, 0, 0, 0, 0, 0][:6], "chance": chance, "bonus": 0, "without": [], "cures": ()}
+    return {"id": case, "case": case, "params": [*params, 0, 0, 0, 0, 0, 0][:6], "chance": chance, "bonus": 0, "without": [], "cures": (), "cap": 0, "bound": 0, "harmful": ST.harmful(case, [*params, 0, 0, 0, 0])}
 
 
 def use(fight, targets, *adds, power=0, target=B.FOES, at=None, shift=0, knock=(None, 0), **rules):
@@ -200,7 +200,7 @@ def test_knock_from_the_table(note, direction, distance, expected):
 def test_shift_sums_like_the_client():
     class Design:
         def row(self, table, rid):
-            return {"_case": rid, "_caseParams": [7]}
+            return {"_id": rid, "_case": rid, "_caseParams": [7]}
     row = {"_add1": E.GAIN_DELAY, "_add1_replace": True, "_add1_param": [25], "_add2": E.LOSE_DELAY, "_add2_replace": False, "_add10": E.GAIN_DELAY, "_add10_replace": False}
     assert K._shift(Design(), row) == 18
 
