@@ -87,7 +87,7 @@ def test_guard():
     """打出去的都被挡住，对方的护盾不用掉；只管自己这一手。"""
     b = fight(slot(B.GUARD))
     foe = b["units"][1]
-    ST.attach(foe, {**N._plain(768, (0,)), "id": 9, "cap": 1}, 1)
+    ST.attach(foe, {**N.plain(768, (0,)), "id": 9, "cap": 1}, 1)
     out = hit(b)["1"]
     assert out["is_guard"] and foe["hp"] == 1000 and foe["status"][0]["used"] == 0
     assert hit(fight(B.EMPTY))["1"].get("is_guard") is None
@@ -118,7 +118,7 @@ def test_guard_stops_the_extra_hits(when):
     """触发的追加伤害也挡；对方挨打还手的不归这一格管。"""
     b = fight(slot(B.GUARD))
     me, foe = b["units"][0], b["units"][1]
-    extra = N._plain(E.EXTRA, (0, 100, 2, 0, 0, 0))
+    extra = N.plain(E.EXTRA, (0, 100, 2, 0, 0, 0))
     me["triggers"], foe["triggers"] = [Q.make(when, [(Q.FOE, extra)], guarded=True)], [Q.make(Q.HURT, [(Q.FOE, extra)], guarded=True)]
     hit(b)
     assert foe["hp"] == 1000 and me["hp"] < 1000

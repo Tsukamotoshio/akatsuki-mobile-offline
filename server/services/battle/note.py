@@ -531,7 +531,7 @@ def _numbers(design):
 
 
 def _carrier(design, name, key=""):
-    return _numbers(design).get(name) or _icon(design, ST.BASIC, key)
+    return _numbers(design).get(name) or icon(design, ST.BASIC, key)
 
 
 # ---- 用 status 表的哪一行显示 ----
@@ -549,7 +549,7 @@ def _icons(design):
     return {**plain, **out}
 
 
-def _icon(design, case, key):
+def icon(design, case, key):
     """同一种状态按 key 分散开，免得两个被动给的互相顶替。"""
     rows = _icons(design).get(case) or [0]
     return rows[zlib.crc32(key.encode()) % len(rows)]
@@ -569,18 +569,18 @@ def _add(design, effect, key):
         holds = [{**make(design, *x, "%s-%d" % (key, n)), "late": effect["name"] in _book(design)[3]} for n, x in enumerate(effect["holds"])]
         for add in (add for t in holds if t["when"] == Q.WHILE for _, add in t["gives"]):
             add["bound"] = add["bound"] or sid * (not add["params"][0])      # 看条件给的，状态没了也没
-        return {**_plain(ST.BASIC, effect["params"]), "id": sid, "keep": effect["keep"], "harmful": effect["to"] in (Q.FOE, Q.FOES), "holds": holds}
+        return {**plain(ST.BASIC, effect["params"]), "id": sid, "keep": effect["keep"], "harmful": effect["to"] in (Q.FOE, Q.FOES), "holds": holds}
     if effect["case"] in (E.RENEW, E.DISPEL):
-        return {**_plain(effect["case"], effect["params"]), "chance": effect["odds"], "of": _carrier(design, effect["of"])}
+        return {**plain(effect["case"], effect["params"]), "chance": effect["odds"], "of": _carrier(design, effect["of"])}
     case, cure = effect["case"], effect["case"] == "cure"
     immune = case in ("immune", "ban")
     case = ST.BASIC if cure or immune else case
     params = [*effect["params"], 0, 0, 0, 0, 0, 0][:6]
-    return {"id": 0 if case in (*E.INSTANT, *M.PERKS) and case != E.REVIVE or cure else _icon(design, case, key), "case": case, "params": params, "chance": effect["odds"], "bonus": 0, "without": [], "cures": effect["cases"] if cure else [], "cases": effect["cases"] if case == M.PIERCING else [], "cap": effect["cap"], "bound": 0,
+    return {"id": 0 if case in (*E.INSTANT, *M.PERKS) and case != E.REVIVE or cure else icon(design, case, key), "case": case, "params": params, "chance": effect["odds"], "bonus": 0, "without": [], "cures": effect["cases"] if cure else [], "cases": effect["cases"] if case == M.PIERCING else [], "cap": effect["cap"], "bound": 0,
             "blocks": [[0, c, 0] for c in effect["cases"]] if immune else [], "harmful": effect["case"] == "ban" if immune else not cure and ST.harmful(case, params), "stack": effect["stack"], "keep": effect["keep"]}
 
 
-def _plain(case, params):
+def plain(case, params):
     return {"id": 0, "case": case, "params": [*params, 0, 0, 0, 0, 0, 0][:6], "chance": 100, "bonus": 0, "without": [], "cures": [], "cap": 0, "bound": 0, "blocks": [], "harmful": False, "stack": 0, "keep": False}
 
 

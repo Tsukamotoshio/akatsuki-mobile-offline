@@ -12,7 +12,7 @@ from ..ids import C_BACKPACK, C_BATTLE, C_STATUS, S_BATTLE
 from ..proto import MODULES
 from ..services import bag
 from ..services import currency
-from ..services.battle import bonus, damage, note, passive, start, state, turn
+from ..services.battle import bonus, damage, final, note, passive, start, state, turn
 from ..services.battle import skill as K
 from ..services.battle.hero import Heroes
 from ..services.battle.status import APPEND, REMOVE, SYNC, TICK, USE
@@ -74,6 +74,8 @@ def prepare(ctx, waves, places, n, side):
         note.attach(design, battle, who, text, "rule-%d" % i, leaders)
     if "ai_skill" in spec:
         battle["ai_skill"] = spec["ai_skill"]
+    if "final" in spec:
+        final.arm(design, battle, spec["final"])
     rules = damage.load()
     battle["info"]["retreat_rate"] = rules["retreat"]
     battle["pool"] = bonus.pool(design, rules)

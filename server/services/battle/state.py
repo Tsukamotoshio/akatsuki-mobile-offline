@@ -3,7 +3,7 @@
 battle：{"units": {Order: 单位}, "line": 行动顺序（timeline.py）}
 单位：{"order", "side"（player / enemy）, "uid", "role", "lv", "attrs"（RoleAttribute → 值）, "element", "size"（1 占 3×3）, "atk"（普攻的技能）, "skills"（会的其他技能）, "passives"（带着的常驻加成，见 passive.py）, "counter"（反击的技能）, "opening" / "traits"（主石英的效果，见 master.py）, "triggers"（触发效果，见 trigger.py；开战时加上被动的）, "acted"（过了自己的几手）, "hp", "ep", "cp", "pos": [x, y], "spelling"（咏唱中：{"skill", "point" 或 "target", "ally", "fallen"}，否则 None；
   ally：对自己人用，fallen：能选倒下的单位，如复活魔法），
-  "raw" / "bare" / "status" / "resist"：没有状态时的能力值、百分比增减按它算的基础值、身上的状态、抗性，见 status.py；"table"：敌人按角色表算的能力值，关卡规则改过的和 raw 不一样，客户端开场只知道这个；"rates"：客户端现在按哪些延迟率算，见 modifier.rates}
+  "raw" / "bare" / "status" / "resist"：没有状态时的能力值、百分比增减按它算的基础值、身上的状态、抗性，见 status.py；"table"：敌人按角色表算的能力值，关卡规则改过的和 raw 不一样，客户端开场只知道这个；"rates"：客户端现在按哪些延迟率算，见 modifier.rates；"full"：开场的血量，只有计分的战斗有；"final"：倒计时归零进最终阶段的敌人，见 final.py}
 Order：我方先发从 0 起，替补只占号不进场，敌人接在替补后面。
 """
 import copy
@@ -13,6 +13,7 @@ from . import timeline as T
 PLAYER, ENEMY = "player", "enemy"
 MAX_HP, MAX_EP, SPD = 2, 4, 10                                     # RoleAttribute
 MAX_CP = 200
+SCORED = 2                                                         # BattleType.Challenge：右上角显示分数
 CP_GAIN = 260                                                      # StatusCase：挡住它的状态（CP獲得無効）连打人、挨打得的 CP 也挡
 
 
@@ -26,6 +27,11 @@ def create(starters, bench, enemies):
     """starters / enemies：单位列表；bench：替补人数。"""
     units = {order: {**u, "order": order} for order, u in [*enumerate(starters), *enumerate(enemies, len(starters) + bench)]}
     return {"units": units, "line": T.start({order: u["attrs"][SPD] for order, u in units.items() if u["hp"] > 0})}
+
+
+def score(battle):
+    """レイドバトル的分数：敌人一共掉了多少血，回复了的不算。"""
+    return int(sum(max(0, u["full"] - u["hp"]) for u in battle["units"].values() if "full" in u))
 
 
 def current(battle):

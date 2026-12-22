@@ -10,6 +10,7 @@ from . import ai
 from . import bonus as B
 from . import damage as D
 from . import effect as E
+from . import final as F
 from . import ground as G
 from . import modifier as M
 from . import passive as P
@@ -21,7 +22,7 @@ from . import trigger as Q
 from .master import CRITICAL_RATE
 
 START_BATTLE, END_BATTLE, ATTACK, SPELL, MOVE, WAIT, SBREAK, START_TURN, FLAGS, RETARGET, OPENING, SKILL_TARRY, SPELL_TARRY, ITEM_RANGE, ATTR = 201, 202, 203, 205, 206, 207, 210, 211, 213, 215, 218, 219, 220, 223, 224
-POLLING, END_TURN, SHOW_LOADING, RETREAT, CONTINUE, RETREAT_RATE = 225, 226, 229, 204, 212, 221
+POLLING, END_TURN, SHOW_LOADING, RETREAT, CONTINUE, RETREAT_RATE, SCORE = 225, 226, 229, 204, 212, 221, 227
 POLLING_END = 4
 ROOM_MAKER = 1                                                     # 229：自己是房主，不是的话客户端当成旁观
 MANUAL, HALF_AUTO, AUTO = 0, 1, 2                                  # BattleAiMode
@@ -108,7 +109,14 @@ class Turn:
                         self.send(ITEM_RANGE, [order, more], [])
             self._rates()
             infos = self._boon()
-        self.send(START_TURN, [], [dump(infos)])
+        self.send(START_TURN, [], [self._scenes(infos)])
+
+    def _scenes(self, infos):
+        """发给客户端的演出。显示分数的战斗里，客户端演完一条就把分数跳到它的 total_damage。"""
+        if self.battle["info"]["type"] == S.SCORED:
+            for info in infos:
+                info["total_damage"] = S.score(self.battle)
+        return dump(infos)
 
     def _boon(self):
         """轮到时的 AT 奖励：回复。抢 S 插进来的人这一格就没有了。"""
@@ -217,14 +225,17 @@ class Turn:
             self.send(*note)
         self._sync()
         self._rates()
-        self.send(CONTINUE, [battle["again"]], ["true", dump(scenes), self._line()])
+        self.send(CONTINUE, [battle["again"]], ["true", self._scenes(scenes), self._line()])
 
     def act(self, mode=MANUAL):
         """替轮到的单位决定（ai.choose）。mode：我方的自动模式，敌人不看。"""
         me, units = S.current(self.battle), S.on_field(self.battle)
         if ST.has(me, *ST.FROZEN):
             return self.wait()
-        skills = [self.skill(s) for s in me["skills"]] if me["side"] == S.ENEMY or mode == AUTO else []
+        say, fits = F.plan(me)
+        if say:
+            return self._strike(me, [me], self.skill(say), me["pos"], me["pos"])
+        skills = [self.skill(s) for s in me["skills"] if fits(s)] if me["side"] == S.ENEMY or mode == AUTO else []
         normal, steps, seen = self.skill(me["atk"]), self._steps(me), me
         if ST.has(me, ST.CHAOS):                                   # 混乱：在它眼里别人全是敌人，随便找一个普攻
             skills, seen = [], {**me, "side": S.ENEMY}
@@ -721,7 +732,9 @@ class Turn:
         for info in (*attacks, *ticks):                            # 客户端演到时才写这些现值，上限却先变了：这一手里没了的加成要算进去
             for o, now in info["roles_data_update"]["role_update"].items():
                 now.update({key: min(now[key], battle["units"][int(o)]["attrs"][top]) for key, top in P.LIMITS})
-        self.send(POLLING, [POLLING_END], [dump(attacks), dump(ticks)])
+        self.send(POLLING, [POLLING_END], [self._scenes(attacks), self._scenes(ticks)])
+        if battle["info"]["type"] == S.SCORED:                                                 # 下一手开始时客户端用这个数重设分数
+            self.send(SCORE, [S.score(battle)], [])
         for note in self.notes:
             self.send(*note)
         self._sync()

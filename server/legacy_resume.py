@@ -161,7 +161,7 @@ def battle_messages(conn):
     fight = state.get(BS.FIGHT)
     if fight:
         statuses = json.dumps(STATUS.pools(fight["units"].values()), separators=(",", ":"))
-        strings = RS.resume_strings(fight_units(conn, fight), BS.battle_input(fight), 0, fight.get("again", 0), fight["sbreak"] is not None)
+        strings = RS.resume_strings(fight_units(conn, fight), BS.battle_input(fight), ST.score(fight), fight.get("again", 0), fight["sbreak"] is not None)
     else:
         statuses = RS.status_json(state)
         strings = RS.resume_strings(units(conn), battle_input(conn), B._raid_score(conn) or 0, state.get("battle_continue_times") or 0)

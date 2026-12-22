@@ -6,6 +6,8 @@
   - BOSS 按星期换属性，带三只同属性的スードルード：角色 1000031–1000037（按属性 1–7）、跟班 1000038 起每个属性三只，怪物组 90001–90007。
     BOSS 2200 万 + 跟班 100 万 × 3 = 2500 万，和 wiki「総ダメージを2500万与えると、戦闘が終了する」一致。
     属性：月 地、火 火、水 水、木 風、金 時、土 空、日 幻。战斗场景表里没有写，用 PC 版 wiki 截图的场景（旧实现，按星期 b08–b14）。
+  - 倒计时（wiki）：BOSS 自己的 30 回合，时钟图标显示；归零后宣言「最終制御装置解除！」，解除表里一直压着的 STR、ATS -50%，SPD 提高（幅度自定），之后只放大技
+    （角色表的第 3 招，打全场，另扣最大 HP 的 30%）。跟班几乎打不动（表里常驻减伤 99%），BOSS 倒下后解除（自定），各有一招支援アーツ（24400–24402），见 services/battle/final、ai。
   - 伤害 = 敌方全体实际掉的血（被回复的不算），分数 = 伤害 / 1000（客户端 GetChallengeTotalDamageText 和 challenge_reward 的门槛都是这个单位）。
   - 参加赏（_rewardType 4）：每打一场给一份。
   - 世界目标（_rewardType 3）/ 公会目标（_rewardType 5）：第二天 06:00 以后点「報酬受取」领，达到的每一档都给（客户端每一档单独标「達成」），直接进仓库，放不下就不领。
@@ -48,6 +50,10 @@ BOSS, MINION, GROUP = 1000030, 1000038, 90000
 MINIONS = 3
 BOSS_UID = "raid-boss"
 CRAFT_RATE = 1.0
+LIMITER, BIG = 24301, "_skill3"                      # BOSS 的被动：几回合的时钟、压低 STR 和 ATS 的「制御装置」；大技在角色表的哪一列
+CLOCK, LIFTED, RELEASE = 5251, (5255, 5256), 24317   # 时钟和压低的两个状态；「最終制御装置解除！」
+GUARD = (5323, 5342)                                 # 跟班常驻的减伤（合计 99%），BOSS 倒下就解除（自定：不解除打不满 2500 万）
+FASTER = 50                                          # 解除后 SPD 加 50%（自定）
 FIGHT_KEYS = (KEY, "currencies")
 CLAIM_KEYS = (KEY, "items", "item_slot_next")
 CLAIM_READ = ("orbments", "backpack_buys")
@@ -173,7 +179,8 @@ def battle_spec(design, day):
     group = GROUP + element
     spec = DB.spec(design, group, BOSS_UID, {str(group): lineup}, {}, scene)
     if spec:
-        spec.update(hp_override=True, enemy_craft_rate=CRAFT_RATE, raid=True)
+        spec.update(hp_override=True, enemy_craft_rate=CRAFT_RATE, raid=True, ai_skill=round(CRAFT_RATE * 100), source="raid", type=2,
+                    final={"clock": CLOCK, "turns": design.row("skill", LIMITER)["_add1_param"][0], "say": RELEASE, "lift": LIFTED, "speed": FASTER, "guard": GUARD, "skill": design.row("role", BOSS + element)[BIG]})
     return spec
 
 

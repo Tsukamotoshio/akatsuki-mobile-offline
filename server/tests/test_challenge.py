@@ -28,8 +28,9 @@ def tier(tid, kind, lower, *items):
 TABLES = {
     "challenge_reward": dict([tier(1, 4, 1, (8056, 1), (261, 2)), tier(31, 3, 5000000, (1113, 60)), tier(30, 3, 2500000, (1113, 40), (241, 5)),
                               tier(210, 5, 20000, (255, 1)), tier(211, 5, 40000, (255, 2))]),
-    "role": {r: {"_spd": 78.0, "_hp": 22000000.0 if r <= 1000037 else 1000000.0, "_commonAtk": 24271, "_avatarId": 0} for r in range(1000031, 1000059)},
+    "role": {r: {"_spd": 78.0, "_hp": 22000000.0 if r <= 1000037 else 1000000.0, "_commonAtk": 24271, "_avatarId": 0, "_skill3": r + 5} for r in range(1000031, 1000059)},
     "item": {i: {"_id": i, "_class": 0, "_type": 0, "_storage_stack": 999} for i in (8056, 261, 1113, 241, 255)},
+    "skill": {CH.LIMITER: {"_add1_param": [30, 0, 0, 0, 0, 0]}},
     "mob_group": {90000 + i: {"_mobClass": 2} for i in range(1, 8)},
 }
 
@@ -62,6 +63,7 @@ def test_spec_is_the_weekday_boss_with_its_minions():
     spec = CH.battle_spec(D, DAY)
     assert spec["roles"] == [1000031, 1000038, 1000039, 1000040] and spec["group"] == 90001 and spec["scene"] == 18
     assert sum(spec["hps"]) == FULL and spec["hp_override"] and spec["raid"]
+    assert (spec["source"], spec["type"], spec["ai_skill"], spec["final"]["turns"], spec["final"]["skill"]) == ("raid", 2, 100, 30, 1000036)
     assert CH.battle_spec(D, DAY + timedelta(days=1))["roles"] == [1000033, 1000044, 1000045, 1000046]      # 周二 火
     assert CH.battle_spec(D, DAY + timedelta(days=6))["roles"] == [1000037, 1000056, 1000057, 1000058]      # 周日 幻
 

@@ -503,7 +503,7 @@ def test_fewer_extra_hits():
     text = "1.クラフトを使用して敵にダメージを与えると、敵に連撃ダメージを3回発生させる。（連撃ダメージは、DEF×10%の固定ダメージを与える）"
     def loss(fewer):
         b = fight(miss=False)
-        b["units"][0]["triggers"] = given(text) + [Q.make(Q.COMBO, [(Q.ME, N._plain(M.FEWER, (fewer,)))])] * bool(fewer)
+        b["units"][0]["triggers"] = given(text) + [Q.make(Q.COMBO, [(Q.ME, N.plain(M.FEWER, (fewer,)))])] * bool(fewer)
         strike(b)
         return b["units"][1]["attrs"][S.MAX_HP] - b["units"][1]["hp"]
     one = (loss(0) - loss(3)) / 3
@@ -571,7 +571,7 @@ def test_not_given_at_the_start(text):
 def test_everything_goes_with_the_shield():
     me = unit(S.PLAYER, (0, 0))
     for sid, case, bound in ((1, 768, 0), (2, ST.BASIC, 1), (3, 516, 2)):
-        ST.attach(me, {**N._plain(case, (0, 2, 10)), "id": sid, "bound": bound, "cap": case == 768, "holds": []})
+        ST.attach(me, {**N.plain(case, (0, 2, 10)), "id": sid, "bound": bound, "cap": case == 768, "holds": []})
     assert len(me["status"]) == 3
     ST.use(me, me["status"][0])
     assert me["status"] == []

@@ -1562,7 +1562,8 @@ class LegacyConn(GS.Conn):
         win = winner == ST.PLAYER
         hps = [u["hp"] for u in everyone]
         self.state.update(role_hp=hps, role_hp_initial=hps, role_hp_max=[u["attrs"][ST.MAX_HP] for u in everyone], role_ep={i: u["ep"] for i, u in enumerate(everyone)},
-                          cp={i: u["cp"] for i, u in enumerate(everyone)}, battle_boss_acts=battle["turns"])
+                          cp={i: u["cp"] for i, u in enumerate(everyone)}, battle_boss_acts=battle["turns"],
+                          mob_hp=[u["hp"] for u in battle["units"].values() if u["side"] == ST.ENEMY])      # レイドバトル按它算伤害
         if not win:
             self.state["battle_lost"] = True
         if not winner:

@@ -5,7 +5,7 @@
   2. CP 够就放 S クラフト；会打人的 S クラフト、离得不远了（ai_save 起）就攒着，不用花 CP 的；
   3. 我方：打得着的招式和目标里，单位时间打掉的血最多的；敌人：ai_skill% 的机会随机用一招，否则普攻，目标在打得着的里随机，范围招式打人最多的地方；
   4. 什么都打不着，往最近的敌人走。
-隐身的不能当目标，被挑発的只盯着挑発它的（wiki）。没有威力、只附加状态的：对方还没中的才用；加给自己人的还不会用。
+隐身的不能当目标，被挑発的只盯着挑発它的（wiki）。没有威力、只附加状态的：对方还没中的才用；加给自己人的只有敌人会用，还没有这个状态、或者有异常可解除的才给。
 """
 from . import effect as E
 from . import ground as G
@@ -34,7 +34,7 @@ def prey(me, units):
     return [u for u in foes if u["order"] in by] or foes
 
 
-def plans(me, units, skill, steps, rules):
+def plans(me, units, skill, steps, rules, worth=None):
     """skill 能怎么放：[{"skill", "to" 站哪, "at" 点的格子, "anchor" 选的单位, "targets", "value" 预计打掉（回复）的血}]，打不着的不列。"""
     out, steps, seen = [], {tuple(me["pos"]): 0} if is_cast(skill) else steps, {u["order"] for u in prey(me, units)}
     for anchor in units:
@@ -45,7 +45,7 @@ def plans(me, units, skill, steps, rules):
         there = {**me, "pos": to}
         at = to if anchor["order"] == me["order"] else anchor["pos"]
         targets = K.hits(there, [there if u["order"] == me["order"] else u for u in units], skill, at) if ok else []
-        value = sum(_worth(me, u, skill, rules) for u in targets)
+        value = sum((worth or _worth)(me, u, skill, rules) for u in targets)
         if value > 0:
             out.append({"skill": skill, "to": to, "at": at, "anchor": anchor["order"], "targets": [u["order"] for u in targets], "value": value})
     return out
@@ -59,6 +59,12 @@ def _worth(me, unit, skill, rules):
     if not skill["_power"]:
         return int(any(a["harmful"] and a["case"] not in (ST.INTERRUPT, ST.BASIC) and not any(s["id"] == a["id"] for s in unit["status"]) for a in skill["adds"]))
     return min(unit["hp"], M.damage(me, unit, skill, rules)) * ST.hit_rate(me, unit, skill, rules) / 100
+
+
+def _helps(me, unit, skill, rules):
+    """支援的招式对这个自己人有没有用。"""
+    return int(unit["side"] == me["side"] and unit["hp"] > 0 and any(
+        ST.has(unit, *a["cures"]) if a["cures"] else a["case"] in ST.ATTACHED and not a["harmful"] and not any(s["id"] == a["id"] for s in unit["status"]) for a in skill["adds"]))
 
 
 def choose(me, units, skills, normal, steps, rules, rng):
@@ -82,6 +88,7 @@ def choose(me, units, skills, normal, steps, rules, rng):
     basic = options([normal] if K.usable(me, normal) else [])
     if me["side"] == S.PLAYER:
         return max((p for found in others + basic for p in found), key=lambda p: p["value"] / max(1, M.tarry(me, p["skill"]) + M.cast_tarry(me, p["skill"])), default=None)
+    others += [found for s in ready if not s["cast"] & K.FOE and not (saving and s["_expend"] == K.CP and K.cost(me, s)[1]) and (found := plans(me, units, s, steps, rules, _helps))]
     found = rng.choice(others) if others and (not basic or rng.random() * 100 < rules["ai_skill"]) else basic[0] if basic else []
     most = max((len(p["targets"]) for p in found), default=0)
     return rng.choice([p for p in found if len(p["targets"]) == most]) if found else None

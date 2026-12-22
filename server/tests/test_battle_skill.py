@@ -28,7 +28,7 @@ def unit(side, pos, skills=(), size=0, **now):
 
 def battle(ours, foes):
     """第一个我方排在队首。"""
-    out = {**S.create(ours, 0, foes), "bonus": [BONUS.EMPTY] * 4, "pool": [], "turns": 1, "ready": True}
+    out = {**S.create(ours, 0, foes), "bonus": [BONUS.EMPTY] * 4, "pool": [], "turns": 1, "ready": True, "info": {"type": 0}}
     out["line"].sort(key=lambda x: x[0])
     return out
 

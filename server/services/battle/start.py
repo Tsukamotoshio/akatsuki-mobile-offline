@@ -82,7 +82,10 @@ def create(starters, bench, enemies, group, spec, place, wave=1, of=1):
     for unit in (*starters, *bench, *enemies):
         S.change(unit, cp=group["_plusCpEnemy" if unit["side"] == S.ENEMY else "_plusCpPlayer"])
     battle = S.create(starters, len(bench), enemies)
-    info = {"type": 0, "mob_ids": spec["roles"], "mob_uids": spec["uids"], "mob_lv": spec["lv"], "enemy_roles": None, "battle_scene_id": spec["scene"],
+    if spec.get("type") == S.SCORED:
+        for unit in S.alive(battle, S.ENEMY):
+            unit["full"] = unit["hp"]
+    info = {"type": spec.get("type", 0), "mob_ids": spec["roles"], "mob_uids": spec["uids"], "mob_lv": spec["lv"], "enemy_roles": None, "battle_scene_id": spec["scene"],
             "combat_state": group["_combatState"], "total_mob_ids": spec["roles"], "mob_group_id": spec["group"], "deployment": spec.get("deployment", 0), "trigger_id": spec.get("trigger_id", 0),
             "continue": spec.get("continue", True), "retreat_rate": 0,                   # 成功率由 modules/battle 按 rules 填；0 的话客户端锁住「撤退」
             "now_wave": wave, "max_wave": of, "has_next": wave < of, "dead_disappear": False, "deny_change": True, "can_force_retreat": False}

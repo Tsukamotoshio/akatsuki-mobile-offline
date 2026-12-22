@@ -103,7 +103,7 @@ def test_a_miss():
     b = fight(reach=5)
     me, foe = b["units"].values()
     foe["counter"] = 0
-    me["triggers"] = [Q.make(Q.MISS, [(Q.FOE, {**L.N._plain(516, (3, 2, 10)), "id": 7}), (Q.ME, {**L.N._plain(516, (3, 2, 10)), "id": 7})])]
+    me["triggers"] = [Q.make(Q.MISS, [(Q.FOE, {**L.N.plain(516, (3, 2, 10)), "id": 7}), (Q.ME, {**L.N.plain(516, (3, 2, 10)), "id": 7})])]
     strike(b)
     assert [len(u["status"]) for u in (me, foe)] == [1, 1]
 
@@ -112,7 +112,7 @@ def test_who_brought_it_down():
     left = []
     for gain in (0, 33):
         b = battle([unit(S.PLAYER, (0, 0), skills=[CRAFT], cp=100)], [unit(S.ENEMY, (1, 0)), unit(S.ENEMY, (9, 9))])
-        b["units"][1].update(hp=1, triggers=[Q.make(Q.FALL, [(Q.FOE, L.N._plain(E.GAIN_CP, (1, gain)))])])
+        b["units"][1].update(hp=1, triggers=[Q.make(Q.FALL, [(Q.FOE, L.N.plain(E.GAIN_CP, (1, gain)))])])
         strike(b)
         left.append(b["units"][0]["cp"])
     assert left[1] == left[0] + 33
@@ -122,11 +122,11 @@ def test_the_one_who_survives():
     b = fight(miss=False, reach=5)
     me, foe = b["units"].values()
     foe["hp"] = 1
-    ST.attach(foe, {**L.N._plain(M.UNDYING, (0,)), "id": 8, "cap": 1})
+    ST.attach(foe, {**L.N.plain(M.UNDYING, (0,)), "id": 8, "cap": 1})
     me["triggers"] = given(ON_USE + "次の効果「敵が戦闘不能になる寸前にHPが回復した時、敵自身の被ダメージ＋40%/1ターン」を1ターン獲得します")
     strike(b)                                                      # 出手后才得到
     assert foe["hp"] == 1 and SWITCHED in [s["id"] for s in me["status"]]
-    ST.attach(foe, {**L.N._plain(M.UNDYING, (0,)), "id": 8, "cap": 1})
+    ST.attach(foe, {**L.N.plain(M.UNDYING, (0,)), "id": 8, "cap": 1})
     again(b)
     assert foe["hp"] == 1 and [s["case"] for s in foe["status"]] == [707]
 
@@ -170,11 +170,11 @@ def test_struck_back_down(how):
     """被反射、被挨打触发的效果打倒，也算对方打倒的。"""
     b = battle([unit(S.PLAYER, (0, 0), skills=[CRAFT], cp=100), unit(S.PLAYER, (9, 9))], [unit(S.ENEMY, (1, 0))])
     me, foe = b["units"][0], b["units"][2]
-    me.update(hp=1, triggers=[Q.make(Q.FALL, [(Q.FOE, L.N._plain(516, (3, 2, 10)) | {"id": 7})])])
+    me.update(hp=1, triggers=[Q.make(Q.FALL, [(Q.FOE, L.N.plain(516, (3, 2, 10)) | {"id": 7})])])
     if how == "hurt":
-        foe["triggers"] = [Q.make(Q.HURT, [(Q.FOE, L.N._plain(E.DEATH, ()))])]
+        foe["triggers"] = [Q.make(Q.HURT, [(Q.FOE, L.N.plain(E.DEATH, ()))])]
     else:
-        ST.attach(foe, {**L.N._plain(769, (0,)), "id": 9})
+        ST.attach(foe, {**L.N.plain(769, (0,)), "id": 9})
     turn(b)[0].attack([2], CRAFT, (1, 0))
     assert me["hp"] <= 0 and 7 in [s["id"] for s in foe["status"]]
 
