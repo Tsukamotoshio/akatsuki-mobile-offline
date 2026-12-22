@@ -23,7 +23,7 @@ ICONS = {512: 2141, 516: 49, 518: 8132, 520: 8166, 522: 521, 524: 2079, 528: 833
          M.HURT_TO_HP: 716, 768: 9291, 770: 68051, 772: 68054, 773: 2072, 1045: 107, ST.BASIC: ST.REGEN}
 # ↑ 用 status 表的哪一行显示：尽量挑没有技能在用的，免得和战技的同一个状态互相顶替
 PINCH_ICONS = {516: 50, 520: 74, 524: 8302}                       # ピンチ時的另用一行，和开场给的叠
-LATER = {"セピス": "W5", "アイテム": "W4b"}                        # 标题里有这些词的还没做
+LATER = {"セピス": "W5"}                                        # 标题里有这些词的还没做
 SLEEP_TURNS = 3                                                    # 说明没写几回合，按技能给睡眠最常见的
 SURPRISE = 100                                                     # 奇襲：提前这么多格，全队都排到敌人前面
 log = logging.getLogger(__name__)
@@ -67,6 +67,9 @@ def _read(title, text):
     team = K.SELF | K.TEAM if "味方全" in title else K.SELF
     if any(word in title for word in LATER):
         return None
+    if "アイテム" in title:
+        found = {M.ITEM_RANGE: number(r"RNG\+(\d+)"), M.ITEM_HEAL: number(r"HP回復量\+(\d+)%"), M.ITEM_KEPT: number(r"発生確率(\d+)%")}
+        return "traits", {name: value for name, value in found.items() if value}
     if "体ごとに" in text:
         return trigger(Q.KILL, _gains(text, 0))
     if "対象のDEF-" in text:

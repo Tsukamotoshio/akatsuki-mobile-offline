@@ -8,8 +8,9 @@ import json
 import logging
 import random
 
-from ..ids import C_BATTLE, C_STATUS, S_BATTLE
+from ..ids import C_BACKPACK, C_BATTLE, C_STATUS, S_BATTLE
 from ..proto import MODULES
+from ..services import bag
 from ..services.battle import bonus, damage, note, passive, start, turn
 from ..services.battle import skill as K
 from ..services.battle.hero import Heroes
@@ -64,8 +65,7 @@ def register(router, rng=None, rules=None):
         def wrap(fn):
             @router.route(S_BATTLE, M.up[name], when=fighting)
             def handler(ctx, rpc):
-                battle = ctx.state(FIGHT)
-                fn(battle, moves(ctx, battle), rpc.s32[0] if rpc.s32 else [], [json.loads(s) for s in rpc.strs[0]] if rpc.strs else [])
+                fn(ctx, moves(ctx, ctx.state(FIGHT)), rpc.s32[0] if rpc.s32 else [], [json.loads(s) for s in rpc.strs[0]] if rpc.strs else [])
             handler.__qualname__ = "battle." + name
             return fn
         return wrap
@@ -79,52 +79,77 @@ def register(router, rng=None, rules=None):
         return turn.Turn(battle, lambda sid: K.load(ctx.design, sid), rules or damage.load(), rng, sender(ctx), settle)
 
     @route("StartBattle")
-    def start_battle(battle, act, ints, strs):
+    def start_battle(ctx, act, ints, strs):
         """客户端收到 229 就发，开场已经推过了。"""
 
     @route("OpeningSkill")
-    def opening(battle, act, ints, strs):
+    def opening(ctx, act, ints, strs):
         act.opening()
 
     @route("StartTurn")
-    def start_turn(battle, act, ints, strs):
+    def start_turn(ctx, act, ints, strs):
         act.start()
 
     @route("RequestAction")
-    def request_action(battle, act, ints, strs):
+    def request_action(ctx, act, ints, strs):
         if act.expects():
             act.act(ints[0] if ints else turn.MANUAL)
 
     @route("Attack")
-    def attack(battle, act, ints, strs):
+    def attack(ctx, act, ints, strs):
         casters, targets, skill, at = strs                         # Order 都加了 1
         if act.expects(int(casters[0]) - 1):
             act.attack([int(o) - 1 for o in targets], int(skill), (at["x"], at["y"]))
 
+    @route("Use")
+    def use(ctx, act, ints, strs):
+        """リュックサック里的道具，按格子扣（文本 4706）。格子对不上的也要回 203，客户端才不会停住，只是不生效。"""
+        (slot, iid), (casters, targets, at) = ints, strs
+        item = K.item(ctx.design, iid)
+        if not item:
+            log.warning("%d 不是战斗道具，没有处理", iid)
+        if not item or not act.expects(int(casters[0]) - 1):
+            return
+        equipped = bag.equipped_slots(ctx.session.get("orbments"))
+        key, rec = bag.find(ctx.session, slot)
+        held = rec and bag.key_iid(key) == iid and bag.bag_of(rec, equipped) == bag.BAG_DUNGEON
+        if not held:
+            log.warning("道具 %d 不在リュック的格子 %d 里，这次不生效", iid, slot)
+        done, kept = act.use([int(o) - 1 for o in targets], item if held else {**item, "adds": []}, (at["x"], at["y"]))
+        if done:
+            ctx.legacy["battle_item"]({a["case"] for a in item["adds"]})
+        if not done or kept:
+            return
+        s = {"items": ctx.state("items", {})}                      # 这一手可能打赢、发了奖励，出完手才取工作副本
+        _, changes = bag.take_slot(s, slot, 1, equipped)
+        ctx.put("items", s["items"])
+        u32, u64, texts = bag.change_rpcs({**s, "backpack_buys": ctx.state("backpack_buys", {})}, changes, equipped)
+        ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=texts)
+
     @route("Spell")
-    def spell(battle, act, ints, strs):
+    def spell(ctx, act, ints, strs):
         if act.expects(ints[0] - 1):
             act.spell(ints[1], (strs[0]["x"], strs[0]["y"]))
 
     @route("SBreak")
-    def sbreak(battle, act, ints, strs):
+    def sbreak(ctx, act, ints, strs):
         act.sbreak(ints[0] - 1)
 
     @route("Move")
-    def move(battle, act, ints, strs):
+    def move(ctx, act, ints, strs):
         if act.expects(ints[0] - 1):
             act.move(ints[1:3])
 
     @route("Wait")
-    def wait(battle, act, ints, strs):
+    def wait(ctx, act, ints, strs):
         if act.expects():
             act.wait()
 
     @route("RolesHpRecord")
-    def hp_record(battle, act, ints, strs):
+    def hp_record(ctx, act, ints, strs):
         """客户端报的血量，这里自己有账，不用。"""
 
-    for name in ("Retreat", "Use", "Continue"):
+    for name in ("Retreat", "Continue"):
         @route(name)
-        def todo(battle, act, ints, strs, name=name):
+        def todo(ctx, act, ints, strs, name=name):
             log.warning("战斗请求 %s 还没做，客户端会停在这里", name)

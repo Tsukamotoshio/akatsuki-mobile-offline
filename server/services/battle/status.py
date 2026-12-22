@@ -14,12 +14,15 @@ from . import damage as D
 from . import effect as E
 from . import modifier as M
 from . import state as S
+from . import trigger as Q
 from .hero import MINIMUM, PERCENT, POINT
 
 SYNC, APPEND, REMOVE, TICK, USE = 512, 513, 514, 515, 516          # C_STATUS 的命令；SYNC 换掉整个池
 ADDED, REMOVED, UPDATED, USED = 1, 2, 3, 4                         # 前三个是演出里的 status_change；USED 是用掉一次，演出里也算更新
 PASSIVE, AURA = 3, 4                                               # skill._type；AURA 是指挥（Command）
-REGEN = 10302                                                      # アースグロウ那样每次行动后回血 [回合, ValueType, 值]，status 表里是没有效果的一行
+REGEN = 10302                                                      # アースグロウ
+REGENS = {10301: ("cp", POINT, 10), REGEN: ("hp", PERCENT, 10), 10303: ("hp", PERCENT, 10), 10304: ("ep", PERCENT, -5)}
+# ↑ 每次行动后加减的 [回合, ValueType, 值]，status 表里是没有效果的一行，技能表只给回合数。量照旧实现，10304 照道具的说明
 BASIC = 1                                                          # 自己没有效果的状态，有的带着一组：附加时解除组里的，留在身上时还挡住它们
 NO_CRAFT, NO_ART, NO_ITEM, STUN, PETRIFY, CHAOS, BLIND, SLEEP, POISON, BURN, FREEZE, INTERRUPT = 1024, 1025, 1026, 1040, 1041, 1042, 1043, 1045, 1046, 1047, 1048, 1059
 FROZEN = (STUN, PETRIFY, SLEEP, FREEZE)                            # 不能行动
@@ -42,7 +45,7 @@ TOTAL_CAP = 100                                                    # 各来源�
 ATTACHED = {*AILMENTS, *CHANGES, *SHIFTS, *M.CASES}                 # 会留在身上的
 HARMFUL = {*AILMENTS, INTERRUPT, *E.LOSSES, E.DEATH, E.FIXED, *M.HARMFUL, *(case for case, (_, sign) in CHANGES.items() if sign < 0),
            *(case for case, (_, sign) in SHIFTS.items() if (sign > 0) == (case in WORSE_UP))}
-LATER = {1044: "撤退（W4b）", 1076: "道具效果（W4b）", 1077: "道具效果（W4b）", 1282: "宝箱奖励（W5）", 1283: "撤退（W4b）", 1284: "撤退（W4b）", 4102: "地城士气"}      # 技能表里有、还没做的
+LATER = {1044: "撤退（W4b）", 1076: "主石英按说明做", 1077: "主石英按说明做", 1282: "宝箱奖励（W5）", 1283: "撤退（W4b）", 1284: "撤退（W4b）", 4102: "地城士气"}      # 技能表里有、还没做的
 RESIST_GROUPS = {200000: tuple(case for case, (_, sign) in CHANGES.items() if sign < 0), 199999: (E.GAIN_DELAY,), 200001: (E.DEATH,)}
 # ↑ 抗性表里代表一类的编号：能力低下、遅延、即死；其余编号就是那个状态
 WORDS = {NO_CRAFT: "封技", NO_ART: "封魔", STUN: "気絶", PETRIFY: "石化", CHAOS: "混乱", BLIND: "暗闇", SLEEP: "睡眠", POISON: "毒", BURN: "炎傷", FREEZE: "凍結", INTERRUPT: "駆動解除", E.DEATH: "戦闘不能", M.TAUNT: "挑発"}
@@ -51,7 +54,11 @@ EFFECT_WORDS = {E.GAIN_DELAY: "遅延", E.LOSE_CP: "CP", E.LOSE_EP: "EP", 712: "
 OPENING_WORDS = {**dict.fromkeys(M.SHIELDS, SHIELD_WORDS), BASIC: "異常|低下", M.UNDYING: "戦闘不能"}      # 开战按概率给的那几种
 ATTR_WORDS = {2: "HP", 4: "EP", 6: "STR", 7: "DEF", 8: "ATS", 9: "ADF", 10: "SPD", 11: "MOV", 12: "DEX", 13: "AGL", 14: "RNG", 15: "命中", 16: "命中", 17: "回避", 18: "回避",
               19: "クリティカル", 20: "クリティカル", 21: "クリティカル"}
-CURE_ALL, CURE_DECREASES, CURE = 10111, 10112, range(10101, 10111)  # 解除用的状态：全部异常、全部能力低下、10000 + 那种异常的编号。技能说明对出来的
+DECREASES = tuple(case for case, (_, sign) in CHANGES.items() if sign < 0)
+CURE = range(10101, 10111)                                         # 解除用的状态：10000 + 那种异常的编号
+CURES = {10111: AILMENTS, 10112: DECREASES, 10113: (NO_CRAFT, NO_ART, CHAOS), 10114: (SLEEP, CHAOS, STUN), 10115: (STUN, SLEEP, PETRIFY), 10117: (NO_CRAFT, NO_ART), 10118: (*AILMENTS, *DECREASES)}
+# ↑ 解除好几种的。技能和道具的说明对出来的
+SPECIAL = {*REGENS, *CURE, *CURES}                                  # 编号本身有意思，不能借来当图标
 NUMBER = r"(\d+)[%％]の?確率|確率は?(\d+)[%％]"
 NO_TEXT = (0, 20000)                                               # 文本编号没填、填了空文本
 log = logging.getLogger(__name__)
@@ -69,6 +76,9 @@ def adds(design, skill):
             out.append({"id": row["_id"], "case": row["_case"], "params": [], "chance": 100, "bonus": 0, "without": [], "cures": cures, "cap": 0, "bound": 0, "blocks": [], "harmful": False})
             continue
         if not row:
+            continue
+        if row["_id"] in REGENS:
+            out.append({"id": row["_id"], "case": row["_case"], "params": [skill["_add%d_param" % n][0], *REGENS[row["_id"]][1:], 0, 0, 0], "chance": 100, "bonus": 0, "without": [], "cures": (), "cap": 0, "bound": 0, "blocks": [], "harmful": False})
             continue
         case, without = row["_case"], _members(group_rows(design), row["_excludingGroupId"]) if row["_excludingGroupId"] else []
         dispel = case == BASIC and without and not row["_event"]
@@ -108,7 +118,7 @@ def _strips(design, members):
 def _cured(design, sid):
     if sid in CURE:
         return (design.row("status", sid - 10000)["_case"],)
-    return {CURE_ALL: AILMENTS, CURE_DECREASES: tuple(case for case, (_, sign) in CHANGES.items() if sign < 0)}.get(sid, ())
+    return CURES.get(sid, ())
 
 
 def chance(notes, case, unsaid="status_chance"):
@@ -263,7 +273,7 @@ def attach(unit, add, src=None, aura=False):
             any(row[k] for k in ("_statusId", "_statusCase")) and row["_statusId"] in (0, s["id"]) and row["_statusCase"] in (0, s["case"]) for row in add["without"])
 
     out = remove(unit, replaced)
-    if add["case"] == BASIC and not add["blocks"] and "holds" not in add and add["id"] != REGEN:                 # 只解除，自己不留下
+    if add["case"] == BASIC and not add["blocks"] and "holds" not in add and add["id"] not in REGENS:                 # 只解除，自己不留下
         return out
     status = {"id": add["id"], "case": add["case"], "params": add["params"], "tick": 0, "used": 0, "cap": add["cap"], "bound": add["bound"], "blocks": add["blocks"], "src": src, "aura": aura, **({"holds": copy.deepcopy(add["holds"])} if "holds" in add else {})}
     unit["status"].append(status)
@@ -323,9 +333,9 @@ def has(unit, *cases):
     return any(s["case"] in cases for s in unit["status"])
 
 
-def banned(unit, art):
-    """封魔：不能用アーツ；封技：普攻、クラフト、S クラフト都不行（文本 75543、75548）。"""
-    return has(unit, NO_ART if art else NO_CRAFT)
+def banned(unit, kind):
+    """kind：trigger.kind。封魔：不能用アーツ；封技：普攻、クラフト、S クラフト都不行（文本 75543、75548）。"""
+    return has(unit, {Q.ITEM: NO_ITEM, 1: NO_ART}.get(kind, NO_CRAFT))
 
 
 def refresh(unit):
@@ -379,8 +389,9 @@ def critical_rate(me, foe, rules):
 
 
 def regens(unit):
-    """行动结束时持续回复的量。"""
-    return [math.floor(unit["attrs"][S.MAX_HP] * s["params"][2] / 100) if s["params"][1] == PERCENT else s["params"][2] for s in unit["status"] if s["id"] == REGEN]
+    """行动结束时持续加减的 [(hp / ep / cp, 量)]。"""
+    tops = {"hp": S.MAX_HP, "ep": S.MAX_EP}
+    return [(key, int(unit["attrs"][tops[key]] * s["params"][2] / 100) if s["params"][1] == PERCENT else s["params"][2]) for s in unit["status"] for key in [REGENS.get(s["id"], [None])[0]] if key]
 
 
 def losses(unit, rules):

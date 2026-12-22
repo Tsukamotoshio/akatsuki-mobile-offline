@@ -20,7 +20,7 @@ from . import timeline as T
 from . import trigger as Q
 from .master import CRITICAL_RATE
 
-START_BATTLE, END_BATTLE, ATTACK, SPELL, MOVE, WAIT, SBREAK, START_TURN, FLAGS, RETARGET, OPENING, SKILL_TARRY, SPELL_TARRY, ATTR = 201, 202, 203, 205, 206, 207, 210, 211, 213, 215, 218, 219, 220, 224
+START_BATTLE, END_BATTLE, ATTACK, SPELL, MOVE, WAIT, SBREAK, START_TURN, FLAGS, RETARGET, OPENING, SKILL_TARRY, SPELL_TARRY, ITEM_RANGE, ATTR = 201, 202, 203, 205, 206, 207, 210, 211, 213, 215, 218, 219, 220, 223, 224
 POLLING, END_TURN, SHOW_LOADING = 225, 226, 229
 POLLING_END = 4
 ROOM_MAKER = 1                                                     # 229：自己是房主，不是的话客户端当成旁观
@@ -102,6 +102,9 @@ class Turn:
             if self.battle["turns"] == 1:                          # 常驻加成：客户端开场时只有自己算的能力值
                 self.before = {o: (u["raw"], ST.NO_FLAGS) for o, u in self.battle["units"].items()}
                 self._sync()
+                for order, u in self.battle["units"].items():
+                    if more := u["traits"].get(M.ITEM_RANGE):
+                        self.send(ITEM_RANGE, [order, more], [])
             self._rates()
             infos = self._boon()
         self.send(START_TURN, [], [dump(infos)])
@@ -139,12 +142,15 @@ class Turn:
         me, units = S.current(self.battle), self.battle["units"]
         casting, me["spelling"] = me["spelling"], None
         skill = self.skill(casting["skill"] if casting else sid)
-        to = me["pos"]                                             # 发动アーツ不走动
-        if not casting:
-            anchor = None if skill["on_map"] else self._aimed(me, skill, at)
-            cells = G.body(anchor["pos"], anchor["size"]) if anchor else {tuple(at)}
-            to, _ = G.stand(me, cells, ai.reach(me, skill), self._steps(me))
+        to = me["pos"] if casting else self._approach(me, skill, at)      # 发动アーツ不走动
         self._strike(me, [units[o] for o in targets if o in units and K.allowed(me, units[o], skill["cast"])], skill, to, at, casting and casting.get("cost"))
+
+    def use(self, targets, item, at):
+        """用道具（skill.item），够不着就走过去。返回 (生效没有, 主石英有没有省下)：用不了、没有效果的不算生效。"""
+        me, units = S.current(self.battle), self.battle["units"]
+        done = self._strike(me, [units[o] for o in targets if o in units and K.allowed(me, units[o], item["cast"])], item, self._approach(me, item, at), at)
+        kept = me["traits"].get(M.ITEM_KEPT, 0) if K.heals(item) else 0
+        return done, bool(kept) and self.rng.random() * 100 < kept
 
     def spell(self, sid, at):
         """玩家开始咏唱。"""
@@ -197,6 +203,11 @@ class Turn:
         """点的格子上那个能选的单位。"""
         return next((u for u in S.on_field(self.battle) if K.allowed(me, u, skill["select"]) and tuple(at) in G.body(u["pos"], u["size"])), None)
 
+    def _approach(self, me, skill, at):
+        """走到哪一格出手。"""
+        anchor = None if skill["on_map"] else self._aimed(me, skill, at)
+        return G.stand(me, G.body(anchor["pos"], anchor["size"]) if anchor else {tuple(at)}, ai.reach(me, skill), self._steps(me))[0]
+
     def _walk(self, me, to):
         me["pos"] = list(to)
         self.send(MOVE, [], [dump(point(to))])
@@ -210,22 +221,22 @@ class Turn:
         self._finish(M.cast_tarry(me, skill), [])
 
     def _strike(self, me, targets, skill, to, at, price=None):
-        """price：咏唱开始时记下的价钱。"""
+        """price：咏唱开始时记下的价钱。返回这一手有没有生效，落空的是 False。"""
         me["pos"] = list(to)
         key, amount = K.cost(me, skill)
         if price is not None and key:
             amount, ready = price, me[key] >= price
         else:
-            ready = K.usable(me, skill)
+            ready = K.usable(me, skill) and (Q.kind(skill) != Q.ITEM or bool(skill["adds"] and targets))
         if not ready:                                              # 客户端自己会锁按钮；不扣也不生效，但 203 必须回
-            log.warning("Order %d 付不起技能 %d，这一手落空", me["order"], skill["_id"])
+            log.warning("Order %d 用不了技能 %d，这一手落空", me["order"], skill["_id"])
             key, amount, targets = None, 0, []
         boost = self.rules["scraft_full"] if K.is_scraft(skill) and me["cp"] == S.MAX_CP else 1
         if key:
             S.change(me, **{key: -amount})
         paid = updates({str(me["order"]): {key: me[key]}} if key else None)
         edge = {**self._edge(me, skill), "bonus": self.battle["bonus"][0]["case"]}
-        shown, struck, extra = self._land(me, targets, skill, boost, edge)
+        shown, struck, extra = self._land(me, targets, skill, boost, edge, sure=Q.kind(skill) == Q.ITEM)
         if away := [u for u in targets if self._hostile(me, u) and not shown[str(u["order"])]["is_hit"]]:
             self._fire(me, Q.MISS, skill, away, extra=extra)
         if ready:
@@ -235,7 +246,8 @@ class Turn:
         self.send(ATTACK, [], [dump(point(to))])
         scene = self._scene(me, skill, at, targets, shown, extra, paid, True)      # 带着现值，要在反击之前拼
         counters = self._counter(me, [u for u in targets if not shown[str(u["order"])]["is_hit"]], scene["extra_status"])
-        self._finish(M.tarry(me, skill), [scene, *counters], skill["shift"])
+        self._finish(skill["_delay"] if Q.kind(skill) == Q.ITEM else M.tarry(me, skill), [scene, *counters], skill["shift"])
+        return ready
 
     @staticmethod
     def _scene(me, skill, at, targets, shown, extra, paid, main):
@@ -519,6 +531,8 @@ class Turn:
     def _heal(self, me, ally, skill, edge):
         """回复、强化一个自己人。倒下的要有复活效果才起来，没有就不动。"""
         more = self.rules["critical"] if edge.get("bonus") == B.CRITICAL else 1
+        if Q.kind(skill) == Q.ITEM:
+            more *= 1 + me["traits"].get(M.ITEM_HEAL, 0) / 100
         out, revive = {"is_hit": True, "status": []}, next((a for a in skill["adds"] if a["case"] == E.REVIVE), None)
         if ally["hp"] <= 0:
             if not revive:
@@ -602,9 +616,10 @@ class Turn:
         for loss in ST.losses(me, self.rules):
             S.change(me, hp=-loss)
             infos.append(floating(me, differed(-loss)))
-        for gain in ST.regens(me):
-            gained = S.change(me, hp=M.received(me, gain))["hp"]
-            infos += [floating(me, differed(gained))] if gained else []
+        for key, gain in ST.regens(me):
+            gained, out = S.change(me, **{key: M.received(me, gain) if key == "hp" else gain}), {"is_hit": True}
+            differ(out, **gained)
+            infos += [floating(me, out)] if gained[key] else []
         gone = ST.tick(me, self.fresh)
         self.expired = {(me["order"], s["id"]) for what, s in gone if what == ST.REMOVED}
         changes = self._note(me, gone)

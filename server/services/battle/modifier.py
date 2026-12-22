@@ -32,6 +32,7 @@ VALUE_AT = {**dict.fromkeys((*ELEMENT_DEALT, *ELEMENT_TAKEN, *HEALED, *ANY_TARRY
             **dict.fromkeys((*ANY_CAST_TARRY, *HEALING, CRITICAL, OVERCOMING), 1)}      # 增减的值在第几个参数；负数是反过来
 
 PHYSICAL, MAGIC, HEAL_ARTS, ARTS_CRITICAL, DRAIN = "physical", "magic", "heal_arts", "arts_critical", "drain"      # unit["traits"]：随机伤害率的上限、回复アーツ、アーツ的暴击率、普攻和战技吸血
+ITEM_HEAL, ITEM_RANGE, ITEM_KEPT = "item_heal", "item_range", "item_kept"      # 也在 traits：回復アイテム的 HP 回复量、道具的射程、回復アイテム不消耗的概率
 CRAFT, ART, ATTACK = 0, 1, 2                                       # skill._type
 PIERCING, IGNORE, FIRM, FEWER = "pierce", "ignore", "firm", "fewer"      # 触发效果给这一次出手的特性：贯穿 "cases" 里的护盾、无视 [%] 的减伤、不击退、连击少打 [几下]
 PERKS = (PIERCING, IGNORE, FIRM, FEWER)

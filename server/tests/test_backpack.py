@@ -175,7 +175,7 @@ def test_bridge_keeps_legacy_signatures():
             self.pushed.append(kw)
 
     saved = {n: getattr(IT, n) for n in ("grant", "take", "remove", "take_slot", "count", "bag_for_item",
-                                          "push_types", "sync_json", "move_rucksack_to_storage")}
+                                          "push_types", "sync_json", "move_rucksack_to_storage", "migrate_bags")}
     persist = Q.persist
     try:
         B.install_backpack(Design())
@@ -185,6 +185,12 @@ def test_bridge_keeps_legacy_signatures():
         assert IT.grant(c, SWORD, 1, push=True, attr={"x": 1}) == 1 and len(c.pushed) == 1
         assert IT.take(c, POTION, 5) is False and IT.take(c, POTION, 2) is True
         assert IT.remove(c, POTION, push=False) == 1 and IT.count(c, POTION) == 0
+        c.state["bag_v2_migrated"] = True                          # 登录时的整理不动リュック
+        split = "%d@2" % POTION
+        for first, second in ((3, 2), (2, 3), (2, 2)):             # 首条、拆出来的那条各在哪个包
+            c.state["items"] = {str(POTION): {"a": 50, "slot": 1, "bp": first}, split: {"a": 5, "slot": 2, "bp": second}}
+            IT.migrate_bags(c)
+            assert sorted((r["slot"], r["a"], r["bp"]) for r in c.state["items"].values()) == [(1, 50, first), (2, 5, second)]
     finally:
         for n, f in saved.items():
             setattr(IT, n, f)

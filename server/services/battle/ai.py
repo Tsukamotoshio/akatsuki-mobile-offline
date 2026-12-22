@@ -13,12 +13,13 @@ from . import modifier as M
 from . import skill as K
 from . import state as S
 from . import status as ST
+from . import trigger as Q
 
 RNG = 14
 
 
 def reach(me, skill):
-    return skill["_rng"] + (me["attrs"][RNG] if skill["_plusRoleRng"] else 0)
+    return skill["_rng"] + (me["attrs"][RNG] if skill["_plusRoleRng"] else 0) + (me["traits"].get(M.ITEM_RANGE, 0) if Q.kind(skill) == Q.ITEM else 0)
 
 
 def is_cast(skill):

@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_BATTLE, C_STATUS, S_BATTLE                          # noqa: E402
+from server.ids import C_BACKPACK, C_BATTLE, C_STATUS, S_BATTLE              # noqa: E402
 from server.modules import battle as module                        # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import resume as RS                           # noqa: E402
@@ -27,6 +27,7 @@ from server.services.battle import skill as K                     # noqa: E402
 from server.services.battle import start as BS                     # noqa: E402
 from server.services.battle import state as S                      # noqa: E402
 from server.services.battle import status as ST                    # noqa: E402
+from server.services.battle import timeline as T                   # noqa: E402
 from server.services.battle.turn import begin                      # noqa: E402
 from server.tests.battle_client import Client                      # noqa: E402
 
@@ -38,7 +39,7 @@ NEAR, FAR = 1, 2                                                   # 射程 1、
 
 POOL = [{"id": i, "weight": 1, "case": case, "add": add} for i, (case, add) in enumerate(      # AT 奖励，每种都有
     [(case, None) for case in (0, 0, BONUS.DEATH, BONUS.CRITICAL, BONUS.GUARD, BONUS.RUSH)] + [(BONUS.HEAL, {"id": case, "case": case, "params": [kind, value, 0, 0, 0, 0]}) for case, kind in ((E.GAIN_HP, 2), (E.GAIN_EP, 2), (E.GAIN_CP, 1)) for value in (10, 50)])]
-CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE, HEAL_SCRAFT, COUNTER = 3, 4, 5, 6, 7, 8, 9, 10, 11
+CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE, HEAL_SCRAFT, COUNTER, POTION = 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 ADDING = 2000                                                     # 2000 + StatusCase：附加这种状态的战技，能力值提高的对自己人用
 PASSIVE, COMMAND = 4000, 6000                                     # 加 StatusCase：一直给自己、给全队（坏的给敌方全体）
 ONE_FOE, FOES, FIELD, ALL_FOES, TEAM, ROW, REVIVAL, MYSELF, ALL_ALLIES = range(1, 10)
@@ -55,6 +56,7 @@ def skill(sid, **more):
                 HEAL_ART: {"_type": 1, "_subType": 4, "_expend": 2, "_costBattle": 10, "_rng": 30, "_spellDelay": 5, "_skillTarget": TEAM, "_atkType": 1},
                 HEAL: {"_type": 0, "_subType": 2, "_expend": 1, "_costBattle": 30, "_skillTarget": TEAM},
                 HEAL_SCRAFT: {"_type": 0, "_subType": 1, "_expend": 1, "_costType": 1, "_costBattle": 100, "_skillTarget": TEAM},
+                POTION: {"_type": 0, "_subType": 2, "_expend": 1, "_skillTarget": TEAM, "_rng": 3, "_power": 0, "_add1": E.GAIN_HP, "_add1_replace": False, "_add1_param": []},
                 LINE: {"_type": 0, "_subType": 2, "_skillTarget": ROW, "_rng": 3}}.get(sid, {}))
     if sid > PASSIVE:
         case = sid % 2000
@@ -71,6 +73,10 @@ PARAMS = {M.BY_TYPE: (0, 0, 25), M.BY_MAX_HP: (10, 0, 5), M.BY_LOST_HP: (10, 0, 
           **{case: (0, 50) for case in (*M.ANY_TARRY, *M.CAST_TARRY)}, **{case: (50,) for case in (*M.ANY_CAST_TARRY, *M.HEALING, M.CRITICAL, M.OVERCOMING)}}      # 状态的参数，回合数后面的
 
 
+ITEMS = {500 + i: {"_action": 3, "_param1": ADDING + case, "_delay": 25, "_note1": 0, "_note2": 0} for i, case in enumerate((E.GAIN_HP, E.GAIN_EP, E.GAIN_CP, E.REVIVE, E.OBSERVE, 516, ST.POISON))}
+ITEMS[510] = {**ITEMS[500], "_param1": POTION}
+
+
 class Design:
     """role_target：1 选格子、3 自己和队友、9 敌人（和真表同号）。"""
     TARGETS = {ONE_FOE: (False, 9, 9, 1), FOES: (False, 9, 9, 2), FIELD: (True, 1, 9, 3), ALL_FOES: (False, 9, 9, 0), TEAM: (False, 3, 3, 2), ROW: (True, 1, 9, 10), REVIVAL: (False, 4, 4, 2), MYSELF: (False, 5, 5, 0), ALL_ALLIES: (False, 3, 3, 0)}
@@ -79,6 +85,8 @@ class Design:
     def row(self, table, rid):
         if table == "skill":
             return skill(rid)
+        if table in ("item", "text_jp"):
+            return ITEMS.get(rid) if table == "item" else None
         if table == "skill_target":
             return dict(zip(("_sMaps", "_select", "_cast", "_area"), self.TARGETS[rid]))
         if table == "status":                                      # 编号就是 StatusCase；两回合，增减 25%
@@ -149,13 +157,14 @@ class World:
         mobs = [fighter(S.ENEMY, rng, cells[8 + i], team + bench + i, seed, size=int(i == 0 and rng.random() < 0.3)) for i in range(foes)]
         spec = {"roles": list(range(foes)), "uids": [u["uid"] for u in mobs], "lv": 1, "group": 1, "scene": 1}
         group = {"_plusCpPlayer": 50, "_plusCpEnemy": 25, "_combatState": 4}
-        self.session = {module.FIGHT: BS.create(ours[:team], ours[team:], mobs, group, spec, place)}
+        self.session = {module.FIGHT: BS.create(ours[:team], ours[team:], mobs, group, spec, place), "items": {str(iid): {"a": 3, "slot": iid - 400, "bp": 2} for iid in ITEMS}}
         self.fight["pool"] = POOL
         self.fight["bonus"] = [BONUS.roll(POOL, rng) for _ in self.fight["bonus"]]
         P.opening(self.fight, lambda sid: K.load(Design(), sid), RULES, rng)
         self.router, self.rng, self.over, self.opened = Router(), rng, [], False
+        self.used, self.pushed = [], []
         module.register(self.router, rng=rng, rules=RULES)
-        self.known = known = {o: {u["atk"], u["counter"], *u["skills"]} for o, u in self.fight["units"].items()}
+        self.known = known = {o: {u["atk"], u["counter"], *u["skills"], *(row["_param1"] for row in ITEMS.values())} for o, u in self.fight["units"].items()}
         self.client = Client(self, [(u["raw"][S.MAX_HP], u["raw"][S.SPD]) for u in ours[:team]], bench,
                              lambda role, lv: (mobs[role]["raw"][S.MAX_HP], mobs[role]["raw"][S.SPD]), self._skill, bonus_case=lambda i: POOL[i]["case"], known=lambda o: known[o])
 
@@ -183,9 +192,11 @@ class World:
             assert self.over and cmd in (107, 115)                 # 打完以后归旧实现
             return [(209, [], [])] if cmd == 107 else []
         before = {o: (u["pos"], u["attrs"][11]) for o, u in self.fight["units"].items()}
-        out = self.router.dispatch(Ctx(None, self.session, design=Design(), legacy={"battle_over": self._settle}), rpc)
+        out = self.router.dispatch(Ctx(None, self.session, design=Design(), legacy={"battle_over": self._settle, "battle_item": self.used.append}), rpc)
+        self.pushed += [m for m in out if m.index == C_BACKPACK]
+        out = [m for m in out if m.index != C_BACKPACK]
         assert all(m.index == (C_STATUS if m.u32[0][0] > 512 else C_BATTLE) for m in out)
-        shown = [json.loads(m.strs[0][0]) for m in out if m.u32[0][0] == 225]
+        shown = [json.loads(m.strs[0][0], parse_float=lambda text: pytest.fail("225 里有小数 " + text)) for m in out if m.u32[0][0] == 225]
         self._check_cells(before, {int(o) for infos in shown for info in infos for o, a in info["attackees_info"].items() if "new_position" in a})
         return [(m.u32[0][0], m.s32[0] if m.s32 else m.u32[1], m.strs[0]) for m in out]
 
@@ -202,10 +213,20 @@ class World:
         ready = [u for u in client.alive("player") if self.fight["units"][u.order]["cp"] >= 100 and SCRAFT in self.fight["units"][u.order]["skills"]]
         return self.rng.choice(ready) if ready and self.rng.random() < 0.5 else None
 
+    def item(self, me, iid=None):
+        iid = iid or self.rng.choice([int(i) for i in self.session["items"]] or [None])
+        row = K.item(Design(), iid) if iid else None
+        aims = [u for u in self.fight["units"].values() if row and K.allowed(me, u, row["select"]) and (u["hp"] > 0 and (u["side"] == me["side"] or not ST.has(u, M.INVISIBLE)) and u in S.on_field(self.fight))]
+        if aims:
+            at = self.rng.choice(aims)
+            return "item", iid - 400, iid, row["_delay"], [at["order"]], tuple(at["pos"])
+
     def choose(self, client, unit):
         me = self.fight["units"][unit.order]
         usable = [s for s in (K.load(Design(), s) for s in me["skills"]) if K.usable(me, s)]
-        kind = self.rng.choice(("attack", "attack", "skill", "skill", "skill", "move", "wait"))
+        kind = self.rng.choice(("attack", "attack", "skill", "skill", "skill", "item", "move", "wait"))
+        if kind == "item" and (action := self.item(me)):
+            return action
         if kind == "skill" and usable:
             row = self.rng.choice(usable)
             flags = row["cast"] if row["on_map"] else row["select"]
@@ -371,6 +392,128 @@ def test_repeated_requests_do_not_act_for_the_next_unit():
     assert world(101, [], other) == [] and world(104, [foe + 1, 1, 1], []) == []       # 没轮到它
     assert world(101, [], hit)[-1][0] == 226
     assert world(101, [], hit) == [] and world(105, [], []) == [] and world(111, [0], []) == [] and world(104, [me + 1, 1, 1], []) == []
+
+
+def ready_world(**traits):
+    """轮到我方第一个人，没有 AT 奖励、触发，敌人不碍事。"""
+    world = World(0)
+    world.client.open()
+    me = next(u for u in world.fight["units"].values() if u["side"] == S.PLAYER and u["hp"] > 0)
+    for u in world.fight["units"].values():
+        u.update(triggers=[], status=[], spelling=None, traits={})
+        ST.refresh(u)
+    me.update(traits=traits, hp=1, cp=0, ep=0)
+    world.fight["pool"], world.fight["ready"] = [], True
+    world.fight["bonus"] = [BONUS.EMPTY for _ in world.fight["bonus"]]
+    T.interrupt(world.fight["line"], me["order"])
+    return world, me
+
+
+def use(world, me, iid=500, slot=None, target=None):
+    target = target or me
+    out = world(106, [slot or iid - 400, iid], [json.dumps([me["order"] + 1]), json.dumps([target["order"] + 1]), json.dumps(dict(zip("xy", target["pos"])))])
+    return out, world.fight["units"][me["order"]]                  # 存档是整份换掉的，用新的那个人
+
+
+def test_an_item_heals_and_one_is_taken():
+    world, me = ready_world()
+    out, me = use(world, me)
+    assert out[0][0] == 203 and out[-1][0] == 226 and me["hp"] > 1
+    assert world.session["items"]["500"]["a"] == 2 and len(world.pushed) == 1 and world.used == [{E.GAIN_HP}]
+    assert json.loads(out[0][2][0]) == dict(zip("xy", me["pos"]))      # 够得着就不走
+
+
+@pytest.mark.parametrize("longer", (0, 3))
+def test_the_user_walks_until_the_item_reaches(longer):
+    world, me = ready_world(**{M.ITEM_RANGE: longer})
+    mate = next(u for u in world.fight["units"].values() if u["side"] == S.PLAYER and u is not me and u["hp"] > 0)
+    me["pos"], mate["pos"] = [16, 16], [16, 11]
+    out, now = use(world, me, iid=510, target=mate)
+    assert (now["pos"] == [16, 16]) == bool(longer) and json.loads(out[0][2][0]) == dict(zip("xy", now["pos"]))
+
+
+@pytest.mark.parametrize("spoil", ("slot", "store", "empty", "banned"))
+def test_an_item_that_does_nothing_is_answered_but_not_taken(spoil):
+    world, me = ready_world()
+    bag = world.session["items"]
+    if spoil == "store":
+        bag["500"]["bp"] = 3
+    elif spoil == "empty":
+        del bag["500"]
+    elif spoil == "banned":
+        ST.attach(me, Q._add(ST.NO_ITEM, 2), 0)
+    before = json.dumps(bag)
+    out, me = use(world, me, slot=101 if spoil == "slot" else None)
+    assert [m[0] for m in out if m[0] in (203, 225, 226)] == [203, 225, 226] and me["hp"] == 1
+    assert json.dumps(bag) == before and not world.pushed and not world.used
+
+
+def test_a_winning_item_does_not_undo_the_rewards():
+    world, me = ready_world()
+    for u in S.foes(world.fight, me):
+        u["hp"] = 0
+    settle = world._settle
+
+    def reward(battle):
+        world.session["items"]["900"] = {"a": 1, "slot": 900, "bp": 3}
+        return settle(battle)
+
+    world._settle = reward
+    world(106, [100, 500], [json.dumps([me["order"] + 1])] * 2 + ['{"x": 1, "y": 1}'])
+    assert world.over and world.session["items"]["900"]["a"] == 1 and world.session["items"]["500"]["a"] == 2
+
+
+def test_items_cost_nothing_even_when_crafts_cost_more():
+    world, me = ready_world()
+    me["cp"] = 50
+    ST.attach(me, Q._add(696, 30, 2), 0)
+    _, me = use(world, me, iid=510)
+    assert me["cp"] == 50 and me["hp"] > 1
+
+
+def test_raised_healing_stays_whole():
+    _, me = ready_world()
+    assert [type(E.amount(me, "hp", kind, 115.5)) for kind in (1, 2)] == [int, int]
+
+
+def test_silenced_people_can_still_use_items():
+    world, me = ready_world()
+    ST.attach(me, Q._add(ST.NO_CRAFT, 2), 0)
+    ST.attach(me, Q._add(ST.NO_ART, 2), 0)
+    _, me = use(world, me)
+    assert me["hp"] > 1 and world.pushed
+
+
+def test_the_item_quartz_heals_more_and_may_keep_the_item():
+    plain, me = ready_world()
+    _, me = use(plain, me)
+    world, us = ready_world(**{M.ITEM_HEAL: 50, M.ITEM_KEPT: 100})
+    _, us = use(world, us)
+    assert us["hp"] > me["hp"] and not world.pushed and world.session["items"]["500"]["a"] == 3 and world.used
+    world, us = ready_world(**{M.ITEM_KEPT: 100})                   # 只管回復アイテム
+    use(world, us, iid=505)
+    assert world.pushed
+
+
+def test_the_client_is_told_the_item_range():
+    world = World(0)
+    me = next(u for u in world.fight["units"].values() if u["side"] == S.PLAYER)
+    me["traits"] = {M.ITEM_RANGE: 3}
+    world.client.open()
+    world.client.turn()
+    assert world.client.units[me["order"]].item_range == 3
+
+
+def test_bad_states_on_items_land_unless_the_note_says_chance():
+    assert [a["chance"] for a in K.item(Design(), 506)["adds"]] == [100] and not K.item(Design(), 506)["adds"][0]["harmful"]
+    assert K.item(Design(), 1) is None
+
+
+def test_using_an_item_fires_only_what_names_items():
+    world, me = ready_world()
+    me["triggers"] = [TR.make(TR.USE, [(TR.ME, Q._add(E.GAIN_CP, 1, n))], kinds=kinds) for kinds, n in (([TR.ITEM], 7), ([K.CRAFT], 50))]
+    _, me = use(world, me)
+    assert me["cp"] == 7
 
 
 # ---- 和旧实现的交接 ----

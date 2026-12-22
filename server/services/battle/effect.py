@@ -22,7 +22,7 @@ INSTANT = (*RESOURCES, *DELAYS, DEATH, REVIVE, FIXED, *DRAINS, OBSERVE, EXTRA, S
 
 def amount(unit, key, kind, value):
     limit = {"hp": unit["attrs"][S.MAX_HP], "ep": unit["attrs"][S.MAX_EP], "cp": S.MAX_CP}[key]
-    return math.floor(limit * value / 100) if kind == PERCENT else value
+    return math.floor(limit * value / 100 if kind == PERCENT else value)          # 加成过的点数会带小数，客户端只认整数
 
 
 def resource(unit, add, spare=False):

@@ -10,6 +10,7 @@ from . import damage as D
 from . import effect as E
 from . import state as S
 from . import status as ST
+from . import trigger as Q
 from .ground import body
 
 SELF, SELF_FALLEN, TEAM, TEAM_FALLEN, FOE = 1, 2, 4, 8, 64         # SkillTarget
@@ -17,6 +18,7 @@ CASTER, AIM, RANDOM = "caster", "aim", "random"                    # 击退从�
 CRAFT, ART, PASSIVE, AURA = 0, 1, 3, 4                              # skill._type；AURA 是指挥（Command）
 S_CRAFT = 1                                                        # skill._subType
 S_CRAFT_CP = 100
+BATTLE_ITEM = 3                                                    # item._action：战斗中使用的，技能是 _param1
 CP, EP, HP = 1, 2, 3                                               # skill._expend
 RESOURCE = {CP: "cp", EP: "ep", HP: "hp"}
 FULL_MAP = 0
@@ -37,6 +39,23 @@ def load(design, sid):
     text = design.row("text_jp", row["_name"]) if row.get("_name") else None
     return {**row, "name": text["_text"].strip() if text else "", "on_map": target["_sMaps"], "select": flags(target["_select"]), "cast": flags(target["_cast"]), "area": target["_area"],
             "adds": ST.adds(design, row), "shift": _shift(design, row), "knock": _knock(design, row)}
+
+
+@functools.lru_cache(maxsize=256)
+def item(design, iid):
+    """战斗道具当成一招：给谁都是用的人自己选的，坏的状态也照给。概率写在道具的说明里，没写的一定有。不耗 CP、EP（表里填着 CP、0 点，「CP消費+N」会算上去）。不是战斗道具的是 None。"""
+    row = design.row("item", iid)
+    if not row or row["_action"] != BATTLE_ITEM:
+        return None
+    skill = load(design, row["_param1"])
+    said = "".join((design.row("text_jp", row[key]) or {"_text": ""})["_text"] for key in ("_note1", "_note2"))
+    adds = [{**a, "harmful": False, "chance": "status_chance" if a["harmful"] and "確率" in said else 100} for a in skill["adds"]]
+    return {**skill, "kind": Q.ITEM, "_delay": row["_delay"], "_expend": 0, "adds": adds}
+
+
+def heals(skill):
+    """是不是「回復アイテム」：回复、复活、解除异常的。"""
+    return any(a["cures"] or a["case"] in (*E.GAINS, E.REVIVE) for a in skill["adds"])
 
 
 def _shift(design, row):
@@ -81,7 +100,7 @@ def cost(unit, skill):
 def usable(unit, skill):
     """没被封、付得起。S クラフト要 CP 100（文本 4020）；花 HP 的不能把自己花倒。"""
     key, amount = cost(unit, skill)
-    return not ST.banned(unit, skill["_type"] == ART) and (not is_scraft(skill) or unit["cp"] >= S_CRAFT_CP) and (not key or unit[key] >= amount + (key == "hp"))
+    return not ST.banned(unit, Q.kind(skill)) and (not is_scraft(skill) or unit["cp"] >= S_CRAFT_CP) and (not key or unit[key] >= amount + (key == "hp"))
 
 
 def allowed(me, unit, flags):

@@ -13,7 +13,7 @@ import math
 
 # 服务器 → 客户端
 START_BATTLE, END_BATTLE, ATTACK, RETREAT, SPELL, MOVE, WAIT, END_REWARD, START_TURN, CONTINUE = 201, 202, 203, 204, 205, 206, 207, 209, 211, 212
-SBREAK = 210
+SBREAK, ITEM_RANGE = 210, 223
 RETARGET, SINGLE_RETREAT, OPENING, CHANGE, ATTR_UPDATE, POLLING, END_TURN = 215, 217, 218, 222, 224, 225, 226
 FLAGS, SKILL_TARRY, SPELL_TARRY, SYNC, APPEND, REMOVE, TICK, USE = 213, 219, 220, 512, 513, 514, 515, 516      # 后五个是状态模块的
 CANNOT = ("5", "9", "12")                                          # 不能行动、混乱、挑発：不给菜单，直接要 111
@@ -45,6 +45,7 @@ class Unit:
         self.flags, self.attrs = {}, {}                            # attrs：224 给过的能力值
         self.rates = {}                                            # {(219 / 220, 键): 延迟率}
         self.ep = self.cp = None                                   # 消息里给过才知道
+        self.item_range = 0
         self.area = None                                           # 正在咏唱：{"skill", "point" 或 "target"}
 
 
@@ -59,6 +60,7 @@ class Client:
         self.units, self.line = {}, []                             # line：[[单位, 延迟]]，按行动先后
         self.cmds, self.pending = [], None                         # 命令队列；正在拼的一手
         self.finished, self.win = False, None
+        self.item_delay = None                                     # 正在用的道具的延迟，不看技能的
         self.previous_bonus, self.bonuses, self.sync = None, [], {}
         self.sbreak = None                                         # 210 的回答
         self.segments, self.left = [], 0
@@ -136,6 +138,8 @@ class Client:
             self.pools[strs[0]][ints[0]][1] += 1
         elif cmd in (SKILL_TARRY, SPELL_TARRY):
             self._unit(ints[0]).rates[cmd, ints[1]] = ints[2]
+        elif cmd == ITEM_RANGE:
+            self._unit(ints[0]).item_range = ints[1]
         elif cmd in (CONTINUE, CHANGE):
             raise NotImplementedError("客户端模型还没有 %d" % cmd)
 
@@ -217,7 +221,7 @@ class Client:
         return self.sbreak
 
     def turn(self, auto=0, choose=None, sbreak=None):
-        """走一回合；sbreak：在这一手的操作菜单里抢 S 的单位（只有手动时）；choose(client, unit) 给手动操作：("attack", [目标 Order], 技能, (x, y)) / ("spell", 技能, (x, y)) / ("move", (x, y)) / ("wait",)。"""
+        """走一回合；sbreak：在这一手的操作菜单里抢 S 的单位（只有手动时）；choose(client, unit) 给手动操作：("attack", [目标 Order], 技能, (x, y)) / ("spell", 技能, (x, y)) / ("item", 格子, 道具, 延迟, [目标 Order], (x, y)) / ("move", (x, y)) / ("wait",)。"""
         self.turns += 1
         self.send(109, [auto])
         self._perform(self._wait(START_TURN))
@@ -280,6 +284,10 @@ class Client:
             skill, point = args
             self.send(103, [unit.order + 1, skill], [self._point(point)])
             return self._wait(SPELL)
+        if kind == "item":
+            slot, item, self.item_delay, targets, point = args
+            self.send(106, [slot, item], [json.dumps([unit.order + 1]), json.dumps([t + 1 for t in targets]), self._point(point)])
+            return self._wait(ATTACK)
         if kind == "move":
             self.send(104, [unit.order + 1, *args[0]])
             return self._wait(MOVE)
@@ -330,7 +338,9 @@ class Client:
             if kind == ATTACK:
                 hit = [int(o) for o, a in info["attackees_info"].items() if a.get("is_delay")] if skill["affected"] else []
                 if info.get("is_main_skill"):
-                    self._advance(self._tarry(self._rated(self.first, SKILL_TARRY, skill.get("type", 0) * 10 + skill.get("element", 0), skill["delay"])), hit, skill["affected"])
+                    delay = self._rated(self.first, SKILL_TARRY, skill.get("type", 0) * 10 + skill.get("element", 0), skill["delay"]) if self.item_delay is None else self.item_delay
+                    self.item_delay = None
+                    self._advance(self._tarry(delay), hit, skill["affected"])
                 elif hit:
                     self._shift(hit, skill["affected"])
             self._apply(info)

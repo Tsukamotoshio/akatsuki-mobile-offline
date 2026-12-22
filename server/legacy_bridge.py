@@ -25,6 +25,7 @@ from .ids import C_BATTLE, C_STATUS                                   # noqa: E4
 from .services.craft import apply_extra                               # noqa: E402
 from .services import dungeon as DG                                   # noqa: E402
 from .services import resume as RS                                    # noqa: E402
+from .services.battle import effect as E                             # noqa: E402
 from .services.battle import start as BS                              # noqa: E402
 from .services.battle import state as ST                              # noqa: E402
 from .services.battle.turn import END_BATTLE                          # noqa: E402
@@ -562,7 +563,20 @@ def install_backpack(design):
             send_changes(conn, changes)
         return ok
 
-    IT.grant, IT.take, IT.remove, IT.take_slot = grant, take, remove, take_slot
+    legacy_migrate = IT.migrate_bags
+
+    def migrate_bags(conn):
+        """登录时的整理会把リュック里的东西并进、挪进倉庫，又不告诉客户端；先拿出来，整理完放回去。没做过一次性迁移的老档照旧。"""
+        items = conn.state.get("items") or {}
+        packed = {k: r for k, r in items.items() if r and r.get("bp") == N.DUNGEON and IT.item_class(N.key_iid(k)) not in IT.QUARTZ_CLASSES} if conn.state.get("bag_v2_migrated") else {}
+        for key in packed:
+            del items[key]
+        changed = legacy_migrate(conn)
+        for key, rec in packed.items():
+            items["%d@%d" % (N.key_iid(key), rec["slot"]) if key in items else key] = rec
+        return changed
+
+    IT.grant, IT.take, IT.remove, IT.take_slot, IT.migrate_bags = grant, take, remove, take_slot, migrate_bags
     IT.count = lambda conn, item_id: N.count(conn.state, int(item_id), eq(conn))
     IT.bag_for_item = lambda item_id: rules.page(int(item_id))
     IT.push_types = lambda conn, iid, rec: N.push_types(rec, eq(conn))
@@ -1158,6 +1172,7 @@ class LegacyConn(GS.Conn):
             "dungeon_mirror": self._dungeon_mirror,
             "dungeon_battle": self._dungeon_battle,
             "battle_over": self._battle_over,
+            "battle_item": self._battle_item,
             "tower_battle": self._tower_battle,
             "tower_challenged": lambda: self._achv(("on_daily", TOWER_DAILY_KEY),),
             "raid_battle": self._raid_battle,
@@ -1419,6 +1434,12 @@ class LegacyConn(GS.Conn):
         members = [(rid, B._unit_uid(self, order)) for order, rid in enumerate(B.battle_order_roles(self))]
         first = len(B.player_starter_roles(self))
         return {"starters": members[:first], "bench": members[first:], "condition": condition, "place": B.deployment_map(self)}
+
+    def _battle_item(self, cases):
+        """重写的战斗里用了道具：9508「セラスの薬を使用」、3441「模範的メディック」的计数。cases：道具有哪些效果。"""
+        kind = "revive" if E.REVIVE in cases else "hp" if E.GAIN_HP in cases else ""
+        if kind:
+            self._achv(("on_battle_item", kind))
 
     def _battle_over(self, battle):
         """重写的战斗分出了胜负：血量写回旧实现的账本（下一场、地城里回血都看它），由它发奖励、计数。

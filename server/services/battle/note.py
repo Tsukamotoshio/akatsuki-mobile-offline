@@ -272,10 +272,10 @@ def scan(text, to, turns=0, count=0, chance=100, each=100, line=False, known=(),
 
 
 def _moves(words):
-    """「攻撃クラフト/アーツ」→ kinds 等限制。道具还没做，只写了道具的不会发动。"""
+    """「攻撃クラフト/アーツ」→ kinds 等限制。"""
     out = {"kinds": []}
     for word in re.findall(MOVES, words):
-        out["kinds"] += [Q.S_CRAFT if word == "Sクラフト" else ATTACK if word.startswith("通常") else ART if "アーツ" in word else "item" if word == "道具" else CRAFT]
+        out["kinds"] += [Q.S_CRAFT if word == "Sクラフト" else ATTACK if word.startswith("通常") else ART if "アーツ" in word else Q.ITEM if word == "道具" else CRAFT]
     if "攻撃クラフト" in words or "攻撃アーツ" in words:
         out["power"] = True
     if m := re.search("([地水火風時空幻])属性", words):
@@ -518,7 +518,7 @@ def _contents(design, sid, name):
 @functools.lru_cache(maxsize=4)
 def _carriers(design):
     """载体用的状态行：自己没有效果、有图标的。免疫用的（_icons）排在后面，留给没名字的。"""
-    return [sid for sid, row in sorted(design.table("status").items(), key=lambda x: (not x[1]["_event"], x[0])) if row["_case"] == ST.BASIC and row["_iconId"] and not row["_excludingGroupId"] and sid not in (ST.REGEN, ST.CURE_ALL, ST.CURE_DECREASES, *ST.CURE)] or [ST.BASIC]
+    return [sid for sid, row in sorted(design.table("status").items(), key=lambda x: (not x[1]["_event"], x[0])) if row["_case"] == ST.BASIC and row["_iconId"] and not row["_excludingGroupId"] and sid not in ST.SPECIAL] or [ST.BASIC]
 
 
 @functools.lru_cache(maxsize=4)
@@ -537,7 +537,7 @@ def _icons(design):
     """{StatusCase: [有图标、不会顺带解除别的、没有触发时机的行]}，一行都没有的用没图标的；要次数的那几种都有时机，不看。另有用处的几行除外。"""
     out, plain = {}, {}
     for sid, row in sorted(design.table("status").items()):
-        if sid in (0, ST.REGEN, ST.CURE_ALL, ST.CURE_DECREASES, *ST.CURE):
+        if not sid or sid in ST.SPECIAL:
             continue
         good = row["_iconId"] and (row["_case"] in M.COUNTED or not row["_event"] and not row["_excludingGroupId"])
         (out if good else plain).setdefault(row["_case"], []).append(sid)

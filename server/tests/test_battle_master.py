@@ -57,7 +57,12 @@ def test_who_when_and_how_often():
     assert kinds == [[2, 0], [1], [0, 1, 2]]
     _, all_ = Q._read("★味方全体に50％の確率で被ダメージ吸収効果を与える", "被ダメージ20％吸収")
     assert (all_["chance"], all_["cast"]) == (50, K.SELF | K.TEAM)
-    assert Q._read("★回復アイテムを使う時、一定確率で消費しない", "発生確率5%") is None and Q._read("★攻撃アーツで敵を倒した時確率でセピスを入手", "攻撃アーツで敵を倒した時に確率20％で") is None
+    assert Q._read("★攻撃アーツで敵を倒した時確率でセピスを入手", "攻撃アーツで敵を倒した時に確率20％で") is None
+
+
+def test_item_quartz():
+    assert Q._read("★回復アイテムの効果、射程距離アップ", "RNG+2/HP回復量+15%（戦闘中のみ）") == ("traits", {M.ITEM_RANGE: 2, M.ITEM_HEAL: 15})
+    assert Q._read("★回復アイテムを使う時、一定確率で消費しない", "発生確率5%") == ("traits", {M.ITEM_KEPT: 5})
 
 
 def test_locked_abilities_do_nothing():
