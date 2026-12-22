@@ -80,6 +80,9 @@ class EnhDesign:
     def table(self, name):
         return ENH_TABLES[name]
 
+    def row(self, name, i):
+        return {"_class": 12, "_rarity": 1, **ENH_TABLES[name][i]}
+
 
 X = E.Enhance(EnhDesign())
 

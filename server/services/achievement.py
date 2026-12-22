@@ -27,7 +27,7 @@ HAS_POINT, HAS_ACHIEVED, HAS_REWARD, HAS_PERCENTAGE, MORE = 1, 2, 4, 8, 0x20
 GAINED, POINT_INCREASED = 1, 2                                  # Result 里的类型
 PACKET_BYTES = 45000
 SUCCESS, REWARD_ERROR = 0, 3
-TRAINING_EVENT_CHAPTER = 6
+TRAINING_EVENT_CHAPTER, CARNIVAL = 6, 8
 
 
 # 日間成就（_achvParent 911 基礎挑戦 / 913 ノーマル挑戦 / 915 上級挑戦，_achvExpire 1，每个业务日重置）。计数还在旧实现（achv.on_daily 的键），
@@ -112,8 +112,8 @@ def reward_of(design, aid):
 
 
 def manual_ids(design):
-    """不进一键领取的成就：训练评价特别賞（_achvType 6，战斗训练左下角，要玩家手动领；旧实现 2026-11-01 用户定）。"""
-    return {i for i, r in design.table("achievement").items() if r["_achvType"] == TRAINING_EVENT_CHAPTER and reward_of(design, i)}
+    """不进一键领取的成就：训练评价特别賞（_achvType 6，战斗训练左下角，要玩家手动领；旧实现 2026-11-01 用户定）、フェスティバル的任务（在它自己的面板领）。"""
+    return {i for i, r in design.table("achievement").items() if r["_achvType"] in (TRAINING_EVENT_CHAPTER, CARNIVAL) and reward_of(design, i)}
 
 
 def point_of(design, aid):

@@ -20,7 +20,7 @@
 from ..ids import C_BACKPACK, C_ORBMENT, S_ORBMENT
 from ..services import bag as B
 from ..services import currency as CUR
-from ..services.orbment import Orbments
+from ..services.orbment import MASTER, Orbments
 from ..services.role_data import instances, sync_role_message
 
 SYNC, INSERT, REMOVE, UPGRADE, UNLOCK, UPGRADE_SLOT = 256, 272, 273, 274, 288, 289
@@ -194,7 +194,7 @@ def register(router):
         if owner:
             push_role(ctx, owner, s, books)
         if ctx.legacy.get("quartz_upgraded"):
-            ctx.legacy["quartz_upgraded"]()             # 成就计数（还在旧实现）
+            ctx.legacy["quartz_upgraded"](o.quartz(new_iid)["_type"] == MASTER)     # 成就计数（还在旧实现）
 
     def slot_req(ctx, rpc, unlock):
         uid, slot = uid_of(rpc), args(rpc)[0]

@@ -185,10 +185,19 @@ def test_the_bridge_turns_the_mobile_table_into_the_metadata_the_legacy_counting
     fake._period = lambda conn, kind: {}
     monkeypatch.setitem(sys.modules, "achv", fake)
     TABLES["achievement"][9122] = dict(row(9122), _achvParent=911, _checkCount=5)
+    monkeypatch.setitem(TABLES, "beginner_carnival", {})
+    conn = types.SimpleNamespace(state={})
     try:
         LBR.install_achievement(D)
         assert fake.DAILY_ALL_IDS == {9122}
-        assert fake.progress_map(None) == {2: (1, 2), 9122: (6, 5)}      # 旧的日間进度换成手游表的
+        assert fake.progress_map(conn) == {2: (1, 2), 9122: (6, 5)}      # 旧的日間进度换成手游表的
+        daily = []
+        fake.on_daily = lambda conn, key, n=1: daily.append((key, n))
+        fake.on_train(conn)                                                 # 角色训练和熟練度訓練分开记
+        fake.on_proficiency(conn, 3)
+        assert conn.state == {"char_train_count": 1, "train_count": 3} and daily == [("d_char", 1), ("d_prof", 3)]
+        monkeypatch.setitem(TABLES, "beginner_carnival", {1: {}})           # フェスティバル算不出来，别的照算
+        assert fake.progress_map(conn)[2] == (1, 2)
     finally:
         del TABLES["achievement"][9122]
     meta = fake._load_meta()

@@ -9,6 +9,7 @@ import logging
 
 from .. import record
 from ..core.context import Ctx
+from ..services import currency as CUR
 from .frame import KEY_C2S, KEY_S2C, MSG_LOGIN, MSG_RPC, FrameDecoder, FrameEncoder
 from .rpc import decode_client, encode_login_reply, encode_rpcs
 
@@ -128,7 +129,11 @@ class Session:
             self._run(self._on_request)
         rpcs = decode_client(body).rpcs if mtype == MSG_RPC else ()
         self.legacy.before(rpcs)
+        mira = CUR.get(self.legacy.state, CUR.MIRA)
         self._requests(mtype, body, rpcs)
+        spent = mira - CUR.get(self.legacy.state, CUR.MIRA)                # 花米拉的地方很多，统一在这里看这次请求少了多少
+        if spent > 0:
+            self.legacy.mira_spent(spent)
         self.legacy.after()
 
     def _requests(self, mtype, body, rpcs):

@@ -664,7 +664,7 @@ def test_counts_reach_the_achievements_and_the_combat_record(monkeypatch):
     monkeypatch.setitem(sys.modules, "achv", SimpleNamespace(_period=lambda c, kind: {"counts": week}, sync_progress=synced.append))
     monkeypatch.setitem(sys.modules, "battlestats", SimpleNamespace(bump=lambda c, key, n: book.append((key, n)), watch_role=lambda c, role: book.append(role)))
     conn._battle_count({"scraft": 1, "sbreak": 1, "arts": 1, "kill": 3, "ko": 2, "dispel": 1, "cure": 1, "counter": 2}, [100113])
-    assert conn.state["achv_cum"] == {"cum_arts": 3, "cum_scraft": 1, "cum_dispel": 1, "cum_ko": 2, "cum_medic": 1}
+    assert conn.state["achv_cum"] == {"cum_arts": 3, "cum_scraft": 1, "cum_dispel": 1, "cum_ko": 2, "cum_medic": 1, "cum_kill": 3}
     assert week == {"w_kill": 8, "w_scraft": 1} and book == [("sbreak", 1), ("evade", 2), ("disarm", 1), 100113] and len(synced) == 1
 
 

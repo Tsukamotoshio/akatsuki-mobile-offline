@@ -42,7 +42,7 @@ def _special_material(design, target_row, row):
 
 def advance(design, s, target_uid, material_uids, special, behavior, crafts, rng=_random, roll=None):
     """做一次觉醒。behavior(uid, rid) → RoleBehavior id（0 = 空闲）；crafts：旧实现的 craft_data。校验不过抛 Failed。
-    返回 {"ok", "uid", "old_id", "id", "chance", "roll", "cost", "consumed", "crafts", "changes", "updates"}。"""
+    返回 {"ok", "special", "uid", "old_id", "id", "chance", "roll", "cost", "consumed", "crafts", "changes", "updates"}。"""
     by_uid = {uid: rid for _, uid, rid in instances(s)}
     if target_uid not in by_uid:
         raise Failed("目标角色不存在")
@@ -122,6 +122,6 @@ def advance(design, s, target_uid, material_uids, special, behavior, crafts, rng
             s.setdefault("role_luck", {})[target_uid] = plan["luck"]
         if bonus != target["bonus"]:
             s.setdefault("role_attr_bonus", {})[target_uid] = {str(a): p for a, p in bonus.items()}
-    return {"ok": ok, "uid": target_uid, "old_id": old_rid, "id": plan["id"], "chance": plan["chance"], "roll": roll,
+    return {"ok": ok, "special": special, "uid": target_uid, "old_id": old_rid, "id": plan["id"], "chance": plan["chance"], "roll": roll,
             "cost": plan["cost"], "consumed": [(m["uid"], m["id"]) for m in materials], "crafts": done,
             "changes": changes, "updates": updates}

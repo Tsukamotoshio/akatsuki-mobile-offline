@@ -101,7 +101,7 @@ class Game:
         self.router = Router()
         N.register(self.router)
         self.legacy = {"role_extra": None, "after_sync": lambda: self.calls.append("star"),
-                       "quartz_upgraded": lambda: self.calls.append("q+"), "slot_unlocked": lambda: self.calls.append("open")}
+                       "quartz_upgraded": lambda master: self.calls.append("q+"), "slot_unlocked": lambda: self.calls.append("open")}
         self.calls = []
 
     def call(self, cmd, *ints, uid=UID):

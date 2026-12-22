@@ -257,6 +257,7 @@ def install_proficiency(design):
     """熟練度訓練（S_BACKPACK 35 → 36）：旧 equip.handle_backpack 调 _upgrade_equipment，换成手游表的规则（services/equipment）。
     手游上行多了次数（一次升 N 级）；成本整串一起校验，够了才扣、才升（同成同败）。角色 uid → 角色 id、
     升级后推角色更新还用旧代码（角色在第 3 组）。和旧实现的差别：成本、升阶链按手游表，升阶查角色稀有度。"""
+    import achv
     import currency as C
     import equip as EQ
     import handlers as H
@@ -288,6 +289,7 @@ def install_proficiency(design):
             lvs = list((conn.state.get("equip_lv") or {}).get(str(rid)) or [0, 0])
             lvs[kind] = lv
             conn.state.setdefault("equip_lv", {})[str(rid)] = lvs
+            achv.on_proficiency(conn, count)
             Q.persist(conn)
         EQ._reply(conn, EQ._REPLY_UPGRADE, rid_req, 0, err)
         if err == E.OK:
@@ -314,10 +316,12 @@ def install_transmute(design):
     装備回数按原版（services/equipment.Wear）：产出给初始回数，穿着的錬成后 = 初始回数 − 1。"""
     import copy
 
+    import achv
     import equip as EQ
     import quests as Q
     from .ids import C_BACKPACK, C_CURRENCY
     from .modules import backpack as N
+    from .services import beginner_carnival as BC
     from .services import currency as CN
     from .services import equipment as E
     from .services.rewards import Rewards
@@ -409,6 +413,8 @@ def install_transmute(design):
             lv_up = int(nlv > level_of(trec)[0])
             e = trec.setdefault("attr", {}).setdefault("enhancement", {})
             e["level"] = {**(e.get("level") or {}), "id": rules.levels(tiid)[0], "lv": nlv, "xp": nxp}
+            for key in BC.enhanced(design.row("item", tiid)):               # 达成时会存盘，所以放在结果写好之后
+                achv.bump(conn, key)
             Q.persist(conn)
             if mode == "bag":
                 changes.append(N.change(trec, tiid, equipped(conn)))
@@ -442,6 +448,8 @@ def install_transmute(design):
                                    attr, equipped(conn))
             else:
                 trec["iid"], trec["attr"] = result, attr          # 还穿在原角色身上，槽号（客户端 uid）不变
+            for key in BC.remade(design.row("item", tiid)):
+                achv.bump(conn, key)
             Q.persist(conn)
             send(conn, updates, changes)
             if mode == "worn":
@@ -720,14 +728,35 @@ def install_achievement(design):
     日間成就、週間レイドバトル的进度和週間、月間的门槛换成手游表的（services/achievement：旧实现的表是 PC 版的，几个 id 在手游上是别的成就）。"""
     import achv as A
     rows = design.table("achievement")
-    from .services.achievement import WEEKLY_RAID, daily_ids, daily_progress, on_mobile, reward_of, weekly_raid_progress
+    from .services import beginner_carnival as BC
+    from .services.achievement import POWER, WEEKLY_RAID, daily_ids, daily_progress, on_mobile, reward_of, weekly_raid_progress
     legacy_daily, progress = A.DAILY_ALL_IDS, A.progress_map
 
     def progress_map(conn):
-        prog = on_mobile(design, {k: v for k, v in progress(conn).items() if k not in legacy_daily})
+        old = progress(conn)
+        prog = on_mobile(design, {k: v for k, v in old.items() if k not in legacy_daily})
         prog.update(daily_progress(design, A._daily(conn).get("counts") or {}))
         prog.update(weekly_raid_progress(design, A._period(conn, "week").get("counts") or {}))
+        try:
+            prog.update(BC.progress(design, conn.state, old.get(POWER[1], (0, 0))[0]))
+        except Exception:                                                       # 别的成就照算
+            log.exception("フェスティバル的进度算不出来")
         return prog
+
+    def on_daily_quest(conn):
+        """旧 quests.complete 完成每日任务时调它，旧 achv 里没有这个函数。"""
+        week = A._period(conn, "week")["counts"]
+        week["w_dailyquest"] = int(week.get("w_dailyquest") or 0) + 1
+        A.on_daily(conn, "d_quest")
+        A.bump(conn, "cum_daily_quest")
+
+    def trained(conn, total, daily, n):
+        conn.state[total] = int(conn.state.get(total) or 0) + n
+        A.on_daily(conn, daily, n)
+
+    A.on_daily_quest = on_daily_quest
+    A.on_train = lambda conn: trained(conn, "char_train_count", "d_char", 1)          # 旧实现把角色训练也记成熟練度訓練
+    A.on_proficiency = lambda conn, n: trained(conn, "train_count", "d_prof", n)
 
     A.DAILY_ALL_IDS = frozenset(daily_ids(design))
     A.WEEKLY_ALL_IDS = A.WEEKLY_ALL_IDS | frozenset(WEEKLY_RAID)                # 换周时撤销
@@ -869,12 +898,22 @@ def install_training(design):
     - 没有任务的关，第一次通关发 _clearGift（クリア奖励）：有任务的关由任务的报酬触发器发，没有任务的没人发。_rushGift（每次通关的奖励）旧收尾本来就发。
     旧函数拿 quickbattle.trigger 去配刚打完的战斗的 trigger_id，没有触发器的关两边都是 0，任何没触发器的战斗都配得上
     （手游表里 3021 个战斗关没有触发器）；所以 push_start_battle 里别的战斗开场会清掉没被训练关标记过的 quickbattle（install_battle_start）。"""
+    import achv
     import quests as Q
     import rewards as RW
     import training as T
+    from .services import beginner_carnival as BC
     from .services import training_event as TE
     from .services.rewards import Rewards
     rewards = Rewards(design.table("giftbox"), design.table("itemdrop"))    # 旧实现的礼盒表是 PC 版的，手游的关卡奖励礼盒（3xxxx / 4xxxx）它查不到
+    on_training_clear = achv.on_training_clear
+
+    def training_clear(conn, row=None):
+        for key in BC.stage_cleared(row) if row else ():
+            achv.bump(conn, key)
+        return on_training_clear(conn, row)
+
+    achv.on_training_clear = training_clear
     original, original_rush, original_stage = T.after_battle, T._grant_stage_rewards, T.stage
 
     def after_battle(conn, battle_tid):
@@ -1271,7 +1310,8 @@ class LegacyConn(GS.Conn):
             "training_prepare": self._training_prepare,
             "training_run": self._training_run,
             "training_rushed": self._training_rushed,
-            "quartz_upgraded": lambda: self._achv(("bump", "cum_quartz"), ("on_daily", "d_quartz")),
+            "achv_sync": lambda: self._achv(("sync_progress",)),
+            "quartz_upgraded": lambda master: self._achv(("bump", "cum_quartz"), ("on_daily", "d_quartz"), *[("bump", "cum_quartz_master")] * master),
             "slot_unlocked": lambda: self._achv(("bump", "cum_slot_open"),),
             "resume_load": self._resume_load,
             "resume_drop": self._resume_drop,
@@ -1345,6 +1385,7 @@ class LegacyConn(GS.Conn):
                 achv.on_training_clear(self, row)
             except Exception:
                 log.exception("扫荡 %s 的成就计数失败", te)
+        self._achv(("bump", "cum_rush", times))
         Q.persist(self)
 
     def _training_tutorial(self):
@@ -1527,7 +1568,7 @@ class LegacyConn(GS.Conn):
         import battlestats
         try:
             total, week = self.state.setdefault("achv_cum", {}), achv._period(self, "week")["counts"]
-            for book, keys in ((total, {"scraft": "cum_scraft", "arts": "cum_arts", "dispel": "cum_dispel", "ko": "cum_ko", "cure": "cum_medic"}),
+            for book, keys in ((total, {"scraft": "cum_scraft", "arts": "cum_arts", "dispel": "cum_dispel", "ko": "cum_ko", "cure": "cum_medic", "kill": "cum_kill"}),
                                (week, {"scraft": "w_scraft", "kill": "w_kill"})):
                 for what, key in keys.items():
                     if n := counts.get(what):
@@ -1750,6 +1791,7 @@ class LegacyConn(GS.Conn):
         rows = self.design.table("item")
         try:
             A.on_daily(self, "d_shop")
+            A.bump(self, "cum_shop_items", sum(items.values()))
             quartz = sum(n for iid, n in items.items() if (rows.get(iid) or {}).get("_class") == 6)
             if quartz:
                 A.bump(self, "cum_shop_quartz", quartz)
@@ -1861,6 +1903,8 @@ class LegacyConn(GS.Conn):
         try:
             if result["ok"]:
                 A.bump(self, "cum_awaken", 1)
+                if result["special"]:
+                    A.bump(self, "cum_ultimate", 1)
             A.sync_progress(self)
         except Exception:
             log.exception("觉醒的成就计数失败")
@@ -1888,11 +1932,16 @@ class LegacyConn(GS.Conn):
         """成就 / 新人訓練的计数（还在旧实现）：9504 等「クオーツ強化」= cum_quartz，日間 9115 = d_quartz，
         9513「スロット解放」= cum_slot_open。"""
         import achv
-        for fn, key in calls:
+        for fn, *args in calls:
             try:
-                getattr(achv, fn)(self, key, 1) if fn == "bump" else getattr(achv, fn)(self, key)
+                getattr(achv, fn)(self, *args)
             except Exception:
-                log.exception("成就计数失败：%s", key)
+                log.exception("成就计数失败：%s %s", fn, args)
+
+    def mira_spent(self, amount):
+        import quests as Q
+        self._achv(("bump", "cum_mira_spent", amount))
+        Q.persist(self)
 
     def _airship_counts(self, counts):
         """飞行船做了什么（services/airship 的 counts）记进成就。"""

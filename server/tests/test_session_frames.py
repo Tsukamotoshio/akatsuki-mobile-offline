@@ -67,6 +67,28 @@ def test_each_rpc_in_its_own_frame():
     assert [len(decode_client(body).rpcs) for _, body in frames] == [1, 1]     # 片数头、数据片各一帧
 
 
+def test_mira_spent_by_a_request_is_reported():
+    spent, r = [], Router()
+
+    class Counting(Legacy):
+        def __init__(self, addr, out):
+            super().__init__(addr, out)
+            self.state = {"currencies": {"16": [500, 0]}}
+            self.mira_spent = spent.append
+
+    @r.route(S_STATUS, 999)
+    def change(ctx, rpc):
+        ctx.put("currencies", {"16": [rpc.u32[1][0], 0]})
+
+    async def run():
+        s = Session(None, Writer(), r, FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), None, None, Counting, login.enter)
+        for left in (380, 380, 900):                               # 花了 120、没变、得了 520
+            s.on_message(F.MSG_RPC, encode_rpcs([Rpc.make(S_STATUS, u32=[[999], [left]])]))
+
+    asyncio.run(run())
+    assert spent == [120]
+
+
 def test_login_restores_save_then_establishes_session(tmp_path):
     store = Store(str(tmp_path / "save.json"), ["quests", "login_times"])
     store.save({"quests": {"1": 1}, "login_times": {"first": 100, "last": 200, "login": 300}, "junk": 1})
