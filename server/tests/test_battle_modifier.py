@@ -22,7 +22,7 @@ PLAIN = B.skill(B.NEAR)                                           # 100 力量�
 
 def add(case, *params, sid=None, **more):
     params = [*params, 0, 0, 0, 0, 0, 0][:6]
-    return {"id": sid or case, "case": case, "params": params, "chance": 100, "bonus": 0, "without": [], "cures": (), "cap": 0, "bound": 0, "harmful": ST.harmful(case, params), **more}
+    return {"id": sid or case, "case": case, "params": params, "chance": 100, "bonus": 0, "without": [], "cures": (), "blocks": [], "cap": 0, "bound": 0, "harmful": ST.harmful(case, params), **more}
 
 
 def pair(*mine, foe=(), **me):
@@ -352,7 +352,7 @@ class Table:
 
 
 def test_adds_from_the_table():
-    skill = {"_id": 1, **{"_add%d" % n: n if n < 9 else 0 for n in range(1, 13)}, **{"_add%d_replace" % n: False for n in range(1, 13)}}
+    skill = {"_id": 1, "_type": K.CRAFT, **{"_add%d" % n: n if n < 9 else 0 for n in range(1, 13)}, **{"_add%d_replace" % n: False for n in range(1, 13)}}
     adds = {a["id"]: a for a in ST.adds(Table(), skill)}
     assert list(adds) == [3, 1, 2, 4, 5, 6]                        # 护盾排最前；不认识的、触发类的不列也不报错
     assert (adds[3]["cap"], adds[4]["bound"], adds[2]["bound"], adds[1]["bound"]) == (2, 3, 3, 0)

@@ -120,9 +120,9 @@ def test_heroes_know_visible_crafts_and_their_arts():
     skills = {1: {"_type": 0}, 2: {"_type": 0}, 3: {"_type": 4}, 4: {"_type": 0}, 9: {"_type": 1, "_mobArt": False, **need}}
     tables = {"skill": skills, "orbment": {1: {"_links": ["0"]}}, "item": {}, "quartz": {}}
     design = SimpleNamespace(table=tables.get, row=lambda t, i: tables[t].get(i))
-    crafts = SimpleNamespace(visible=lambda group, server, rarity, avatar: [(s, s if s in server else None) for s in (1, 2, 3)])
+    crafts = SimpleNamespace(visible=lambda group, server, rarity, avatar, worn: [(s, s if s in server else None) for s in (1, 2, 3)])
     role = {"_craftGroup": 7, "_rarity": 1, "_avatarId": 1, "_orbment": 1}
-    assert K.known(design, role, [0], crafts, {"7": {"crafts": [1, 3, 4]}}) == [1, 9]      # 2 没学，3 是指挥，4 看不见
+    assert K.known(design, role, {"quartz": [0]}, crafts, {"7": {"crafts": [1, 3, 4]}}) == [1, 9]      # 2 没学，3 是指挥，4 看不见
 
 
 # ---- 出手 ----

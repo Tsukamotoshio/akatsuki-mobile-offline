@@ -1,6 +1,6 @@
 """状态：技能附加了什么、中不中、能力值怎么变、不能做什么、回合怎么数。纯函数。
 
-单位身上的状态 = {"id"（status 表）, "case"（StatusCase）, "params"（6 个数，头一个是回合数，0 不限）, "tick"（过了几回合）, "used" / "cap"（用了几次、能用几次，0 不限）, "bound"（跟着哪个状态一起没，0 没有）, "src"（谁加的 Order）}，放在 unit["status"]。
+单位身上的状态 = {"id"（status 表）, "case"（StatusCase）, "params"（6 个数，头一个是回合数，0 不限）, "tick"（过了几回合）, "used" / "cap"（用了几次、能用几次，0 不限）, "bound"（跟着哪个状态一起没，0 没有）, "blocks"（挡住哪些 [[状态, StatusCase, 有効率]]，0 是不限）, "src"（谁加的 Order）, "aura"（指挥给的）}，放在 unit["status"]。
 能力值：unit["raw"] 是没有状态时的，unit["bare"] 是没算装备的（百分比按它算），unit["attrs"] 是算进状态后的，状态一变就重算。
 做了能力值增减、AILMENTS 里的异常和它们的解除、modifier.py 里的；当场结算的效果（effect.INSTANT）也从 adds 列出，由 turn.py 结算；别的 StatusCase 不附加。
 """
@@ -15,9 +15,10 @@ from . import modifier as M
 from . import state as S
 from .hero import MINIMUM, PERCENT, POINT
 
-APPEND, REMOVE, TICK, USE = 513, 514, 515, 516                     # C_STATUS 的命令
+SYNC, APPEND, REMOVE, TICK, USE = 512, 513, 514, 515, 516          # C_STATUS 的命令；SYNC 换掉整个池
 ADDED, REMOVED, UPDATED, USED = 1, 2, 3, 4                         # 前三个是演出里的 status_change；USED 是用掉一次，演出里也算更新
-BASIC = 1                                                          # 没有效果的状态，有的带着要解除的组
+PASSIVE, AURA = 3, 4                                               # skill._type；AURA 是指挥（Command）
+BASIC = 1                                                          # 自己没有效果的状态，有的带着一组：附加时解除组里的，留在身上时还挡住它们
 NO_CRAFT, NO_ART, NO_ITEM, STUN, PETRIFY, CHAOS, BLIND, SLEEP, POISON, BURN, FREEZE, INTERRUPT = 1024, 1025, 1026, 1040, 1041, 1042, 1043, 1045, 1046, 1047, 1048, 1059
 FROZEN = (STUN, PETRIFY, SLEEP, FREEZE)                            # 不能行动
 HELPLESS = (*FROZEN, CHAOS)                                        # 必中；也不能自己操作
@@ -39,11 +40,13 @@ TOTAL_CAP = 100                                                    # 各来源�
 ATTACHED = {*AILMENTS, *CHANGES, *SHIFTS, *M.CASES}                 # 会留在身上的
 HARMFUL = {*AILMENTS, INTERRUPT, *E.LOSSES, E.DEATH, E.FIXED, *M.HARMFUL, *(case for case, (_, sign) in CHANGES.items() if sign < 0),
            *(case for case, (_, sign) in SHIFTS.items() if (sign > 0) == (case in WORSE_UP))}
-LATER = {1044: "撤退（W4b）", 1282: "宝箱奖励（W5）", 1283: "撤退（W4b）", 1284: "撤退（W4b）", 4102: "地城士气"}      # 技能表里有、还没做的
+LATER = {1044: "撤退（W4b）", 1076: "道具效果（W4b）", 1077: "道具效果（W4b）", 1282: "宝箱奖励（W5）", 1283: "撤退（W4b）", 1284: "撤退（W4b）", 4102: "地城士气"}      # 技能表里有、还没做的
 RESIST_GROUPS = {200000: tuple(case for case, (_, sign) in CHANGES.items() if sign < 0), 199999: (E.GAIN_DELAY,), 200001: (E.DEATH,)}
 # ↑ 抗性表里代表一类的编号：能力低下、遅延、即死；其余编号就是那个状态
 WORDS = {NO_CRAFT: "封技", NO_ART: "封魔", STUN: "気絶", PETRIFY: "石化", CHAOS: "混乱", BLIND: "暗闇", SLEEP: "睡眠", POISON: "毒", BURN: "炎傷", FREEZE: "凍結", INTERRUPT: "駆動解除", E.DEATH: "戦闘不能", M.TAUNT: "挑発"}
-EFFECT_WORDS = {E.GAIN_DELAY: "遅延", E.LOSE_CP: "CP", E.LOSE_EP: "EP", 712: "崩し", 707: "被ダメージ", 696: "CP消費", **dict.fromkeys(M.SHIELDS, "領域|防御|反射|シールド|障壁")}
+SHIELD_WORDS = "領域|防御|反射|シールド|障壁"
+EFFECT_WORDS = {E.GAIN_DELAY: "遅延", E.LOSE_CP: "CP", E.LOSE_EP: "EP", 712: "崩し", 707: "被ダメージ", 696: "CP消費", **dict.fromkeys(M.SHIELDS, SHIELD_WORDS)}
+OPENING_WORDS = {**dict.fromkeys(M.SHIELDS, SHIELD_WORDS), BASIC: "異常|低下", M.UNDYING: "戦闘不能"}      # 开战按概率给的那几种
 ATTR_WORDS = {2: "HP", 4: "EP", 6: "STR", 7: "DEF", 8: "ATS", 9: "ADF", 10: "SPD", 11: "MOV", 12: "DEX", 13: "AGL", 14: "RNG", 15: "命中", 16: "命中", 17: "回避", 18: "回避",
               19: "クリティカル", 20: "クリティカル", 21: "クリティカル"}
 CURE_ALL, CURE_DECREASES, CURE = 10111, 10112, range(10101, 10111)  # 解除用的状态：全部异常、全部能力低下、10000 + 那种异常的编号。技能说明对出来的
@@ -54,14 +57,14 @@ log = logging.getLogger(__name__)
 
 # ---- 技能附加的状态 ----
 def adds(design, skill):
-    """技能附加的状态 [{"id", "case", "params", "chance", "bonus", "without", "cures", "cap", "bound", "harmful"}]，没做的不列。chance：数字或 rules 里的键，bonus：等级加成；without：附加时一起解除哪些（group_rows 的行）；
-    cures：不附加，只解除这些 case；cap：能用几次；bound：跟着哪个护盾状态一起没（「領域」那样，几条不限回合的和有次数的护盾一起给）；harmful：坏的给对方，好的给自己人。"""
-    out = []
+    """技能附加的状态 [{"id", "case", "params", "chance", "bonus", "without", "cures", "cap", "bound", "blocks", "harmful"}]，没做的不列。chance：数字或 rules 里的键，bonus：等级加成；without：附加时一起解除哪些（group_rows 的行）；
+    cures：不附加，只解除这些 case；cap：能用几次；bound：跟着哪个护盾状态一起没（「領域」那样，几条不限回合的和有次数的护盾一起给）；blocks：留在身上的时候挡住哪些；harmful：坏的给对方，好的给自己人。"""
+    out, lasting = [], skill["_type"] in (PASSIVE, AURA)
     for n in range(1, 13):
         row = design.row("status", skill["_add%d" % n]) if skill.get("_add%d" % n) else None
         cures = _cured(design, row["_id"]) if row else ()
         if cures:
-            out.append({"id": row["_id"], "case": row["_case"], "params": [], "chance": 100, "bonus": 0, "without": [], "cures": cures, "cap": 0, "bound": 0, "harmful": False})
+            out.append({"id": row["_id"], "case": row["_case"], "params": [], "chance": 100, "bonus": 0, "without": [], "cures": cures, "cap": 0, "bound": 0, "blocks": [], "harmful": False})
             continue
         if not row:
             continue
@@ -73,11 +76,14 @@ def adds(design, skill):
             continue
         params = skill["_add%d_param" % n] if skill["_add%d_replace" % n] else row["_caseParams"]
         if dispel or case in (INTERRUPT, M.PIERCE, *E.INSTANT) or params[0] >= 0:
-            percent, bonus = _odds(design, skill, case)
+            bad = _strips(design, without) if dispel else harmful(case, params)
+            percent, bonus = (at_opening(notes_of(design, skill)[0], case), 0) if lasting and not bad else _odds(design, skill, case)
+            stays = dispel and params[0] >= (0 if lasting else 1)  # 主动技能的 0 是当场解除，被动的 0 是一直有
             out.append({"id": row["_id"], "case": case, "params": list(params), "chance": percent, "bonus": bonus, "without": without, "cures": (),
-                        "cap": row["_eventCounterCap"] if case in M.COUNTED else 0, "bound": 0, "harmful": _strips(design, without) if dispel else harmful(case, params)})
+                        "cap": row["_eventCounterCap"] if case in M.COUNTED else 0, "bound": 0, "harmful": bad,
+                        "blocks": [[r["_statusId"], r["_statusCase"], r["_groupParams"][0]] for r in without if r["_statusId"] or r["_statusCase"]] if stays else []})
     shield = next((a for a in out if a["case"] in M.SHIELDS and a["cap"]), None)
-    if shield:
+    if shield and not lasting:
         for a in out:
             if a is not shield and a["case"] in ATTACHED and a["case"] not in M.COUNTED and not a["params"][0]:
                 a["bound"] = shield["id"]
@@ -94,7 +100,7 @@ def harmful(case, params):
 def _strips(design, members):
     """解除一组状态：组里好的不比坏的少，就是用来对付敌人的。"""
     cases = [row["_statusCase"] or (design.row("status", row["_statusId"]) or {"_case": BASIC})["_case"] for row in members]
-    return 2 * sum(case in HARMFUL for case in cases) <= sum(case in ATTACHED for case in cases)
+    return 2 * sum(case in HARMFUL or case == E.GAIN_DELAY for case in cases) <= sum(case in ATTACHED for case in cases)
 
 
 def _cured(design, sid):
@@ -103,10 +109,20 @@ def _cured(design, sid):
     return {CURE_ALL: AILMENTS, CURE_DECREASES: tuple(case for case, (_, sign) in CHANGES.items() if sign < 0)}.get(sid, ())
 
 
-def chance(notes, case):
-    """说明一、二里对敌人附加的概率：写了数字就是数字；只说「確率」的是 rules 里的键；提到了没说概率的 100；没提到的，异常和即死按「確率」、别的 100。"""
+def chance(notes, case, unsaid="status_chance"):
+    """说明一、二里对敌人附加的概率：写了数字就是数字；只说「確率」的是 rules 里的键；提到了没说概率的 100；没提到的，异常和即死按 unsaid、别的 100。"""
     said = [x for x in (_said(text, case) for text in notes[:2]) if x is not None]
-    return next((x for x in said if isinstance(x, int) and x < 100), said[0] if said else "status_chance" if case in WORDS else 100)
+    return next((x for x in said if isinstance(x, int) and x < 100), said[0] if said else unsaid if case in WORDS else 100)
+
+
+def at_opening(text, case):
+    """被动给自己人的：说明里「戦闘開始…N%の確率で」给的护盾、免疫等按 N，别的一定有。"""
+    word = OPENING_WORDS.get(case)
+    for item in re.split(r"\n(?=\s*[0-9A-Z]+[.．])", text) if word else ():
+        odds = re.search(r"戦闘開始[^\n]{0,30}?(\d+)[%％]の確率", item)
+        if odds and re.search(word, item):
+            return int(odds[1])
+    return 100
 
 
 def _said(text, case):
@@ -153,7 +169,7 @@ def _levels(design):
 
 def _odds(design, skill, case):
     """(概率, 等级加成)。说明一、二的数字各级不同的，已经是这一级的，不再加。"""
-    percent = chance(notes_of(design, skill), case)
+    percent = chance(notes_of(design, skill), case, **({"unsaid": 100} if skill["_type"] in (PASSIVE, AURA) else {}))      # 被动用「次の効果」带过的没有概率
     fixed, bonus = by_level(notes_of(design, skill)[2], case)
     if fixed is not None:
         return fixed, 0
@@ -199,16 +215,27 @@ def resistance(design, role):
 def lands(add, target, rules, roll):
     """对敌人附加中不中。roll：0–100 的随机数。"""
     percent = rules[add["chance"]] if isinstance(add["chance"], str) else add["chance"]
-    return roll < min(100, percent + add["bonus"]) * target["resist"].get(add["case"], 100) / 100
+    return roll < min(100, percent + add["bonus"]) * target["resist"].get(add["case"], 100) / 100 * passes(target, add) / 100
+
+
+def passes(unit, add):
+    """身上的免疫放过百分之几。"""
+    return min((rate for s in unit["status"] for sid, case, rate in s["blocks"] if sid in (0, add["id"]) and case in (0, add["case"])), default=100)
 
 
 # ---- 加上、去掉、过一回合。返回演出用的变化 [(ADDED / REMOVED / UPDATED, 状态)] ----
-def attach(unit, add, src=None):
-    """src：谁加的（Order）。"""
+def strength(params):
+    return sum(map(abs, params[1:]))
+
+
+def attach(unit, add, src=None, aura=False):
+    """src：谁加的（Order）；aura：是指挥给的。"""
     if add["cures"]:
         return remove(unit, lambda s: s["case"] in add["cures"])
     if add["bound"] and not any(s["id"] == add["bound"] for s in unit["status"]):
         return []
+    if any(s["id"] == add["id"] and not s["params"][0] and not s["cap"] and strength(s["params"]) >= strength(add["params"]) for s in unit["status"]):
+        return []                                                  # 已经有不限回合又不弱的，限时的不顶替它
     if add["case"] in BREAKS:
         unit["spelling"] = None
     if add["case"] == INTERRUPT:
@@ -219,9 +246,9 @@ def attach(unit, add, src=None):
             any(row[k] for k in ("_statusId", "_statusCase")) and row["_statusId"] in (0, s["id"]) and row["_statusCase"] in (0, s["case"]) for row in add["without"])
 
     out = remove(unit, replaced)
-    if add["case"] == BASIC:                                       # 只解除，自己不留下
+    if add["case"] == BASIC and not add["blocks"]:                 # 只解除，自己不留下
         return out
-    status = {"id": add["id"], "case": add["case"], "params": add["params"], "tick": 0, "used": 0, "cap": add["cap"], "bound": add["bound"], "src": src}
+    status = {"id": add["id"], "case": add["case"], "params": add["params"], "tick": 0, "used": 0, "cap": add["cap"], "bound": add["bound"], "blocks": add["blocks"], "src": src, "aura": aura}
     unit["status"].append(status)
     refresh(unit)
     return [*out, (ADDED, status)]
@@ -255,6 +282,11 @@ def shown(status):
     return {"id": status["id"], "case_params": status["params"], "tick_counter": status["tick"], "event_counter": status["used"]}
 
 
+def pools(units):
+    """整个状态池，C_STATUS SYNC 的内容。"""
+    return {"pools": {u["uid"]: [shown(s) for s in u["status"]] for u in units if u["status"]}}
+
+
 # ---- 效果 ----
 def has(unit, *cases):
     return any(s["case"] in cases for s in unit["status"])
@@ -285,9 +317,12 @@ def refresh(unit):
     S.change(unit)
 
 
+NO_FLAGS = {str(i): 0 for i in range(1, 14)}
+
+
 def flags(unit):
     """客户端的 RoleStatusFlag 计数（213、续战）。13 个键缺一个客户端就报错。"""
-    out = {str(i): 0 for i in range(1, 14)}
+    out = dict(NO_FLAGS)
     for s in unit["status"]:
         if s["case"] in FLAGS:
             out[str(FLAGS[s["case"]])] += 1

@@ -158,8 +158,7 @@ def battle_messages(conn):
     state = conn.state
     fight = state.get(BS.FIGHT)
     if fight:
-        pools = {u["uid"]: [STATUS.shown(s) for s in u["status"]] for u in fight["units"].values() if u["status"]}
-        statuses = json.dumps({"pools": pools}, separators=(",", ":"))
+        statuses = json.dumps(STATUS.pools(fight["units"].values()), separators=(",", ":"))
         strings = RS.resume_strings(fight_units(conn, fight), BS.battle_input(fight), 0, 0, fight["sbreak"] is not None)
     else:
         statuses = RS.status_json(state)

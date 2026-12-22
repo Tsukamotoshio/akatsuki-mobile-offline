@@ -1,0 +1,105 @@
+"""常驻加成：被动、指挥（Command）、羁绊、衣替ボーナス、装备附带的技能，敌人的 _addSkills。开战时一次给齐。纯函数。
+
+给谁写在技能的对象里（自己、全队、场上队友、敌方全体），给什么写在 _add1–12。只有「何时」没有「做什么」的那些（Basic 带事件，效果只在说明里）还没做；
+オーブメント・M 的 LINE 效果也是那一类，它带着的几个被动先不给。
+指挥者倒下，指挥给的就没了；复活的人把没有回合、次数限制的拿回来。同一个状态只留强的一份（玩家实测：同名同级的不叠，不同级的叠）。
+"""
+from ..kizuna import unlocked
+from . import effect as E
+from . import skill as K
+from . import state as S
+from . import status as ST
+from . import timeline as T
+
+LIMITS = (("hp", S.MAX_HP), ("ep", S.MAX_EP))
+
+
+# ---- 谁带着什么 ----
+def of_hero(design, role, data, crafts, book):
+    """data：RoleData.build 的结果；crafts：services/craft.Crafts；book：craft_data。"""
+    line = {row["_skillGroup"] for row in design.table("star_plate").values()}
+    out = [now or sid for sid, now in K.visible(design, role, data, crafts, book) if crafts.group_of(sid) not in line]
+    out += [sid for _, sid in unlocked(design, role["_roleGroup"], data.get("kizuna_members_group_id") or ())]
+    out += [row["_skillId"] for row in design.table("avatarbonus").values() if all(str(a) in (data.get("avatar") or {}) for a in row["_avatarIDs"] if a)]
+    gear = [design.row("item", worn["iid"]) for worn in (data.get("equipment_item") or {}).values()]
+    for eid in (*data["equipment"], *(row["_param1"] for row in gear if row)):
+        row = design.row("equipment", eid) if eid else None
+        out += [row[k] for k in ("_add1", "_add2", "_add3")] if row else []
+    return _lasting(design, out)
+
+
+def of_mob(design, role):
+    return _lasting(design, role["_addSkills"])
+
+
+def _lasting(design, ids):
+    rows = {sid: design.row("skill", sid) for sid in ids if sid}
+    return [sid for sid, row in rows.items() if row and row["_type"] in (K.PASSIVE, K.AURA)]
+
+
+# ---- 给 ----
+def _grants(battle, skill):
+    """[(带着的人, 给谁, 附加项, 是不是指挥)]。免疫先给，敌方的减益最后。"""
+    out = []
+    for me in S.alive(battle):
+        for row in map(skill, me["passives"]):
+            out += [(me, u, add, row["_type"] == K.AURA) for u in S.alive(battle) if K.allowed(me, u, row["cast"]) for add in row["adds"] if not add["cures"]]
+    return sorted(out, key=lambda g: (g[0]["side"] != g[1]["side"], not g[2]["blocks"]))
+
+
+def _stays(add):
+    return add["case"] in ST.ATTACHED or bool(add["blocks"])
+
+
+def _attach(me, unit, add, aura):
+    """同一个状态已经有更强的就不给。"""
+    def rank(params):
+        return params[0] == 0, ST.strength(params)
+
+    same = next((s for s in unit["status"] if s["id"] == add["id"]), None)
+    return [] if same and rank(same["params"]) >= rank(add["params"]) else ST.attach(unit, add, me["order"], aura)
+
+
+def _takes(me, unit, add, rules, rng):
+    """自己人的代价只有免疫挡得住（「队里有某人时」的加成：自己带一增一减抵消，那个人带的免疫去掉减的）；给敌人的只有坏的。"""
+    if me["side"] == unit["side"]:
+        return rng.random() * 100 < ST.passes(unit, add) if add["harmful"] else ST.lands(add, unit, rules, rng.random() * 100)
+    return add["harmful"] and ST.lands(add, unit, rules, rng.random() * 100)
+
+
+def opening(battle, skill, rules, rng):
+    """开战。满血、满 EP 的跟着新上限满，没满的不变；行动顺序按加成后的 SPD 重排。"""
+    full = {(o, key): u[key] == u["attrs"][top] for o, u in battle["units"].items() for key, top in LIMITS}
+    instant = []
+    for me, unit, add, aura in _grants(battle, skill):
+        if not _takes(me, unit, add, rules, rng):
+            continue
+        if _stays(add):
+            _attach(me, unit, add, aura)
+        else:
+            instant.append((unit, add))
+    for o, u in battle["units"].items():
+        S.change(u, **{key: full[o, key] * u["attrs"][top] for key, top in LIMITS})
+    shifts = dict.fromkeys(battle["units"], 0)
+    for unit, add in instant:
+        if add["case"] in E.RESOURCES:
+            E.resource(unit, add, spare=True)
+        elif add["case"] in E.DELAYS:
+            shifts[unit["order"]] += add["params"][0] * (1 if add["case"] == E.GAIN_DELAY else -1)
+    battle["line"] = T.start({o: u["attrs"][S.SPD] for o, u in battle["units"].items() if u["hp"] > 0}, shifts)
+
+
+def rejoin(battle, skill, revived, expired, rules, rng):
+    """一手结束：指挥者倒下的收走（别人也在给同一个的换成别人的），和复活的人（Order）有关的补回来，被限时的顶替过的（expired：到期的 {(Order, 状态)}）也补回来。返回 {Order: 变化}。"""
+    units = battle["units"]
+    had = {u["order"]: {key: u[key] for key, _ in LIMITS} for u in S.alive(battle)}
+    out = {u["order"]: ST.remove(u, lambda s: s["aura"] and units[s["src"]]["hp"] <= 0) for u in S.alive(battle)}
+    lost = {(o, s["id"]) for o, changes in out.items() for _, s in changes} | expired
+    for me, unit, add, aura in _grants(battle, skill) if lost or revived else ():
+        due = unit["order"] in revived or aura and me["order"] in revived or (unit["order"], add["id"]) in lost
+        lasting = _stays(add) and not add["cap"] and add["params"][0] == 0 and add["chance"] == 100
+        if due and lasting and _takes(me, unit, add, rules, rng):
+            out[unit["order"]] += _attach(me, unit, add, aura)
+    for o, now in had.items():                                     # 换了一份的，中间上限变小截掉的还回来
+        S.change(units[o], **{key: value - units[o][key] for key, value in now.items()})
+    return {o: changes for o, changes in out.items() if changes}

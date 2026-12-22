@@ -3,7 +3,7 @@
 客户端的战技数据（PlayerRole.GetCraft(角色的 _craftGroup) → Craft）= 服务器给的一个技能 id 列表 craft_data {组: {"craft_group", "crafts"}}，
 再按 craft_learning 表（每个战技组一批学习行）过滤出这个角色看得见的（Craft.GetCrafts，PC 源码，手游同名）：
   - 学习行条件 _condition1–3 / _condN Param1：Rarity 角色稀有度 ≥ 参数；Aura 这个技能（按技能组比）已经在服务器列表里；
-    Avatar 角色的 _avatarId == 参数；Equipment 角色穿着的装备在这个装备组里（这里没有装备组数据，当作不满足，和旧实现一样）；
+    Avatar 角色的 _avatarId == 参数；Equipment 角色穿着的装备（item 行）里有 _param2 是这个数的，学到的就是表里那个技能，不在服务器列表里；
     Friendship 客户端不检查。
   - 一行对应一个技能组；列表里同技能组的那个才是「当前等级」的技能 id（skill._skillGroup 相同；组号 0 的用自己的 id）。
   - 指挥技能（skill._type 4，Aura）要先「开启」（把它加进服务器列表）才看得见：学习行带 Aura 条件的就是这类。
@@ -53,7 +53,7 @@ class Crafts:
         group = self.group_of(skill_id)
         return next((s for s in server if self.group_of(s) == group), None)
 
-    def _passes(self, row, server, rarity, avatar, learned):
+    def _passes(self, row, server, rarity, avatar, learned, worn=()):
         for i in (1, 2, 3):
             cond, param = row["_condition%d" % i], row["_cond%dParam1" % i]
             if cond == COND_RARITY and rarity < param:
@@ -62,20 +62,21 @@ class Crafts:
                 return False
             if cond == COND_AVATAR and avatar != param:
                 return False
-            if cond == COND_EQUIPMENT:
+            if cond == COND_EQUIPMENT and param not in worn:
                 return False
         return True
 
-    def visible(self, group, server, rarity, avatar):
-        """这个角色战技菜单里的战技（Craft.GetCrafts）：[(学习行的技能, 列表里现在的 id)]。"""
+    def visible(self, group, server, rarity, avatar, worn=()):
+        """这个角色战技菜单里的战技（Craft.GetCrafts）：[(学习行的技能, 列表里现在的 id)]。worn：穿着的装备的 item._param2。"""
         out, seen = [], set()
         for row in self._rows.get(group, ()):
             sid = row["_skill"]
             if self.group_of(sid) in seen or sid not in self._skill:
                 continue
-            if self._passes(row, server, rarity, avatar, learned=True):
+            if self._passes(row, server, rarity, avatar, True, worn):
                 seen.add(self.group_of(sid))
-                out.append((sid, self._current(server, sid)))
+                gear = COND_EQUIPMENT in (row["_condition1"], row["_condition2"], row["_condition3"])
+                out.append((sid, self._current(server, sid) or (sid if gear else None)))
         return out
 
     def upgradable(self, group, server, rarity, avatar):

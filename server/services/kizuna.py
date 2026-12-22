@@ -50,8 +50,12 @@ def check_members(design, owner, members):
 
 def active(design, owner_id, member_ids):
     """生效的羁绊：[(kizuna 行号, 技能 id)]。"""
-    group = design.row("role", owner_id)["_roleGroup"]
-    have = {group} | {design.row("role", i)["_roleGroup"] for i in member_ids}
+    return unlocked(design, design.row("role", owner_id)["_roleGroup"], [design.row("role", i)["_roleGroup"] for i in member_ids])
+
+
+def unlocked(design, group, members):
+    """同上，给的是角色组。"""
+    have = {group, *members}
     listed = next((r["_kizunaIDs"] for r in design.table("kizuna_group").values() if r["_roleGroupID"] == group), [])
     out = []
     for kid in listed:

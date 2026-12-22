@@ -17,7 +17,7 @@ from server.tests.test_battle_skill import battle, turn, unit     # noqa: E402
 
 
 def add(case, *params, chance=100):
-    return {"id": case, "case": case, "params": [*params, 0, 0, 0, 0, 0, 0][:6], "chance": chance, "bonus": 0, "without": [], "cures": (), "cap": 0, "bound": 0, "harmful": ST.harmful(case, [*params, 0, 0, 0, 0])}
+    return {"id": case, "case": case, "params": [*params, 0, 0, 0, 0, 0, 0][:6], "chance": chance, "bonus": 0, "without": [], "cures": (), "blocks": [], "cap": 0, "bound": 0, "harmful": ST.harmful(case, [*params, 0, 0, 0, 0])}
 
 
 def use(fight, targets, *adds, power=0, target=B.FOES, at=None, shift=0, knock=(None, 0), **rules):

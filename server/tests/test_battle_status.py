@@ -18,7 +18,7 @@ STR_UP, STR_DOWN, DEF_DOWN, SPD_DOWN, MAX_HP_UP = 516, 517, 519, 525, 512
 
 
 def add(case, turns=2, kind=0, value=0, sid=None, without=(), cap=0, bound=0):
-    return {"id": sid or case, "case": case, "params": [turns, kind, value, 0, 0, 0], "chance": 100, "bonus": 0, "without": without, "cures": (), "cap": cap, "bound": bound, "harmful": ST.harmful(case, [turns, kind, value, 0])}
+    return {"id": sid or case, "case": case, "params": [turns, kind, value, 0, 0, 0], "chance": 100, "bonus": 0, "without": without, "cures": (), "blocks": [], "cap": cap, "bound": bound, "harmful": ST.harmful(case, [turns, kind, value, 0])}
 
 
 def two(case=None, **more):
@@ -232,7 +232,7 @@ def test_exclusive_group_removes_the_other():
 
 
 def test_cures_remove_what_they_name():
-    skill = {"_add1": 10101, "_add2": 10111, "_add3": 10112}
+    skill = {"_type": K.CRAFT, "_add1": 10101, "_add2": 10111, "_add3": 10112}
     one, ailments, decreases = ST.adds(Design(), skill)
     left = []
     for cure in (one, ailments, decreases):
@@ -271,7 +271,7 @@ class Design:
 
 
 def test_adds_come_from_the_table():
-    skill = {"_note1": 2, "_note2": 0, "_note3": 0, "_add1": 107, "_add1_replace": True, "_add1_param": [1, 0, 0], "_add2": 5, "_add2_replace": False, "_add2_param": [9, 9, 9], "_add3": 6,
+    skill = {"_type": K.CRAFT, "_note1": 2, "_note2": 0, "_note3": 0, "_add1": 107, "_add1_replace": True, "_add1_param": [1, 0, 0], "_add2": 5, "_add2_replace": False, "_add2_param": [9, 9, 9], "_add3": 6,
              "_add4": 101, "_add4_replace": True, "_add4_param": [-1, 0, 0]}
     skill.update({"_add%d" % n: 0 for n in range(5, 13)})
     first, second = ST.adds(Design(), skill)
@@ -307,8 +307,8 @@ def test_chance_by_level(text, case, expected):
 def test_numbers_that_already_differ_by_level_get_no_bonus():
     class Levels(Design):
         TEXT = {1: "単体・25%の確率で「封技」", 2: "単体・50%の確率で「封技」", 3: "追加効果の発生確率+25%", 4: "単体・確率で「封技」"}
-        rows = {1: {"_note1": 1, "_note2": 0, "_note3": 0, "_skillGroup": 7}, 2: {"_note1": 2, "_note2": 0, "_note3": 3, "_skillGroup": 7},
-                3: {"_note1": 1, "_note2": 0, "_note3": 3, "_skillGroup": 8}, 4: {"_note1": 4, "_note2": 0, "_note3": 3, "_skillGroup": 9}}
+        rows = {1: {"_type": K.CRAFT, "_note1": 1, "_note2": 0, "_note3": 0, "_skillGroup": 7}, 2: {"_type": K.CRAFT, "_note1": 2, "_note2": 0, "_note3": 3, "_skillGroup": 7},
+                3: {"_type": K.CRAFT, "_note1": 1, "_note2": 0, "_note3": 3, "_skillGroup": 8}, 4: {"_type": K.CRAFT, "_note1": 4, "_note2": 0, "_note3": 3, "_skillGroup": 9}}
 
         def table(self, name):
             return self.rows

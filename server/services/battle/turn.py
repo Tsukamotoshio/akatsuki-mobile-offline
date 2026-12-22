@@ -11,6 +11,7 @@ from . import damage as D
 from . import effect as E
 from . import ground as G
 from . import modifier as M
+from . import passive as P
 from . import skill as K
 from . import state as S
 from . import status as ST
@@ -60,10 +61,12 @@ def floating(unit, shown=None):
             "roles_data_update": updates({order: {k: unit[k] for k in ("hp", "ep", "cp")}} if shown else None)}
 
 
-def begin(send, payload):
-    """开场：229 [房主]、201。201 不等客户端发 117：它续战过一次之后，下一场收到 229 不再发 117。"""
+def begin(send, battle, payload):
+    """开场：整个状态池、229 [房主]、201。201 不等客户端发 117：它续战过一次之后，下一场收到 229 不再发 117。"""
+    for text in ("1", dump(ST.pools(battle["units"].values()))):   # 分片：先发片数
+        send(ST.SYNC, [], [text])
     send(SHOW_LOADING, [ROOM_MAKER], [])
-    send(START_BATTLE, [], ["1"])                                  # 分片：先发片数
+    send(START_BATTLE, [], ["1"])
     send(START_BATTLE, [], [dump(payload)])
 
 
@@ -76,6 +79,7 @@ class Turn:
         self.before = {o: (u["attrs"], ST.flags(u)) for o, u in battle["units"].items()}      # 客户端现在的能力值和标志
         self.revived, self.delayed, self.floats = [], [], []       # 这一手扶起来的、推迟或提前的 Order；另外演的跳字 [(单位, attackees_info 的一项)]
         self.notes, self.fresh = [], []                            # 这一手的状态池消息；这一手加上的状态
+        self.expired = set()                                       # 这一手到期的 (Order, 状态)
         self.saved = set()                                         # 这一手靠「戦闘不能回避」撑住的
 
     # ---- 不占回合的 ----
@@ -86,6 +90,9 @@ class Turn:
         if not self.battle["ready"]:                               # 重复的 109 只回应答
             self.battle["turns"] += 1
             self.battle["ready"] = True
+            if self.battle["turns"] == 1:                          # 常驻加成：客户端开场时只有自己算的能力值
+                self.before = {o: (u["raw"], ST.NO_FLAGS) for o, u in self.battle["units"].items()}
+                self._sync()
             self._rates()
         self.send(START_TURN, [], ["[]"])
 
@@ -240,7 +247,7 @@ class Turn:
             out["gain"] = self.rules["cp_big" if amount * 100 >= foe["attrs"][S.MAX_HP] * self.rules["cp_big_share"] else "cp"]
             out["dealt"] = self._hurt(foe, amount, out, cp=out["gain"])
             out["status"] += self._note(foe, ST.remove(foe, lambda s: s["case"] == ST.SLEEP))
-            if foe["hp"] > 0 and ST.has(foe, ST.PETRIFY) and self._lands({"case": E.DEATH, "chance": "petrify_break", "bonus": 0}, foe):
+            if foe["hp"] > 0 and ST.has(foe, ST.PETRIFY) and self._lands({"id": 0, "case": E.DEATH, "chance": "petrify_break", "bonus": 0}, foe):
                 self._hurt(foe, foe["hp"], out, back=False)
         if foe["hp"] > 0:
             self._inflict(me, foe, skill, out)
@@ -375,7 +382,9 @@ class Turn:
         for loss in ST.losses(me, self.rules):
             S.change(me, hp=-loss)
             infos.append(floating(me, {"is_hit": True, "show_hp_diff": True, "diff_hp": -loss}))
-        changes = self._note(me, ST.tick(me, self.fresh))
+        gone = ST.tick(me, self.fresh)
+        self.expired = {(me["order"], s["id"]) for what, s in gone if what == ST.REMOVED}
+        changes = self._note(me, gone)
         if changes:
             infos = infos or [floating(me)]
             infos[-1]["extra_status"] = {str(me["order"]): changes}
@@ -404,6 +413,12 @@ class Turn:
         for u in battle["units"].values():                         # 倒下的、打完的不留状态：客户端的状态池跨场保留
             if won or u["hp"] <= 0:
                 self._note(u, ST.remove(u))
+        joined = {} if won else P.rejoin(battle, self.skill, self.revived, self.expired, self.rules, self.rng)
+        if joined:
+            ticks.append({**floating(me), "extra_status": {str(o): self._note(battle["units"][o], changes) for o, changes in joined.items()}})
+        for info in (*attacks, *ticks):                            # 客户端演到时才写这些现值，上限却先变了：这一手里没了的加成要算进去
+            for o, now in info["roles_data_update"]["role_update"].items():
+                now.update({key: min(now[key], battle["units"][int(o)]["attrs"][top]) for key, top in P.LIMITS})
         self.send(POLLING, [POLLING_END], [dump(attacks), dump(ticks)])
         for note in self.notes:
             self.send(*note)

@@ -15,7 +15,7 @@ import math
 START_BATTLE, END_BATTLE, ATTACK, RETREAT, SPELL, MOVE, WAIT, END_REWARD, START_TURN, CONTINUE = 201, 202, 203, 204, 205, 206, 207, 209, 211, 212
 SBREAK = 210
 RETARGET, SINGLE_RETREAT, OPENING, CHANGE, ATTR_UPDATE, POLLING, END_TURN = 215, 217, 218, 222, 224, 225, 226
-FLAGS, SKILL_TARRY, SPELL_TARRY, APPEND, REMOVE, TICK, USE = 213, 219, 220, 513, 514, 515, 516      # 后四个是状态模块的
+FLAGS, SKILL_TARRY, SPELL_TARRY, SYNC, APPEND, REMOVE, TICK, USE = 213, 219, 220, 512, 513, 514, 515, 516      # 后五个是状态模块的
 CANNOT = ("5", "9", "12")                                          # 不能行动、混乱、挑発：不给菜单，直接要 111
 OPENS_ACTION = (ATTACK, RETREAT, SPELL, MOVE, WAIT)                # 这几个只开一手，等 226 才进命令队列
 ACTIONS = (ATTACK, SPELL, MOVE, WAIT, SINGLE_RETREAT)              # AI 状态认的行动
@@ -53,8 +53,8 @@ class Client:
     mob(role, lv) → (hp, spd)；skill(id) → {"delay", "spell_delay", "affected", "select_map", "type", "element"}，没有返回 None；bonus_case(id) → at_bonus._case；
     known(Order) → 开战时预载了的技能，None 就不查。"""
 
-    def __init__(self, server, team, bench, mob, skill, bonus_case=lambda i: 0, known=None, case=lambda i: i):
-        self.known, self.case = known, case                        # case(状态) → StatusCase
+    def __init__(self, server, team, bench, mob, skill, bonus_case=lambda i: 0, known=None, case=lambda i: i, uid="u{}".format):
+        self.known, self.case, self.uid = known, case, uid         # case(状态) → StatusCase；uid(Order)
         self.server, self.team, self.bench, self.mob, self.skill, self.bonus_case = server, team, bench, mob, skill, bonus_case
         self.units, self.line = {}, []                             # line：[[单位, 延迟]]，按行动先后
         self.cmds, self.pending = [], None                         # 命令队列；正在拼的一手
@@ -122,6 +122,9 @@ class Client:
             if set(flags) != {str(i) for i in range(1, 14)}:
                 raise Hang("RoleStatusFlag 缺键")
             self._unit(ints[0]).flags = flags
+        elif cmd == SYNC:
+            if strs[0] != "1":                                     # 片数，只会有一片
+                self.pools = {uid: {s["id"]: self._left(s) for s in statuses} for uid, statuses in json.loads(strs[0])["pools"].items()}
         elif cmd == APPEND:
             data = json.loads(strs[0])
             self.pools.setdefault(data["uid"], {}).setdefault(data["status"]["id"], self._left(data["status"]))      # 已经有的不会替换
@@ -185,6 +188,7 @@ class Client:
         places = [battle["map_deployment"].get(str(o)) for o in self.units]
         if None in places:
             raise Hang("map_deployment 缺单位")
+        self.icons = {o: {k: list(v) for k, v in self.pools.get(self.uid(o), {}).items()} for o in self.units}      # 战斗界面建起来时读状态池
         self.sync = battle["timeline"]["timeline_infos"]
         self._rebuild()
         if len(self.line) != len(self.units):

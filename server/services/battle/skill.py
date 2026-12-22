@@ -14,7 +14,7 @@ from .ground import body
 
 SELF, SELF_FALLEN, TEAM, TEAM_FALLEN, FOE = 1, 2, 4, 8, 64         # SkillTarget
 CASTER, AIM, RANDOM = "caster", "aim", "random"                    # 击退从哪个方向：施法者、瞄准点、随机
-CRAFT, ART = 0, 1                                                  # skill._type
+CRAFT, ART, PASSIVE, AURA = 0, 1, 3, 4                              # skill._type；AURA 是指挥（Command）
 S_CRAFT = 1                                                        # skill._subType
 S_CRAFT_CP = 100
 CP, EP, HP = 1, 2, 3                                               # skill._expend
@@ -129,11 +129,17 @@ def arts(design, role, quartz):
     return out
 
 
-def known(design, role, quartz, crafts, book):
-    """我方会的战技和アーツ。客户端开战只预载这些，自动战斗选了别的会卡住。crafts：services/craft.Crafts；book：craft_data。"""
+def visible(design, role, data, crafts, book):
+    """这个角色的战技、被动、指挥：[(学习行的技能, 现在的)]，和客户端菜单一样。data：RoleData.build 的结果；crafts：services/craft.Crafts；book：craft_data。"""
     server = (book.get(str(role["_craftGroup"])) or {}).get("crafts") or []
-    learned = [sid for _, sid in crafts.visible(role["_craftGroup"], server, role["_rarity"], role["_avatarId"]) if sid]
-    return [s for s in learned if design.row("skill", s)["_type"] == CRAFT] + arts(design, role, quartz)
+    worn = [design.row("item", item["iid"]) for item in (data.get("equipment_item") or {}).values()]
+    return crafts.visible(role["_craftGroup"], server, role["_rarity"], role["_avatarId"], {row["_param2"] for row in worn if row})
+
+
+def known(design, role, data, crafts, book):
+    """我方会的战技和アーツ。客户端开战只预载这些，自动战斗选了别的会卡住。"""
+    learned = [sid for _, sid in visible(design, role, data, crafts, book) if sid]
+    return [s for s in learned if design.row("skill", s)["_type"] == CRAFT] + arts(design, role, data["quartz"])
 
 
 def of_mob(design, role):

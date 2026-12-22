@@ -10,10 +10,10 @@ import random
 
 from ..ids import C_BATTLE, C_STATUS, S_BATTLE
 from ..proto import MODULES
-from ..services.battle import damage, start, turn
+from ..services.battle import damage, passive, start, turn
 from ..services.battle import skill as K
 from ..services.battle.hero import Heroes
-from ..services.battle.status import APPEND, REMOVE, TICK, USE
+from ..services.battle.status import APPEND, REMOVE, SYNC, TICK, USE
 from ..services.craft import Crafts
 from ..services.role_data import RoleData
 
@@ -29,7 +29,7 @@ def fighting(session):
 
 def sender(ctx):
     def send(cmd, ints, strs):
-        if cmd in (APPEND, REMOVE, TICK, USE):                          # 状态池归另一个模块，参数在 u32
+        if cmd in (SYNC, APPEND, REMOVE, TICK, USE):                          # 状态池归另一个模块，参数在 u32
             ctx.send(C_STATUS, u32=[[cmd], ints], strs=[strs])
         else:
             ctx.send(C_BATTLE, u32=[[cmd], []], s32=[ints], strs=[strs])
@@ -44,9 +44,10 @@ def open_battle(ctx, spec, side, cp):
                             Crafts(design), ctx.legacy["craft_data"]())
     enemies = start.mobs(design, spec["roles"], spec["uids"], spec["lv"], place, len(everyone))
     battle = start.create(everyone[:first], everyone[first:], enemies, design.row("mob_group", spec["group"]), spec, place)
+    passive.opening(battle, lambda sid: K.load(design, sid), damage.load(), _rng)
     ctx.put(FIGHT, battle)
     log.info("开战：我方 %s，敌人 %s（Lv%s）", [(u["role"], u["hp"]) for u in everyone], [(u["role"], u["hp"]) for u in enemies], spec["lv"])
-    turn.begin(sender(ctx), start.battle_input(battle))
+    turn.begin(sender(ctx), battle, start.battle_input(battle))
 
 
 def subscribe(events):

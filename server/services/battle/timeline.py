@@ -15,9 +15,9 @@ def delay(tarry, spd):
     return math.floor(round(tarry * 100 / spd, 4)) if tarry and spd else 0
 
 
-def start(spds):
-    """开战：{Order: SPD} → line。同延迟按 Order。"""
-    line = sorted(([order, delay(INIT_TARRY, spd)] for order, spd in spds.items()), key=lambda x: (x[1], x[0]))
+def start(spds, shifts=None):
+    """开战：{Order: SPD} → line。同延迟按 Order。shifts：{Order: 一开场推迟几格，负数是提前}。"""
+    line = sorted(([order, max(0, delay(INIT_TARRY, spd) + (shifts or {}).get(order, 0))] for order, spd in spds.items()), key=lambda x: (x[1], x[0]))
     rebase(line)
     return line
 
