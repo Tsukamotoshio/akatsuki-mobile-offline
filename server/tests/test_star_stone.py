@@ -185,3 +185,22 @@ def test_strengthen_that_gives_no_exp_is_refused():
     with pytest.raises(Failed):
         S.Stones(Design()).strengthen(s, ["item-13", "item-10"])
     assert sorted(s["items"]) == ["%d@10" % STONE_A, "%d@13" % STONE_A] and s["currencies"] == {"16": [5000, 0]}        # 素材和钱都没动
+
+
+def test_which_line_rows_work():
+    """有效孔里的星石元素够、又学了那个技能组，才有效；取最高的一级。"""
+    needs = {11: (200001, 1, (3, 0)), 12: (200001, 2, (3, 3)), 13: (200001, 3, (9, 0)), 14: (200021, 1, (3, 0)), 15: (200031, 1, (0, 0))}
+    rows = {i: {"_id": i, "_roleGroup": 201, "_slotSkillGroup": 1, "_level": lv, "_activeSlot": "1,2", "_skillGroup": group, **{"_element%dNeed" % e: need[e - 1] if e < 3 else 0 for e in range(1, 8)}} for i, (group, lv, need) in needs.items()}
+
+    class Plates(Design):
+        def table(self, name):
+            return rows if name == "star_plate" else super().table(name)
+
+    s, stones = setup(stone(10, STONE_A), stone(11, STONE_B)), S.Stones(Plates())
+    entry = stones.plate(s, U, 201)
+    assert stones.line_rows(s, U, 201, [200001, 200023]) == []     # 没选 LINE
+    entry.update(choose_slot_skill_group_id=1, star_stone_list={"1": S.uid_of_slot(10), "3": S.uid_of_slot(11)})
+    assert stones.line_rows(s, U, 201, [200001, 200023]) == [11, 14]      # 孔 3 不是有效孔；200023 是 200021 的第 3 级
+    entry["star_stone_list"]["2"] = S.uid_of_slot(11)
+    assert stones.line_rows(s, U, 201, [200001]) == [12]
+    assert stones.line_rows(s, "role-local-9", 201, [200001]) == []

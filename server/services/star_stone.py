@@ -193,6 +193,19 @@ class Stones:
         raw = {int(x) for x in str((row or {}).get("_activeSlot") or "").split(",") if x.strip()}
         return raw or None
 
+    def line_rows(self, s, uid, group, learned):
+        """当前 LINE 生效的星盘行：角色学了的技能组里，有效孔的星石元素够的最高一级（客户端 StarPlateData.GetMaxLvLevelSkillDataList）。"""
+        entry = (s.get("star_plates") or {}).get(uid) or {}
+        line, owned, total, best = int(entry.get("choose_slot_skill_group_id") or 0), {sid // 10 * 10 + 1 for sid in learned}, {}, {}
+        for socket in (self.active_sockets(group, line) or ()) if line else ():
+            got = self.find(s, (entry.get("star_stone_list") or {}).get(str(socket)))
+            for element, n in ((got[3].get("element_sum_tbl") or {}).items() if got else ()):
+                total[int(element)] = total.get(int(element), 0) + int(n)
+        for row in self._d.table("star_plate").values() if line else ():
+            if row["_roleGroup"] == group and row["_slotSkillGroup"] == line and row["_skillGroup"] in owned and all(total.get(i, 0) >= row["_element%dNeed" % i] for i in range(1, 8)):
+                best[row["_skillGroup"]] = max(best.get(row["_skillGroup"], row), row, key=lambda r: r["_level"])
+        return [row["_id"] for _, row in sorted(best.items())]
+
     def recalc(self, s, uid, group):
         entry, total = self.plate(s, uid, group), {}
         for socket, stone_uid in (entry["star_stone_list"] or {}).items():

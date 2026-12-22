@@ -5,6 +5,8 @@ battle 在 state.create 的基础上加：
   "place"：{Order: {"position", "direction"}} 开场站位；"info"：BattleInput 里开场定下就不变的部分。
 """
 from ..role_data import instances
+from ..star_stone import Stones
+from . import line
 from . import master
 from . import mob
 from . import passive
@@ -21,7 +23,7 @@ HP, EP, CP = "1", "3", "5"                                         # condition �
 def heroes(design, builder, sheet, session, members, condition, cp, place, first, crafts, book):
     """我方单位。members：[(角色, uid)]；builder / sheet / crafts：RoleData、Heroes、Crafts；book：craft_data；condition：上一场打完的 {uid: {"1" 血量, "3" EP, "5" CP}}，没有的按满血、cp。"""
     by_uid = {uid: rid for _, uid, rid in instances(session)}
-    out = []
+    out, stones = [], Stones(design)
     for order, (rid, uid) in enumerate(members, first):
         data = builder.build(session, rid, uid, by_uid)
         row, now = design.row("role", rid), condition.get(uid) or {}
@@ -29,6 +31,11 @@ def heroes(design, builder, sheet, session, members, condition, cp, place, first
         unit = S.unit(S.PLAYER, uid, rid, data["level"], numbers.attrs, _cell(place, order), cp=now.get(CP, cp), element=row["_element"], size=row["_size"], atk=row["_commonAtk"],
                       skills=K.known(design, row, data, crafts, book), passives=passive.of_hero(design, row, data, crafts, book), counter=row["_counter"],
                       master=master.abilities(design, data["quartz"][0]), bare=numbers.base, resist=ST.resistance(design, row))
+        learned = [now or sid for sid, now in K.visible(design, row, data, crafts, book)]
+        taken = {add["id"] for given in (*(K.load(design, sid) for sid in unit["passives"]), *unit["opening"]) for add in given["adds"]}
+        triggers, opening = line.of_hero(design, stones.line_rows(session, uid, row["_roleGroup"], learned), taken)
+        unit["triggers"] += triggers
+        unit["opening"] += opening
         S.change(unit, hp=now.get(HP, unit["hp"]) - unit["hp"], ep=now.get(EP, unit["ep"]) - unit["ep"])
         out.append(unit)
     return out

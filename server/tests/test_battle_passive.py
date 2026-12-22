@@ -192,7 +192,7 @@ def test_a_short_boost_does_not_cost_the_lasting_one():
 # ---- 从哪来 ----
 def test_sources_of_a_hero():
     skills = {sid: {"_type": kind, "_skillGroup": sid} for sid, kind in {1: 0, 2: 3, 3: 4, 4: 3, 5: 3, 6: 3, 7: 1, 8: 3, 9: 3, 10: 3}.items()}
-    tables = {"skill": skills, "star_plate": {1: {"_skillGroup": 4}}, "avatarbonus": {1: {"_avatarIDs": [70, 71, 0], "_skillId": 5}, 2: {"_avatarIDs": [70, 72], "_skillId": 10}},
+    tables = {"skill": skills, "avatarbonus": {1: {"_avatarIDs": [70, 71, 0], "_skillId": 5}, 2: {"_avatarIDs": [70, 72], "_skillId": 10}},
               "item": {50: {"_param1": 60, "_param2": 33}}, "equipment": {60: {"_add1": 6, "_add2": 7, "_add3": 0}, 61: {"_add1": 9, "_add2": 0, "_add3": 0}},
               "kizuna_group": {}, "kizuna": {}}
     design = SimpleNamespace(table=lambda name: tables[name], row=lambda name, i: tables[name].get(i))
@@ -200,7 +200,7 @@ def test_sources_of_a_hero():
     crafts = SimpleNamespace(visible=lambda *a: worn.append(a[-1]) or [(1, 1), (2, None), (3, 3), (4, 4)], group_of=lambda sid: sid)
     role = {"_craftGroup": 7, "_rarity": 5, "_avatarId": 70, "_roleGroup": 1}
     data = {"avatar": {"70": 0, "71": 3}, "equipment": [61, 0, 0], "equipment_item": {"1": {"iid": 50}}}
-    assert P.of_hero(design, role, data, crafts, {}) == [2, 3, 5, 9, 6] and worn == [{33}]       # 1、7 是主动的，4 归 LINE，10 缺一件衣装
+    assert P.of_hero(design, role, data, crafts, {}) == [2, 3, 4, 5, 9, 6] and worn == [{33}]       # 1、7 是主动的，10 缺一件衣装
     assert P.of_mob(design, {"_addSkills": [1, 3, 0, 8]}) == [3, 8]
 
 

@@ -18,8 +18,7 @@ LIMITS = (("hp", S.MAX_HP), ("ep", S.MAX_EP))
 # ---- 谁带着什么 ----
 def of_hero(design, role, data, crafts, book):
     """data：RoleData.build 的结果；crafts：services/craft.Crafts；book：craft_data。"""
-    line = {row["_skillGroup"] for row in design.table("star_plate").values()}
-    out = [now or sid for sid, now in K.visible(design, role, data, crafts, book) if crafts.group_of(sid) not in line]
+    out = [now or sid for sid, now in K.visible(design, role, data, crafts, book)]
     out += [sid for _, sid in unlocked(design, role["_roleGroup"], data.get("kizuna_members_group_id") or ())]
     out += [row["_skillId"] for row in design.table("avatarbonus").values() if all(str(a) in (data.get("avatar") or {}) for a in row["_avatarIDs"] if a)]
     gear = [design.row("item", worn["iid"]) for worn in (data.get("equipment_item") or {}).values()]

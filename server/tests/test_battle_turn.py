@@ -103,6 +103,11 @@ MASTERS = [None, *({"opening": [], "triggers": [trigger], "traits": {M.PHYSICAL:
     TR.make(TR.FALL, [(TR.FOES, Q._add(E.EXTRA, 0, 80, 1))]),
     TR.make(TR.USE, [(TR.TEAM, {**Q._add(E.REVIVE, 2, 0, 1, 0, 1, 0), "id": E.REVIVE}), (TR.TEAM, Q._add(E.GAIN_HP, 2, 30))], chance=50, times=3),
     TR.make(TR.WHILE, [(TR.ME, Q._add(524, 0, 2, 25)), (TR.ME, Q._add(512, 0, 2, 25))], need=[["hp", True, "以上", 60]], lapse=True),
+    TR.make(TR.USE, [(TR.FOE, {**Q._add(ST.BASIC, 1), "id": 2, "harmful": True, "holds": [
+        TR.make(TR.MISS, [(TR.ME, Q._add(E.LOSE_CP, 1, 20)), (TR.FOE, Q._add(516, 2, 2, 20))], times=1), TR.make(TR.SPARED, [(TR.FOE, Q._add(706, 1, 1, 40))], times=1)]})]),
+    TR.make(TR.USE, [(TR.ME, {**Q._add(ST.BASIC, 1), "id": 3, "holds": [TR.make(TR.HURT, [(TR.TEAM, Q._add(516, 5, 2, 25))], times=1)]})]),
+    TR.make(TR.FALL, [(TR.FOE, Q._add(E.GAIN_CP, 1, 10)), (TR.FOE, Q._add(678, 2, 1, 20))]),
+    TR.make(TR.MISS, [(TR.FOE, Q._add(ST.BURN, 2))]), TR.make(TR.SPARED, [(TR.FOE, Q._add(ST.STUN, 1))]),
     TR.make(TR.USE, [(TR.TEAM, {**Q._add(ST.BASIC, 2), "id": 1, "holds": [
         TR.make(TR.END, [(TR.ME, Q._add(E.LOSE_CP, 1, 5)), (TR.FOES, Q._add(E.LOSE_HP, 1, 5))]), TR.make(TR.HIT, [(TR.FOE, Q._add(E.EXTRA, 0, 30, 1)), (TR.ME, {**Q._add(E.RENEW, 2), "of": 1})], chance=50),
         TR.make(TR.HURT, [(TR.ME, {**Q._add(E.DISPEL), "of": 1})], chance=30), TR.make(TR.COMBO, [(TR.ME, Q._add(M.FEWER, 1))])]}), (TR.TEAM, {**Q._add(516, 2, 2, 20), "bound": 1})], chance=60)))]

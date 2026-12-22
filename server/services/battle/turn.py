@@ -87,6 +87,7 @@ class Turn:
         self.before = {o: (u["attrs"], ST.flags(u)) for o, u in battle["units"].items()}      # 客户端现在的能力值和标志
         self.revived, self.delayed, self.floats = [], [], []       # 这一手扶起来的、推迟或提前的 Order；另外演的跳字 [(单位, attackees_info 的一项)]
         self.notes, self.fresh, self.given = [], [], []            # 这一手的状态池消息；这一手加上的状态，其中不是续期的
+        self.slain = {}                                            # {倒下的 Order: 打倒他的人}
         self.expired = set()                                       # 这一手到期、收回的 (Order, 状态)
         self.combo = 0                                             # 这次触发的追加伤害打出了几下
         self.saved = set()                                         # 这一手靠「戦闘不能回避」撑住的
@@ -218,6 +219,8 @@ class Turn:
         paid = updates({str(me["order"]): {key: me[key]}} if key else None)
         edge = self._edge(me, skill)
         shown, struck, extra = self._land(me, targets, skill, boost, edge)
+        if away := [u for u in targets if self._hostile(me, u) and not shown[str(u["order"])]["is_hit"]]:
+            self._fire(me, Q.MISS, skill, away, extra=extra)
         if ready:
             self._fire(me, Q.USE, skill, [u for u in targets if self._hostile(me, u) and shown[str(u["order"])]["is_hit"]], extra=extra)
         if not edge.get(M.FIRM):
@@ -264,8 +267,11 @@ class Turn:
         self.aside.clear()
         if hit:
             self._fire(me, Q.HIT, skill, struck, shown, extra, blocked=[u for u in hit if u not in struck])
+        if spared := [u for u in hit if u["order"] in self.saved - before]:
+            self._fire(me, Q.SPARED, skill, spared, extra=extra)
         for foe in hit:
             if foe["hp"] <= 0:
+                self.slain[foe["order"]] = me
                 self._fire(me, Q.KILL, skill, extra=extra)
             elif skill["_power"] and foe["side"] != me["side"]:    # 混乱时自己人打的不算
                 self._fire(foe, Q.HURT, foes=[me], extra=extra, guarded=foe not in struck, among=held[foe["order"]])
@@ -314,7 +320,20 @@ class Turn:
                 if not main and extra is not None and order not in self.revived:      # 客户端在受击的一项里看到复活的状态才扶人，扶起来之前别的也不加
                     extra[order], out["status"] = extra.get(order, []) + out["status"], []
             t["times"] -= done and t["times"] > 0
+            if not t["times"]:
+                self._spend(me, t, extra)
         self.floats += [(units[o], out) for o, out in floats.items() if any(v for k, v in out.items() if k != "is_hit")]      # 满血回复那样没变化的不演
+
+    def _spend(self, me, t, extra):
+        """只带着触发的状态，触发都用完了就去掉。倒下的人 _finish 会一起清掉。"""
+        if me["hp"] <= 0:
+            return
+        for s in [s for s in me["status"] if any(x is t for x in s.get("holds", ())) and not any(x["times"] for x in s["holds"]) and not any(x["bound"] == s["id"] for x in me["status"])]:
+            changes = self._note(me, ST.remove(me, lambda x, s=s: x is s))
+            if extra is None:
+                self.floats.append((me, {"is_hit": True, "status": changes}))
+            else:
+                extra[me["order"]] = extra.get(me["order"], []) + changes
 
     def _due(self, me, when, skill=None, guarded=False, among=None):
         """me 现在发动的触发效果。WHILE 的满足了一次，要等条件断过才再算。先列好再一个个发动：前面的刚给的状态不算；轮到时状态已经没了的不发动。"""
@@ -377,6 +396,8 @@ class Turn:
             out["status"] += self._attach(unit, add, me["order"])
             if casting and not unit["spelling"]:
                 out["cancel_spell"] = True
+        if unit["hp"] <= 0:
+            self.slain.setdefault(unit["order"], me)
 
     def _extra(self, me, foe, add, out):
         """触发的追加伤害：必中、不暴击，有护盾就挡住、不算用掉一次（自定）；按能力值算的不看防御和减伤。返回打出几下。"""
@@ -449,12 +470,14 @@ class Turn:
             shown, shield = outs[hit["order"]], M.shield(hit, True)
             if not shield:
                 shown["is_guard"] = False
-                return self._hurt(hit, amount, shown)
+                self._hurt(hit, amount, shown)
+                if hit["hp"] <= 0:
+                    self.slain.setdefault(hit["order"], me if hit is foe else foe)
+                return
             shown["is_guard"] = True
             shown["status"] += self._use(hit, [shield])
             if not M.reflects(shield):
-                return None
-        return None
+                return
 
     def _lands(self, add, foe):
         return ST.lands(add, foe, self.rules, self.rng.random() * 100)
@@ -606,7 +629,7 @@ class Turn:
             fallen = []
             while down := [o for o, _ in battle["line"] if battle["units"][o]["hp"] <= 0 and o not in fallen]:      # 倒下的效果还会打倒人
                 fallen.append(down[0])
-                self._fire(battle["units"][down[0]], Q.FALL)
+                self._fire(battle["units"][down[0]], Q.FALL, foes=[self.slain[down[0]]] if down[0] in self.slain else ())
             won = S.winner(battle)                                 # 触发效果也会打倒人
         me["acted"] += 1
         for u in battle["units"].values():                         # 倒下的、打完的不留状态：客户端的状态池跨场保留
