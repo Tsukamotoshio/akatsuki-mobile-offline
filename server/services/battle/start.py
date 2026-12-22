@@ -1,7 +1,7 @@
 """开战：拼一场战斗的状态，和发给客户端的 BattleInput（201 开场、214 续战都用它）。纯函数。
 
 battle 在 state.create 的基础上加：
-  "bench"：替补（不进战场，占 Order，回血时要带着）；"bonus"：AT 奖励的几格，"pool"：会出现哪些（bonus.py）；"turns"：到第几手；"ready"：这一手问过 109、还没行动；"lost"：我方全倒，在等玩家选不选续战；"again"：续战过几次；"ko"：我方有人倒下过；"sbreak"：抢 S 插到队首、还没出手的 Order；
+  "bench"：替补（不进战场，占 Order，回血时要带着）；"bonus"：AT 奖励的几格，"pool"：会出现哪些（bonus.py）；"turns"：到第几手；"ready"：这一手问过 109、还没行动；"lost"：我方全倒，在等玩家选不选续战；"again"：续战过几次；"ko"：我方有人倒下过；"ai_skill"：这一场敌人用招式的机会，没有就按 rules；"sbreak"：抢 S 插到队首、还没出手的 Order；
   "place"：{Order: {"position", "direction"}} 开场站位；"info"：BattleInput 里开场定下就不变的部分。
 """
 from ..role_data import instances

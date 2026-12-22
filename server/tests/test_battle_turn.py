@@ -757,6 +757,17 @@ def test_the_source_of_a_battle_decides_which_battle_runs_it(monkeypatch):
     assert not {"in_battle", "battle_mobs", "quickbattle", "story_battle_trigger"} & set(conn.state)
 
 
+@pytest.mark.parametrize("chance", [None, 0, 100])
+def test_a_battle_can_set_how_often_enemies_use_skills(monkeypatch, chance):
+    seen, choose = set(), turn.ai.choose
+    monkeypatch.setattr(turn.ai, "choose", lambda me, units, skills, normal, steps, rules, rng: seen.add((me["side"], rules["ai_skill"])) or choose(me, units, skills, normal, steps, rules, rng))
+    world = World(3)
+    if chance is not None:
+        world.fight["ai_skill"] = chance
+    world.client.fight(auto=2)
+    assert seen == {(S.PLAYER, RULES["ai_skill"]), (S.ENEMY, RULES["ai_skill"] if chance is None else chance)}
+
+
 def test_the_client_is_told_what_the_stage_changed_on_the_first_turn():
     world = World(3)
     order, foe = next((o, u) for o, u in world.fight["units"].items() if u["side"] == S.ENEMY)
@@ -889,15 +900,16 @@ def test_the_session_opens_the_battle_with_what_the_source_and_the_enemy_group_s
     assert fight["units"][fight["line"][0][0]]["side"] == S.ENEMY and (fight["info"]["deployment"], fight["info"]["trigger_id"]) == (2, 77)
     later = {**spec, "group": 2, "trigger_id": 0}
     given.clear(), hard.clear(), state.clear()
-    assert s.open_battle({**spec, "next": [later], "pierce": 2, "odds": 50, "hp": 30, "continue": False}, {**side, "places": side["places"] * 2})
+    assert s.open_battle({**spec, "next": [later], "pierce": 2, "odds": 50, "hp": 30, "ai_skill": 100, "notes": [(S.PLAYER, "行動終了時、CP+5", [])], "continue": False}, {**side, "places": side["places"] * 2})
     fight = state[module.FIGHT]
     assert (fight["info"]["now_wave"], fight["info"]["max_wave"], fight["info"]["has_next"], fight["info"]["continue"]) == (1, 2, True, False)
+    assert {u["side"] for u in fight["units"].values() if any(t.get("key") == "rule-0-0" for t in u["triggers"])} == {S.PLAYER}
     fight["again"] = 2
     ctx = Ctx(None, state, design=Table(), legacy={"craft_data": dict})
     module.follow(ctx, fight)
     fight = ctx.state(module.FIGHT)
     assert (fight["info"]["now_wave"], fight["info"]["has_next"], fight["info"]["continue"], fight["info"]["mob_group_id"]) == (2, False, False, 2)
-    assert hard == [(0, 30), (50, 30)] and fight["waiting"] and "again" not in fight                    # 第二战起无视护盾；续战次数重新数
+    assert hard == [(0, 30), (50, 30)] and fight["waiting"] and fight["ai_skill"] == 100 and "again" not in fight                    # 第二战起无视护盾；续战次数重新数
     monkeypatch.setattr(BS, "heroes", None)
     state.clear()
     sent[1:] = []

@@ -191,9 +191,20 @@ def test_start_checks_open_group_previous_floor_and_keys():
 def test_battle_spec_reads_the_lineup_file_and_the_trigger():
     spec = ET.battle_spec(D, D.row("endless_tower", 1), FLOORS)
     assert spec["roles"] == [800002, 800002, 800001] and spec["lv"] == 3 and spec["group"] == 10001 and spec["scene"] == 208
-    assert spec["trigger_id"] == 2001 and spec["enemy_craft_rate"] == ET.CRAFT_RATE and spec["atk_list"] == [9002, 9002, 9001]
+    assert spec["trigger_id"] == 2001 and spec["enemy_craft_rate"] == ET.CRAFT_RATE and (spec["ai_skill"], spec["source"]) == (100, "tower") and spec["atk_list"] == [9002, 9002, 9001]
     assert len(set(spec["uids"])) == 3
     assert ET.battle_spec(D, D.row("endless_tower", 2), FLOORS) is None     # 编成文件里没有这一层
+
+
+def test_the_floor_rules_follow_the_floor_and_who_is_there(monkeypatch, tmp_path):
+    path = tmp_path / "rules.json"
+    path.write_text(json.dumps({"effects": [{"floors": [[1, 3], 9], "side": "player", "notes": ["a", "b"]},
+                                            {"floors": [2], "side": "enemy", "with": "水着・ティータ", "notes": ["c"]}]}), encoding="utf-8")
+    names = {1: "ティータ・ラッセル", 2: "水着‧ティータ", 3: None}
+    monkeypatch.setattr(ET, "role_name", lambda design, rid: names[rid])
+    everyone = [("player", "a", []), ("player", "b", [])]
+    assert ET.notes(D, 2, [1, 2, 3], str(path)) == [*everyone, ("enemy", "c", [1])]
+    assert ET.notes(D, 2, [1, 3], str(path)) == ET.notes(D, 9, [2], str(path)) == everyone and ET.notes(D, 4, [2], str(path)) == []
 
 
 def test_party_is_the_tower_team_split_into_starters_and_bench():

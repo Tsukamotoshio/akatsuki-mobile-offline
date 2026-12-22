@@ -229,7 +229,8 @@ class Turn:
         if ST.has(me, ST.CHAOS):                                   # 混乱：在它眼里别人全是敌人，随便找一个普攻
             skills, seen = [], {**me, "side": S.ENEMY}
             units = [seen if u["order"] == me["order"] else {**u, "side": S.PLAYER} for u in units]
-        plan = ai.choose(seen, units, skills, normal, steps, self.rules, self.rng)
+        rules = {**self.rules, "ai_skill": self.battle["ai_skill"]} if me["side"] == S.ENEMY and "ai_skill" in self.battle else self.rules
+        plan = ai.choose(seen, units, skills, normal, steps, rules, self.rng)
         if plan and ai.is_cast(plan["skill"]):
             return self._cast(me, plan["skill"], plan["at"], plan["anchor"])
         if plan:
@@ -436,7 +437,8 @@ class Turn:
         if add["case"] == E.DEATH:
             self._hurt(unit, unit["hp"], out, back=False)
         elif add["case"] == E.LOSE_HP:
-            self._hurt(unit, E.amount(unit, "hp", *add["params"][:2]), out, back=False)
+            loss = E.amount(unit, "hp", *add["params"][:2])
+            self._hurt(unit, min(loss, unit["hp"] - 1) if unit["side"] == me["side"] else loss, out, back=False)      # 自己人的代价留 1
         elif add["case"] == E.EXTRA:
             self.combo = max(self.combo, self._extra(me, unit, add, out))
         elif add["case"] == E.STRIKE_CP:

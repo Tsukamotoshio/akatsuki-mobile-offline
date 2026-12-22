@@ -25,6 +25,7 @@
     PlayerBattle.set_TeamRoles(GetTeamRoles)），所以服务器的战斗也用这座塔的编成（party）。
   - 敌人：触发器 _trigger 的 mob_group 在表里只有占位，编成读 rules/tower_battles.json（research/mobile/tower_battles.py 生成，来源写在文件里）；
     战斗场景用触发器的；战技 AI 全开（旧实现用户定的）。
+  - 楼层说明里的特殊规则（地の試練：打中时有概率中毒……）在 rules/tower_effects.json。
   - 打赢（battle_won）：这一层的任务（每层一个、一步）完成；第一次完成发任务奖励触发器的礼盒（初回クリア報酬）；三颗评价星都给
     （评价条件 wiki 和客户端都没写，旧实现同样全给）。
   - 正在战斗（旧战斗的 in_battle）时再来的开战请求（重发、连点）回 1，不再扣钥匙。
@@ -53,6 +54,7 @@
 日间成就「無限の塔を○回挑戦」（9122 / 9140 / 9158，计数键 d_tower）：只算主塔（wiki：この無限の塔を指す）的「挑戦」开战，自动攻略不算。
 永久成就「無限の塔攻略」（4101–4125，第 10、20 … 250 层「攻略完成」）：主塔这些层打赢就给（成就表 _achvParent 471 按号排，第 k 个 = 第 10k 层）。
 """
+import functools
 import json
 import os
 
@@ -63,6 +65,7 @@ from . import energy as EN
 from . import progressive_data as PD
 from . import quest as QS
 from . import schedule
+from .gacha_catalog import role_name
 from .mail import bag_fits
 
 KEY = "tower_teams"
@@ -77,7 +80,8 @@ DAILY_KEY = "d_tower"                                              # 旧成就�
 BUY_KEYS = (*EN.KEYS, "currencies", PD.KEY)
 WIPE_KEYS = (*EN.KEYS, "items", "item_slot_next", "currencies")
 READ = ("quests", "achievements", "player_lv", "orbments", "backpack_buys", "in_battle")      # in_battle：旧战斗开场记、结束清
-LINEUPS_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules", "tower_battles.json")
+RULES = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules")
+LINEUPS_PATH, EFFECTS_PATH = os.path.join(RULES, "tower_battles.json"), os.path.join(RULES, "tower_effects.json")
 CRAFT_RATE = 1.0
 _lineups = {}
 
@@ -95,6 +99,28 @@ def lineups(path=None):
         with open(path, encoding="utf-8") as f:
             _lineups[path] = json.load(f).get("floors") or {}
     return _lineups[path]
+
+
+@functools.lru_cache(maxsize=2)
+def _effects(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)["effects"]
+
+
+def notes(design, tower, roles, path=None):
+    """这一层的特殊规则 [(哪一方带着, 句子, [指挥的敌人是第几个])]，见 rules/tower_effects.json。"""
+    out = []
+    for rule in _effects(path or EFFECTS_PATH):
+        if any(tower == x if isinstance(x, int) else x[0] <= tower <= x[1] for x in rule["floors"]):
+            leaders = [i for i, rid in enumerate(roles) if "with" in rule and _is(role_name(design, rid), rule["with"])]
+            if leaders or "with" not in rule:
+                out += [(rule["side"], text, leaders) for text in rule["notes"]]
+    return out
+
+
+def _is(name, said):
+    """说明里常常只写名不写姓。"""
+    return ((name or "").replace("‧", "・") + "・").startswith(said + "・")
 
 
 def groups(design):
@@ -192,7 +218,8 @@ def battle_spec(design, row, floors):
     group, scene = trigger.get("_aBattleMobGroup") or 0, trigger.get("_aBattleScene") or 0
     spec = DB.spec(design, group, "tower-%d" % row["_id"], {str(group): entry}, {}, scene) if entry else None
     if spec:
-        spec.update(trigger_id=row["_trigger"], enemy_craft_rate=CRAFT_RATE)
+        spec.update(trigger_id=row["_trigger"], enemy_craft_rate=CRAFT_RATE, ai_skill=round(CRAFT_RATE * 100), source="tower",
+                    notes=notes(design, row["_id"], spec["roles"]))
     return spec
 
 

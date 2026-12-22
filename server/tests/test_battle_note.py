@@ -640,3 +640,60 @@ def test_the_other_line_break():
 def test_a_cure_is_not_the_ailment():
     trigger, = given("1.クラフトを使用すると、次の効果「盾」/1ターンを発動する。\n・STR+10%\n・「状態異常：炎傷」と「劫炎状態」を解除")
     assert [(to, a["case"]) for to, a in trigger["gives"]] == [(Q.ME, 516)]
+
+
+def ruled(*notes):
+    """两个敌人对一个我方，带着战斗规则开战。notes：(哪一方, 句子, [指挥的敌人])。"""
+    b = battle([unit(S.PLAYER, (0, 0))], [unit(S.ENEMY, (1, 0)), unit(S.ENEMY, (2, 0))])
+    for i, (side, text, leaders) in enumerate(notes):
+        N.attach(Design(""), b, side, text, "rule-%d" % i, leaders)
+    P.opening(b, {}.get, B.RULES, random.Random(0))
+    return b, *b["units"].values()
+
+
+def test_a_battle_rule_is_carried_by_the_whole_side():
+    b, me, *foes = ruled((S.ENEMY, "ダメージ+25%", []), (S.PLAYER, "行動終了時、敵全体にAT+20", []))
+    assert [[s["case"] for s in u["status"]] for u in (me, *foes)] == [[], [M.BY_TYPE], [M.BY_TYPE]]
+    assert [[t["when"] for t in u["triggers"]] for u in (me, *foes)] == [[Q.END], [], []]
+
+
+def test_a_battle_rule_ends_when_its_leader_falls():
+    b, me, leader, other = ruled((S.ENEMY, "ダメージ+25%", [0]), (S.ENEMY, "ダメージを受けた時、CP+15", [0]))
+    assert [s["case"] for u in (leader, other) for s in u["status"]] == [M.BY_TYPE] * 2
+    assert other["triggers"][0]["src"] == [leader["order"]]
+    S.change(leader, hp=-leader["hp"])
+    P.rejoin(b, {}.get, set(), set(), B.RULES, random.Random(0))
+    assert other["status"] == []
+
+
+@pytest.mark.parametrize("text, expect", [("敵にダメージを与えた時、20%の確率でアーツ駆動解除", [(Q.HIT, 20, [(Q.FOE, ST.INTERRUPT, 0)])]),
+                                          ("ダメージを受けた時、アーツ駆動解除を無効化", [(Q.HURT, 100, [(Q.ME, "immune", 0)])])])
+def test_breaking_a_spell_and_being_immune_to_it(text, expect):
+    assert brief(text) == expect
+
+
+def lasting(text):
+    """不带时机的一句，每项都能一直挂着。"""
+    found = N.scan(text, Q.ME)
+    return bool(found) and all(P._stays(add) for _, add in N._gives(Design(""), found, "x"))
+
+
+def test_healing_the_foes_that_were_not_hit():
+    b = battle([unit(S.PLAYER, (0, 0))], [unit(S.ENEMY, (1, 0)), unit(S.ENEMY, (2, 0))])
+    (when, limits, [effect]), = N.parse("敵にダメージを与えた時、対象以外の敵全体にHP+20%")[0]
+    me, hit, other = b["units"].values()
+    assert (when, effect["to"], effect["case"]) == (Q.HIT, Q.OTHERS, E.GAIN_HP) and Q.targets(b, me, Q.OTHERS, [hit]) == [other]
+
+
+def test_what_ones_own_side_costs_leaves_one_hp():
+    b, me, foe, _ = ruled((S.PLAYER, "行動終了時、戦場の味方全体にHP-15%", []))
+    me["hp"] = 1
+    turn(b)[0].wait()
+    assert me["hp"] == 1
+
+
+def test_every_tower_rule_can_be_read():
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules", "tower_effects.json")
+    with open(path, encoding="utf-8") as f:
+        texts = [text for rule in json.load(f)["effects"] for text in rule["notes"]]
+    assert [text for text in texts if N.parse(text)[1] or not (N.parse(text)[0] or lasting(text))] == []

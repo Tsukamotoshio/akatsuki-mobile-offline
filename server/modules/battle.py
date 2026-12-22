@@ -70,6 +70,10 @@ def prepare(ctx, waves, places, n, side):
     enemies = start.mobs(design, spec["roles"], spec["uids"], spec["lv"], place, len(everyone), pierce, spec.get("only", 0), spec.get("tough", 0), spec.get("hp", 0))
     battle = start.create(everyone[:first], everyone[first:], enemies, design.row("mob_group", spec["group"]), spec, place, n + 1, len(waves))
     battle["waves"], battle["places"] = waves, places
+    for i, (who, text, leaders) in enumerate(spec.get("notes", ())):
+        note.attach(design, battle, who, text, "rule-%d" % i, leaders)
+    if "ai_skill" in spec:
+        battle["ai_skill"] = spec["ai_skill"]
     rules = damage.load()
     battle["info"]["retreat_rate"] = rules["retreat"]
     battle["pool"] = bonus.pool(design, rules)

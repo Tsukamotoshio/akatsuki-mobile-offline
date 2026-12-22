@@ -12,6 +12,7 @@ import zlib
 from . import damage as D
 from . import effect as E
 from . import modifier as M
+from . import skill as K
 from . import state as S
 from . import status as ST
 from . import trigger as Q
@@ -25,7 +26,7 @@ DAMAGE = {"": 0, "全": 0, "通常攻撃": 1, "攻撃クラフト": 2, "クラ�
 ELEMENTS = {name: i for i, name in enumerate("無地水火風時空幻")}
 CURES = {"状態異常": ST.AILMENTS, "能力低下": tuple(case for case, (_, sign) in ST.CHANGES.items() if sign < 0), "戦闘不能回避": (M.UNDYING,), "領域": tuple(M.SHIELDS), "シールド": tuple(M.SHIELDS),
          "ステルス": (M.INVISIBLE,), "被ダメージ減少": (706,), "CP消費": (697, 695), "崩し": (712,), "AT DOWN": ()}
-IMMUNE = {"状態異常": ST.AILMENTS, "能力低下": CURES["能力低下"], "AT DOWN": (E.GAIN_DELAY,), "遅延": (E.GAIN_DELAY,), "即死": (E.DEATH,)}
+IMMUNE = {"状態異常": ST.AILMENTS, "能力低下": CURES["能力低下"], "AT DOWN": (E.GAIN_DELAY,), "遅延": (E.GAIN_DELAY,), "即死": (E.DEATH,), "駆動解除": (ST.INTERRUPT,)}
 AILMENTS = {**{word: case for case, word in ST.WORDS.items() if case in ST.AILMENTS}, "凍傷": ST.FREEZE, "炎傷": ST.BURN, "気絶": ST.STUN}
 EXTRA_BY = {"MAX EP": S.MAX_EP, "MAXEP": S.MAX_EP, "STR": D.STR, "DEF": D.DEF, "ATS": D.ATS, "ADF": D.ADF, "AGL": D.AGL}      # 追加伤害按哪项能力值
 ALL_SHIELDS = "シールド|領域|防御|障壁"
@@ -64,6 +65,7 @@ TO = [(re.compile(pattern), to) for pattern, to in (
     (r"(?:戦場(?:にいる|の))?(?:自身|自分)以外の(?:戦場(?:の|にいる))?味方(?:全体|全員)?(?:に対し、|に対して|に|の|が|は|へ)?、?", Q.MATES),
     (r"(?:戦場(?:にいる|の))?味方(?:全体|全員)?(?:に対し、|に対して|に|の|が|は|へ)?、?", Q.TEAM),
     (r"(?:自身|自分)(?:に対し、|に|の|が|は|へ)、?", Q.ME),
+    (r"対象以外の敵全体に", Q.OTHERS),
     (r"(?:戦場(?:にいる|の))?敵全(?:体|員)(?:に対し、|に対して|に|の|が|は|へ)?、?", Q.FOES),
     (r"(?:対象(?:の|となる)|攻撃対象の|その)?(?:敵|相手)(?:に対し、|に対して|に|の|が|は|へ)、?", Q.FOE))]
 GLUE = re.compile(r"(?:さらに|その後|また|そして|次の効果|下記の効果|以下の効果|次の|(?:が)?付与されている|全ての|全て|すべての|毎回|効果|するとともに|とともに|同時に|および|及び|最大で|[、。・:/]|戦闘終了まで|その時受けている|自身が?(?=「)|と|を|に|が|の|も|し|て|は"
@@ -159,7 +161,7 @@ CLAUSES = [(re.compile(pattern), read) for pattern, read in (
     (r"(?:戦場(?:の|にいる))?味方全体を蘇生(?:する)?", lambda m: [("team", E.REVIVE, (PERCENT, 0, POINT, 0, POINT, 0))]),
     (r"自身以外の戦闘不能になっている戦場の味方キャラクターを蘇生・HP(?P<value>\d+)%回復", lambda m: [("team", E.REVIVE, (PERCENT, int(m["value"]), POINT, 0, POINT, 0))]),
     (r"被ダメージ減少(?:効果)?\+(?P<value>\d+)%" + TURNS, lambda m: [(706, (_turns(m), POINT, int(m["value"])))]),
-    (r"(?:%s|「?AT DOWN」?|「?即死」?|遅延)(?:[/、と](?:%s|「?AT DOWN」?|「?即死」?|遅延))*(?:を)?(?:全て|すべて)?(?:に)?(?:する)?(?:無効化?)(?:する|の)?(?:効果)?%s" % (LIST, LIST, TURNS), _immune),
+    (r"(?:%s|「?AT DOWN」?|「?即死」?|遅延|アーツ駆動解除)(?:[/、と](?:%s|「?AT DOWN」?|「?即死」?|遅延|アーツ駆動解除))*(?:を)?(?:全て|すべて)?(?:に)?(?:する)?(?:無効化?)(?:する|の)?(?:効果)?%s" % (LIST, LIST, TURNS), _immune),
     (r"(?:%s|「?AT DOWN」?)(?:[/、と](?:%s|「?AT DOWN」?))*(?:を|は)?(?:全て|すべて)?解除(?:させる|される)?" % (LIST, LIST), _cure),
     (r"「?(?:(?:シールド|[地水火風時空幻](?:/[地水火風時空幻])*の領域(?:・EX)?|戦闘不能回避|ステルス|被ダメージ減少|CP消費減少(?:/CP消費\d+)?|CP消費\d+)(?:の?効果)?」?[/、と]?「?)+(?:の?効果)?を?解除(?:/無効(?:化|に)?)?", _cure),
     (r"(?:ディレイ)(?:を|が)?-?(?P<value>\d+)%s" % r"(?P<verb>減少|短縮)?", lambda m: [(E.LOSE_DELAY, (int(m["value"]),))]),
@@ -182,6 +184,7 @@ CLAUSES = [(re.compile(pattern), read) for pattern, read in (
     (NAME_GROUP + AMOUNT + TURNS, _stats),
     (r"(?:「状態異常[::]?)?「?(?P<word>%s)」?%s(?!耐性|[^。\n]*を?(?:解除|無効))" % ("|".join(AILMENTS), TURNS), _ailment),
     (r"「?状態異常[:：]「?(?P<word>%s)」?%s(?![^。\n]*を?(?:解除|無効))" % ("|".join(AILMENTS), TURNS), _ailment),
+    (r"「?アーツ駆動解除(?!無効|を無効)」?", lambda m: [(ST.INTERRUPT, (0,))]),
     (r"「?即死」?", lambda m: [(E.DEATH, ())]),
     (r"「?戦闘不能回避」?(?:/?(?P<count>\d+)回)?%s" % TURNS, _shield(M.UNDYING)),
     (r"(?:(?P<count>\d+)回だけ)?戦闘不能になる寸前にHPが\d+(?:で止まる|回復する)(?:効果)?" + TURNS, _shield(M.UNDYING)),
@@ -603,6 +606,24 @@ def _gives(design, effects, key):
             add["bound"] = shields.get(effect["to"], 0)            # 有次数的护盾带着的，护盾没了就没
         out.append((effect["to"], add))
     return out
+
+
+def attach(design, battle, side, text, key, leaders=()):
+    """战斗规则里的一句，side 每人带着，在 passive.opening 之前调。leaders：指挥的是第几个敌人，都倒下就失效，空的是各人自己的。一直有的进 "opening"，带时机的进 "triggers"。"""
+    units, foes, found = S.alive(battle, side), S.alive(battle, S.ENEMY), parse(text)[0]
+    leaders = [foes[n]["order"] for n in leaders]
+    assert found or side == S.ENEMY or not leaders, "一直有的效果，指挥的人要在这一方：%s" % text
+    if found:
+        for unit in units:
+            unit["triggers"] += [{**make(design, *x, "%s-%d" % (key, n)), "src": list(leaders) or None} for n, x in enumerate(found)]
+        return
+    for unit in [u for u in units if u["order"] in leaders] or units:
+        adds = [add for _, add in _gives(design, scan(text, Q.ME), key)]
+        taken = {a["id"] for given in (*(K.load(design, sid) for sid in unit["passives"]), *unit["opening"]) for a in given["adds"]}
+        for add in adds:
+            add["id"] = spare(design, add, taken)
+            taken.add(add["id"])
+        unit["opening"].append({"_type": K.AURA if leaders else K.PASSIVE, "chance": 100, "cast": K.SELF | (K.TEAM if leaders else 0), "adds": adds})
 
 
 @functools.lru_cache(maxsize=4096)

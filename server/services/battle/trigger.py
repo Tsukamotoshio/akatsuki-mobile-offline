@@ -8,7 +8,7 @@ from . import state as S
 
 HIT, USE, EVADE, KILL, HURT, GUARD, COUNTER, SAVED, FALL, END, WHILE, STRIKE, START, COMBO, MISS, SPARED = "hit", "use", "evade", "kill", "hurt", "guard", "counter", "saved", "fall", "end", "while", "strike", "start", "combo", "miss", "spared"
 # ↑ 打中、出手之后、躲开、打倒、挨打、护盾挡住、反击、撑住没倒下、倒下、自己的一手结束、条件满足、出手的时候、开战时、打连击的时候（只减少下数）、打空、打中的人撑住没倒下
-ME, TEAM, MATES, FOE, FOES = "self", "team", "mates", "foe", "foes"      # MATES：自己以外的队友；FOE：打中、打空的人，挨打时是打过来的人，倒下时是打倒自己的人；FOES：敌方全体
+ME, TEAM, MATES, FOE, FOES, OTHERS = "self", "team", "mates", "foe", "foes", "others"      # MATES：自己以外的队友；OTHERS：这次没打中的敌人；FOE：打中、打空的人，挨打时是打过来的人，倒下时是打倒自己的人；FOES：敌方全体
 S_CRAFT, ITEM = "s", "item"
 
 
@@ -62,4 +62,5 @@ def targets(battle, me, to, foes=()):
         return [u for u in foes if u["hp"] > 0]
     if to == ME:
         return [me] if me["hp"] > 0 else []
-    return [u for u in S.alive(battle) if (u["side"] != me["side"]) == (to == FOES) and (to != MATES or u["order"] != me["order"])]
+    spared = {me["order"]} if to == MATES else {u["order"] for u in foes} if to == OTHERS else ()
+    return [u for u in S.alive(battle) if (u["side"] != me["side"]) == (to in (FOES, OTHERS)) and u["order"] not in spared]
