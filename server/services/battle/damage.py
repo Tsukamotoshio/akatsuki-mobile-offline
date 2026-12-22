@@ -48,8 +48,8 @@ def critical_rate(attacker, rules):
     return max(0, min(100, value(a, CRITICAL) + value(a, CRITICAL_RATE) + value(a, CRITICAL_VALUE) * rules["critical_value"]))
 
 
-def damage(attacker, defender, skill, rules, spread=0.0, critical=False, boost=1, more=0, taken=0, sharp=0):
-    """打中后的伤害（至少 1）。spread：−1 到 1 的随机数；boost：基本伤害的倍率（满 CP 的 S クラフト）；more、taken、sharp：看对手和招式才知道的总伤害率、被伤害率、暴击伤害增减（%，见 modifier.damage）。attacker / defender：{"attrs", "element"}。"""
+def damage(attacker, defender, skill, rules, spread=0.0, critical=False, boost=1, more=0, taken=0, sharp=0, ignore=0):
+    """打中后的伤害（至少 1）。spread：−1 到 1 的随机数；boost：基本伤害的倍率（满 CP 的 S クラフト）；more、taken、sharp：看对手和招式才知道的总伤害率、被伤害率、暴击伤害增减（%，见 modifier.damage）；ignore：无视对方减免率的百分之几。attacker / defender：{"attrs", "element"}。"""
     a, d = attacker["attrs"], defender["attrs"]
     physical = skill["_atkType"] == 0
     base = value(a, STR if physical else ATS) * rules["attack"] - value(d, DEF_BY_TYPE.get(skill["_defType"], DEF if physical else ADF)) * rules["defense"]
@@ -60,7 +60,8 @@ def damage(attacker, defender, skill, rules, spread=0.0, critical=False, boost=1
         out *= max(1, rules["critical"] + sharp / 100)
     out *= {1: rules["advantage"], -1: rules["disadvantage"], 0: 1}[affinity(attacker["element"], defender["element"])]
     out = out * max(0, value(a, DAMAGE_RATE) + more) / 100 * max(0, 100 + taken) / 100 + value(a, DAMAGE_POINT)
-    out = out * max(0, 100 - value(d, REDUCE_RATE)) / 100 - value(d, REDUCE_POINT)
+    reduced = value(d, REDUCE_RATE)
+    out = out * max(0, 100 - reduced * (100 - min(100, ignore) if reduced > 0 else 100) / 100) / 100 - value(d, REDUCE_POINT)
     return max(1, math.floor(out))
 
 

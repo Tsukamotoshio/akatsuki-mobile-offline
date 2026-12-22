@@ -17,7 +17,7 @@ from server.services.battle import status as ST                   # noqa: E402
 from server.services.battle import trigger as Q                   # noqa: E402
 from server.tests import test_battle_turn as B                    # noqa: E402
 from server.tests.test_battle_master import fight, strike          # noqa: E402
-from server.tests.test_battle_skill import battle, unit            # noqa: E402
+from server.tests.test_battle_skill import battle, turn, unit      # noqa: E402
 
 
 def brief(text):
@@ -40,7 +40,18 @@ def brief(text):
     ("2.戦闘不能になった場合、敵全体に被ダメージ+15%/5ターンの効果を付与するとともに戦場の味方全員に被ダメージ-15%/5ターン効果を付与する。", [(Q.FALL, 100, [(Q.FOES, 707, 5, 1, 15), (Q.TEAM, 706, 5, 1, 15)])]),
     ("3.「落葉・極」を使用して敵を戦闘不能にすると、30%の確率で味方全員のクリティカルダメージ+100％/2ターンを獲得する。", [(Q.KILL, 30, [(Q.TEAM, M.CRITICAL, 2, 100)])]),
     ("8.アーツを使用して敵にダメージを与えた時、敵の戦闘不能回避効果を解除する。", [(Q.HIT, 100, [(Q.FOE, "cure")])]),
-    ("5.魔法攻撃を受けて戦闘不能回避効果を発動した場合、AT DOWN無効/1ターンと戦闘不能回避2回/3ターンの効果を得る。", [(Q.SAVED, 100, [(Q.ME, "immune", 1), (Q.ME, M.UNDYING, 3, 2)])])])
+    ("5.魔法攻撃を受けて戦闘不能回避効果を発動した場合、AT DOWN無効/1ターンと戦闘不能回避2回/3ターンの効果を得る。", [(Q.SAVED, 100, [(Q.ME, "immune", 1), (Q.ME, M.UNDYING, 3, 2)])]),
+    ("4.CPが100以上、150未満の場合、攻撃クラフトダメージ+15%", [(Q.WHILE, 100, [(Q.ME, M.BY_TYPE, 0, 0, 2, 15, 15)])]),
+    ("5.EPが100%の時、「緋の領域」/1回、戦闘不能回避1回を獲得する。（何度でも獲得可能、EPが100%未満になった場合も効果は継続します）", [(Q.WHILE, 100, [(Q.ME, 768, 0, 1), (Q.ME, M.UNDYING, 0, 1)])]),
+    ("1.HPが90%以上の時、戦闘不能になる寸前にHPが1で止まる効果を得る。（何度でも発動が可能）", [(Q.WHILE, 100, [(Q.ME, M.UNDYING, 0)])]),
+    ("1.毎ターンの行動終了時にCPが70未満の場合、CP+20", [(Q.END, 100, [(Q.ME, E.GAIN_CP, 1, 20)])]),
+    ("4.アーツを使用する時、30%の確率でシールド貫通", [(Q.STRIKE, 30, [(Q.ME, M.PIERCING)])]),
+    ("5.攻撃クラフトを使用する時、敵の被ダメージ減少効果の20%分を無視してダメージを与えるとともに自身にCP+20", [(Q.STRIKE, 100, [(Q.ME, M.IGNORE, 20)]), (Q.USE, 100, [(Q.ME, E.GAIN_CP, 1, 20)])]),
+    ("2.通常攻撃/クラフトを使用して敵にダメージを与えた時、敵がノックバックしない。", [(Q.STRIKE, 100, [(Q.ME, M.FIRM, 1)])]),
+    ("6.攻撃クラフトを使用して敵にダメージを与える時、敵1体に最大で連撃ダメージを2回発生させる。（連撃ダメージは敵の被ダメージ減少効果を無視し、AGL×5000%の固定ダメージを与えるとともに敵のCP-10）", [(Q.HIT, 100, [(Q.FOE, E.EXTRA, 13, 5000, 2, 10, 0, 1)])]),
+    ("4.アーツを使用して敵にダメージを与えると、最大で3体の敵に多段アーツダメージを1回与える。（多段アーツダメージは、「MAX EPx5」の固定ダメージを与える）", [(Q.HIT, 100, [(Q.FOE, E.EXTRA, 4, 500, 1, 0, 0, 3)])]),
+    ("3.敵の攻撃により戦闘不能にされた場合、1回だけ戦場の敵全体に地属性の追撃ダメージを1回発生させる。（追撃ダメージは通常攻撃の200%になり、CPは通常加算されるとともに敵はCP-30）", [(Q.FALL, 100, [(Q.FOES, E.EXTRA, 0, 200, 1, 30, 1, 0), (Q.ME, E.STRIKE_CP)])]),
+    ("5.クラフトを使用する時、30%の確率で戦場の味方全体を蘇生、状態異常/能力低下を解除、さらにHP+50%、CP+20を付与する。", [(Q.USE, 30, [(Q.TEAM, E.REVIVE, 2, 0, 1, 0, 1, 0), (Q.TEAM, "cure"), (Q.TEAM, E.GAIN_HP, 2, 50), (Q.TEAM, E.GAIN_CP, 1, 20)])])])
 def test_sentences(text, expect):
     assert brief(text) == expect
 
@@ -71,7 +82,7 @@ def test_coming_back_from_the_brink():
 
 def test_conditions():
     _, limits, _ = N.parse("1.HPが30%以下の時、「攻撃クラフト」を使用して敵にダメージを与えた時、CP+10（効果の付与は1回のみ）")[0][0]
-    assert (limits["below"], limits["kinds"], limits["power"], limits["times"]) == (30, [K.CRAFT], True, 1)
+    assert (limits["need"], limits["kinds"], limits["power"], limits["times"]) == ([["hp", True, "以下", 30]], [K.CRAFT], True, 1)
     assert N.parse("1.戦闘開始時から5ターンの間、行動終了後にAT+10")[0][0][1]["until"] == 5
     assert N.parse("1.「我流・居合斬り」を使用すると、CP+10")[0][0][1]["names"] == ["我流・居合斬り"]
     assert N.items("1.「我流・居合斬り（・改以降含む）」を使用すると、CP+10") == ["1.「我流・居合斬り」を使用すると、CP+10"]
@@ -84,7 +95,7 @@ def test_conditions():
 
 class Design:
     def __init__(self, text):
-        self.rows = {"skill": {"_id": 5, "_skillGroup": 5, "_note1": 1}, "text_jp": {"_text": "補助クラフト（Passive）：自身\n" + text}}
+        self.rows = {"skill": {"_id": 5, "_type": K.PASSIVE, "_skillGroup": 5, "_note1": 1}, "text_jp": {"_text": "補助クラフト（Passive）：自身\n" + text}}
 
     def row(self, table, rid):
         return self.rows.get(table)
@@ -94,7 +105,7 @@ class Design:
 
 
 NO_ICON = (695, 513, 515)
-CASES = [c for c in sorted(ST.ATTACHED) for _ in range(3)] + [ST.BASIC]
+CASES = [c for c in sorted(ST.ATTACHED) for _ in range(3)] + [ST.BASIC, E.REVIVE]
 
 
 def given(text):
@@ -256,3 +267,167 @@ def test_the_bonus_goes_with_a_reflection_used_up():
     trigger, = given("4.通常攻撃/クラフト命中時は45%の確率で次の効果「無想状態」を獲得する。\n・AGL+30%\n・敵の攻撃を1回反射する追加効果を得る")
     (_, shield), (_, bonus) = trigger["gives"]
     assert (shield["case"], shield["cap"], bonus["case"], bonus["bound"]) == (769, 1, 530, shield["id"])
+
+
+# ---- 看条件的、贯穿、追加伤害、复活 ----
+def again(b):
+    """再轮到我方打一下。"""
+    b["line"], b["ready"] = [[0, 0], [1, 50]], True
+    strike(b)
+
+
+def test_a_bonus_only_while_the_condition_holds():
+    b = fight(miss=False)
+    me = b["units"][0]
+    me["triggers"], me["cp"] = given("4.HPが50%以上の時、次の効果を発動する。\n・STR+10%\n・DEF+10%"), 0
+    strike(b)
+    assert sorted(s["case"] for s in me["status"]) == [516, 518]
+    before = list(me["status"])
+    again(b)
+    assert me["status"] == before                                  # 一直满足的不重给
+    me["hp"] = 1
+    again(b)
+    assert me["status"] == []
+    me["hp"] = me["attrs"][S.MAX_HP]
+    again(b)
+    assert len(me["status"]) == 2
+
+
+def test_what_stays_after_the_condition_ends():
+    b = fight(miss=False)
+    me = b["units"][0]
+    me["triggers"], me["hp"] = given("3.HPが25%以下になると、戦闘終了まで次の効果「麗刃状態」を発動する。\n・SPD+25%"), 1
+    strike(b)
+    me["hp"] = me["attrs"][S.MAX_HP]
+    again(b)
+    assert [s["case"] for s in me["status"]] == [524]
+
+
+def test_conditions_met_at_the_start():
+    me = unit(S.PLAYER, (0, 0))
+    me["passives"] = [1]
+    b = battle([me], [unit(S.ENEMY, (9, 9))])
+    P.opening(b, {1: {"_type": K.PASSIVE, "cast": K.SELF, "adds": []}}.get, B.RULES, random.Random(0), lambda sid: given("1.HPが90%以上の時、SPD+10%\n") + given("2.CPが100以上の場合、STR+10%"))
+    assert [s["case"] for s in b["units"][0]["status"]] == [524]
+
+
+def test_the_top_up_does_not_follow_a_hand_that_spent_it():
+    """「CPがN以上からN未満になった場合は付与されません」。"""
+    text = "4.CPが100未満の場合、CP+10（行動終了時にCPが100以上から100未満になった場合は付与されません）"
+    b, plain = fight(miss=False), fight(miss=False)
+    b["units"][0]["triggers"] = given(text)
+    strike(b), strike(plain)                                       # 100 开始，花掉一些
+    assert b["units"][0]["cp"] == plain["units"][0]["cp"] < 100
+    again(b), again(plain)
+    assert b["units"][0]["cp"] == plain["units"][0]["cp"] + 10
+
+
+def test_piercing_and_ignoring_the_reduction():
+    def loss(text, **more):
+        b = fight(miss=False)
+        for case, params, cap in ((768, (0,), 1), (706, (0, 1, 50), 0)):
+            if case in more["has"]:
+                ST.attach(b["units"][1], N._add(Design(""), {"case": case, "params": params, "cases": [], "cap": cap, "odds": 100, "stack": 0, "keep": False}, "x"))
+        b["units"][0]["triggers"] = given(text) if text else []
+        strike(b)
+        return b["units"][1]["attrs"][S.MAX_HP] - b["units"][1]["hp"]
+
+    assert loss("", has=[768]) == loss("1.アーツを使用する時、シールド貫通", has=[768]) == 0
+    assert loss("1.クラフトを使用する時、シールド貫通", has=[768]) == loss("", has=[]) > 0
+    assert loss("1.アーツ/クラフト攻撃時、A-リフレクト/アーツ無効を無視する", has=[768]) == 0
+    whole = loss("1.攻撃クラフトを使用する時、敵の被ダメージ減少効果の100%分を無視してダメージを与える。", has=[706])
+    assert loss("", has=[706]) < whole == loss("", has=[])
+
+
+def test_extra_damage():
+    text = "1.クラフトを使用して敵にダメージを与えると、敵1体に連撃ダメージを2回発生させる。（連撃ダメージは敵の被ダメージ減少効果を無視し、DEF×10%の固定ダメージを与えるとともに敵はCP-5）"
+    plain, more = fight(miss=False, cp=50), fire(text, cp=50)
+    each = more["units"][0]["attrs"][7] // 10
+    assert each > 0 and plain["units"][1]["cp"] == 50
+    strike(plain)
+    assert more["units"][1]["hp"] == plain["units"][1]["hp"] - 2 * each and more["units"][1]["cp"] == plain["units"][1]["cp"] - 10
+    gain = fire("1.クラフトを使用して敵にダメージを与えると、風属性の追加ダメージを最大2回まで発生させる。（追加ダメージは通常攻撃の60%になり、CPは通常加算となる。）")
+    assert gain["units"][1]["hp"] < plain["units"][1]["hp"] and gain["units"][0]["cp"] == plain["units"][0]["cp"] + 2 * B.RULES["cp"]
+
+
+def test_the_fallen_get_up():
+    b = fight(miss=False)
+    for order in (2, 3):
+        b["units"][order] = {**unit(S.PLAYER if order == 2 else S.ENEMY, (5, 5)), "order": order, "hp": 0}
+    b["units"][0]["triggers"] = given("5.クラフトを使用する時、戦場の味方全体を蘇生、さらにHP+50%。")
+    attacks, ticks = strike(b)
+    ally = b["units"][2]
+    assert abs(ally["hp"] - ally["attrs"][S.MAX_HP] // 2) <= 1 and 2 in [o for o, _ in b["line"]] and b["units"][3]["hp"] == 0
+    shown = next(x["attackees_info"]["2"] for x in ticks if "2" in x["attackees_info"])
+    assert shown["diff_hp"] == ally["hp"] and len(shown["status"]) == 1
+
+
+def test_a_shield_the_table_already_pierces():
+    design = Design("1.クラフトを使用する時、シールド貫通")
+    assert len(N.read(design, 5)) == 1
+    design = Design("1.クラフトを使用する時、シールド貫通")
+    design.rows["skill"].update({"_add1": 1, "_add1_replace": True, "_add1_param": [0, 0, 30, 0, 0, 0]})
+    design.rows["status"] = {"_id": 1, "_case": M.PIERCE, "_excludingGroupId": 0, "_event": 0, "_eventCounterCap": 0}
+    assert N.read(design, 5) == []
+
+
+def test_a_death_under_an_unread_letter_does_not_reach_our_side():
+    text = "6.クラフトを使用する時、戦場の味方全体が次の効果「時の領域」1回/3ターンを獲得する。\nA.攻撃クラフトを使用する時、対象の敵に次の効果「X」を付与する。\n・戦闘不能回避効果を解除\n・100%の確率で即死\nB.STR+10%"
+    (_, _, effects), = N.parse(N.items(text)[0])[0]
+    assert [x["case"] for x in effects] == [768, 516]
+    assert N.parse("1.クラフトを使用する時、戦場の味方全体が次の効果を得る。\n・即死")[0] == []
+
+
+def test_lines_for_everyone_but_the_holder():
+    (_, _, effects), = N.parse("6.「技」を使用すると、自身以外の戦場にいる味方全体に次の効果「X」/6ターンを付与する。\n・ダメージ+20%")[0]
+    assert [x["to"] for x in effects] == [Q.MATES]
+
+
+def buff(case, sid, *params, src=None):
+    return {**N._add(Design(""), {"case": case, "params": params, "cases": [], "cap": 0, "odds": 100, "stack": 0, "keep": False}, "x"), "id": sid}
+
+
+def test_a_condition_bonus_that_shares_an_id_with_another():
+    b = fight(miss=False)
+    me = b["units"][0]
+    (_, add), = given("8.HPが60%以上の場合、SPD+20%")[0]["gives"]
+    me["passives"], me["triggers"] = [1], given("8.HPが60%以上の場合、SPD+20%")
+    skills = {1: {"_type": K.PASSIVE, "cast": K.SELF, "adds": [buff(524, add["id"], 0, 1, 1)]}}
+    P.opening(b, skills.get, B.RULES, random.Random(0))
+    b["line"], b["ready"] = [[0, 0], [1, 50]], True
+    assert [s["params"][2] for s in me["status"]] == [20]
+    me["hp"] = 1
+    t, _ = turn(b)
+    plain = t.skill
+    t.skill = lambda sid: skills.get(sid) or plain(sid)
+    t.wait()
+    assert [s["params"][2] for s in me["status"]] == [1]           # 收回后，被它顶掉的回来
+
+
+def test_a_condition_bonus_comes_back_after_a_stronger_one_runs_out():
+    b = fight(miss=False)
+    me = b["units"][0]
+    me["triggers"] = given("8.HPが1%以上の場合、SPD+20%")
+    strike(b)
+    ST.attach(me, buff(524, me["status"][0]["id"], 1, 2, 50))
+    again(b)
+    assert [s["params"][:3] for s in me["status"]] == [[0, 2, 20]]
+
+
+def test_conditions_see_what_the_opening_gives():
+    me = unit(S.PLAYER, (0, 0), cp=50)
+    me["passives"] = [1]
+    b = battle([me], [unit(S.ENEMY, (9, 9))])
+    P.opening(b, {1: {"_type": K.PASSIVE, "cast": K.SELF, "adds": [buff(E.GAIN_CP, 0, 1, 60)]}}.get, B.RULES, random.Random(0), lambda sid: given("1.CPが100以上の場合、STR+10%"))
+    assert b["units"][0]["cp"] == 110 and [s["case"] for s in b["units"][0]["status"]] == [516]
+
+
+def test_no_cp_for_extra_hits_that_never_came():
+    tail = "（追撃ダメージは通常攻撃の60%になり、CPは通常加算される）"
+    b, plain = (fire(text, hp=1) for text in ("1.クラフトを使用して敵にダメージを与えると、追撃ダメージを3回発生させる。" + tail, "1.アーツを使用する時、CP+1"))
+    assert b["units"][1]["hp"] == 0 and b["units"][0]["cp"] == plain["units"][0]["cp"]
+
+
+def test_the_number_in_the_remark():
+    when, limits, _ = N.parse("1.毎ターンの行動終了時にCPが50未満の場合、CP+20\n※行動終了時にCPが70以上から70未満になった場合は付与されません")[0][0]
+    assert (when, limits["need"], limits["settled"]) == (Q.END, [["cp", False, "未満", 50]], [["cp", False, "未満", 70]])

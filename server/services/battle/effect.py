@@ -13,10 +13,11 @@ GAIN_HP, LOSE_HP, GAIN_EP, LOSE_EP, GAIN_CP, LOSE_CP, GAIN_DELAY, LOSE_DELAY = r
 DEATH, REVIVE, FIXED, DRAIN_HP, DRAIN_EP, DRAIN_CP, OBSERVE = 1056, 1057, 1078, 1085, 1086, 1087, 1285
 RESOURCES = {GAIN_HP: ("hp", 1), LOSE_HP: ("hp", -1), GAIN_EP: ("ep", 1), LOSE_EP: ("ep", -1), GAIN_CP: ("cp", 1), LOSE_CP: ("cp", -1)}
 DRAINS = {DRAIN_HP: "hp", DRAIN_EP: "ep", DRAIN_CP: "cp"}
+EXTRA, STRIKE_CP = -1, -2                                              # 自己编的，表里没有：触发的追加伤害 [属性（0：按普攻算）, %, 几下, 每下扣对方多少 CP, 招式属性（0：照普攻的）, 最多几个人]；自己按这次打出几下得 CP []
 DELAYS = (GAIN_DELAY, LOSE_DELAY)
 GAINS = (GAIN_HP, GAIN_EP, GAIN_CP)
 LOSSES = (LOSE_HP, LOSE_EP, LOSE_CP)
-INSTANT = (*RESOURCES, *DELAYS, DEATH, REVIVE, FIXED, *DRAINS, OBSERVE)
+INSTANT = (*RESOURCES, *DELAYS, DEATH, REVIVE, FIXED, *DRAINS, OBSERVE, EXTRA, STRIKE_CP)
 
 
 def amount(unit, key, kind, value):

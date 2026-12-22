@@ -59,7 +59,7 @@ def _read(title, text):
     kind = BLOWS if "通常攻撃・クラフト" in title else ARTS if "アーツ" in title else ALL
 
     def trigger(when, adds, to=Q.ME):
-        return "triggers", Q.make(when, [(to, add) for add in adds], kinds=list(M.KINDS[kind]), power=when == Q.HIT, below=below or 100, times=times)
+        return "triggers", Q.make(when, [(to, add) for add in adds], kinds=list(M.KINDS[kind]), power=when == Q.HIT, need=[["hp", True, "以下", below]] if below else [], times=times)
 
     def opening(adds, cast=K.SELF, chance=100):
         return "opening", {"_type": K.PASSIVE, "chance": chance, "cast": cast, "adds": adds}
@@ -74,7 +74,7 @@ def _read(title, text):
     if "即死" in text:
         return trigger(Q.HIT, [_add(E.DEATH, chance=number(r"(\d+)%の確率"))], Q.FOE)
     if below:
-        return trigger(Q.PINCH, [{**a, "id": PINCH_ICONS.get(a["case"], a["id"])} for a in _gains(text, turns)], Q.TEAM if "味方全" in text else Q.ME)
+        return trigger(Q.WHILE, [{**a, "id": PINCH_ICONS.get(a["case"], a["id"])} for a in _gains(text, turns)], Q.TEAM if "味方全" in text else Q.ME)
     if "回避成功時" in title:
         return trigger(Q.EVADE, [_add(CRITICAL_RATE, 0, POINT, number(r"\+(\d+)%"), cap=1)])
     if "睡眠" in title:

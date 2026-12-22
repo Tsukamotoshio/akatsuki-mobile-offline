@@ -10,6 +10,7 @@ from . import skill as K
 from . import state as S
 from . import status as ST
 from . import timeline as T
+from . import trigger as Q
 
 LIMITS = (("hp", S.MAX_HP), ("ep", S.MAX_EP))
 
@@ -98,11 +99,17 @@ def opening(battle, skill, rules, rng, triggers=lambda sid: ()):
             E.resource(unit, add, spare=True)
         elif add["case"] in E.DELAYS:
             shifts[unit["order"]] += add["params"][0] * (1 if add["case"] == E.GAIN_DELAY else -1)
+    for me, t in [(me, t) for me in S.alive(battle) for t in me["triggers"]]:      # 看条件的，开场就满足的马上给；带当场效果的等第一手结束
+        if Q.ready(me, t, Q.WHILE) and all(_stays(add) for _, add in t["gives"]) and rng.random() * 100 < t["chance"]:
+            t["on"], t["times"] = True, t["times"] - (t["times"] > 0)
+            for unit, add in [(u, add) for to, add in t["gives"] for u in Q.targets(battle, me, to)]:
+                if _takes(me, unit, add, rules, rng):
+                    _attach(me, unit, add, False)
     battle["line"] = T.start({o: u["attrs"][S.SPD] for o, u in battle["units"].items() if u["hp"] > 0}, shifts)
 
 
 def rejoin(battle, skill, revived, expired, rules, rng):
-    """一手结束：指挥者倒下的收走（别人也在给同一个的换成别人的），和复活的人（Order）有关的补回来，被限时的顶替过的（expired：到期的 {(Order, 状态)}）也补回来。返回 {Order: 变化}。"""
+    """一手结束：指挥者倒下的收走（别人也在给同一个的换成别人的），和复活的人（Order）有关的补回来，被限时的、看条件的顶替过的（expired：到期、收回的 {(Order, 状态)}）也补回来。返回 {Order: 变化}。"""
     units = battle["units"]
     had = {u["order"]: {key: u[key] for key, _ in LIMITS} for u in S.alive(battle)}
     out = {u["order"]: ST.remove(u, lambda s: s["aura"] and units[s["src"]]["hp"] <= 0) for u in S.alive(battle)}

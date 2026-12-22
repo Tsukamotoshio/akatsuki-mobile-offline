@@ -52,7 +52,7 @@ def test_sentences(title, text, kind, adds):
 
 def test_who_when_and_how_often():
     _, pinch = Q._read("★ピンチ時、味方全員に「HP回復」を発動", "味方全員のHPを11%回復\nHPが20%以下で発動（戦闘中1回まで）")
-    assert (pinch["when"], pinch["below"], pinch["times"], pinch["gives"][0][0]) == (TR.PINCH, 20, 1, TR.TEAM)
+    assert (pinch["when"], pinch["need"], pinch["times"], pinch["gives"][0][0]) == (TR.WHILE, [["hp", True, "以下", 20]], 1, TR.TEAM)
     kinds = [Q._read(title, "1体ごとにCP3回復")[1]["kinds"] for title in (TITLES["kill"], "★攻撃アーツで敵に止めを刺すとEP回復", "★敵を倒した時にHP・EP回復")]
     assert kinds == [[2, 0], [1], [0, 1, 2]]
     _, all_ = Q._read("★味方全体に50％の確率で被ダメージ吸収効果を与える", "被ダメージ20％吸収")

@@ -85,18 +85,33 @@ class Design:
         return {"_flags": [bool(self.FLAGS[rid] >> i & 1) for i in range(9)]}
 
 
-CASES = sorted({*ST.ATTACHED, ST.INTERRUPT, *E.INSTANT})
+CASES = sorted({*ST.ATTACHED, ST.INTERRUPT, *E.INSTANT} - {E.EXTRA, E.STRIKE_CP})
 MASTERS = [None, *({"opening": [], "triggers": [trigger], "traits": {M.PHYSICAL: 30, M.DRAIN: 5, M.HEAL_ARTS: 10}} for trigger in (
-    TR.make(TR.PINCH, [(TR.TEAM, Q._add(512, 2, 2, 20)), (TR.TEAM, Q._add(ST.BASIC, 3, 1, 20)), (TR.TEAM, Q._add(E.GAIN_CP, 1, 30))], below=50, times=1),
+    TR.make(TR.WHILE, [(TR.TEAM, Q._add(512, 2, 2, 20)), (TR.TEAM, Q._add(ST.BASIC, 3, 1, 20)), (TR.TEAM, Q._add(E.GAIN_CP, 1, 30))], need=[["hp", True, "以下", 50]], times=1),
     TR.make(TR.EVADE, [(TR.ME, Q._add(Q.CRITICAL_RATE, 0, 1, 40, cap=1))]),
-    TR.make(TR.HIT, [(TR.FOE, Q._add(E.DEATH, chance=50)), (TR.FOE, Q._add(519, 3, 2, 20))], below=70, times=1),
+    TR.make(TR.HIT, [(TR.FOE, Q._add(E.DEATH, chance=50)), (TR.FOE, Q._add(519, 3, 2, 20))], need=[["hp", True, "以下", 70]], times=1),
     TR.make(TR.KILL, [(TR.ME, Q._add(E.GAIN_HP, 1, 30)), (TR.ME, Q._add(E.GAIN_EP, 1, 10))]),
     TR.make(TR.USE, [(TR.TEAM, Q._add(768, cap=1)), (TR.FOES, Q._add(ST.SLEEP, 2, chance=20)), (TR.FOE, Q._add(E.LOSE_CP, 1, 20))], chance=60, times=3),
     TR.make(TR.HURT, [(TR.FOE, Q._add(ST.STUN, 1, chance=30)), (TR.MATES, Q._add(M.INVISIBLE, 2)), (TR.ME, Q._add(E.GAIN_HP, 2, 5))], guarded=True, times=3),
     TR.make(TR.COUNTER, [(TR.ME, Q._add(524, 1, 1, 30)), (TR.FOE, Q._add(512, 1, 2, 10))]),
     TR.make(TR.SAVED, [(TR.ME, Q._add(M.UNDYING, 2, cap=1)), (TR.FOES, Q._add(525, 2, 2, 30))], times=2),
     TR.make(TR.FALL, [(TR.TEAM, Q._add(E.GAIN_HP, 2, 20)), (TR.FOES, Q._add(ST.POISON, 2))]),
-    TR.make(TR.END, [(TR.TEAM, Q._add(M.UNDYING, 2, cap=1)), (TR.FOES, Q._add(E.LOSE_HP, 2, 5)), (TR.TEAM, {**Q._add(516, 0, 2, 5), "stack": 3})], chance=50, times=3)))]
+    TR.make(TR.END, [(TR.TEAM, Q._add(M.UNDYING, 2, cap=1)), (TR.FOES, Q._add(E.LOSE_HP, 2, 5)), (TR.TEAM, {**Q._add(516, 0, 2, 5), "stack": 3})], chance=50, times=3),
+    TR.make(TR.STRIKE, [(TR.ME, {**Q._add(M.PIERCING), "cases": list(M.SHIELDS)}), (TR.ME, Q._add(M.IGNORE, 50)), (TR.ME, Q._add(M.FIRM, 1))], chance=70),
+    TR.make(TR.HIT, [(TR.FOE, Q._add(E.EXTRA, 0, 60, 2, 10, 4, 2)), (TR.ME, Q._add(E.STRIKE_CP))], times=6),
+    TR.make(TR.SAVED, [(TR.FOES, Q._add(E.EXTRA, S.MAX_EP, 40, 1, 5))], times=2),
+    TR.make(TR.FALL, [(TR.FOES, Q._add(E.EXTRA, 0, 80, 1))]),
+    TR.make(TR.USE, [(TR.TEAM, {**Q._add(E.REVIVE, 2, 0, 1, 0, 1, 0), "id": E.REVIVE}), (TR.TEAM, Q._add(E.GAIN_HP, 2, 30))], chance=50, times=3),
+    TR.make(TR.WHILE, [(TR.ME, Q._add(524, 0, 2, 25)), (TR.ME, Q._add(512, 0, 2, 25))], need=[["hp", True, "以上", 60]], lapse=True)))]
+
+
+def out_of_line(client):
+    """行动条对不上的。触发效果扶起来的人演在 strs[1]，客户端收到 226 重建行动条才把他排进去，不算；别人的先后和延迟还是要对。"""
+    def rest(line, both):
+        return sorted((i, d, o) for o, (i, d) in line.items() if o in both)
+    return [r for r in client.resyncs if set(r[2]) <= set(r[1]) or [x[1:] for x in rest(r[1], r[2])] != [x[1:] for x in rest(r[2], r[1])]]
+
+
 LASTING = sorted(ST.ATTACHED - {*ST.AILMENTS, M.INVISIBLE}) + [E.GAIN_CP, E.LOSE_DELAY]      # 当被动和指挥给的
 
 
@@ -206,7 +221,7 @@ def test_random_battles_never_hang(part):
         spelled += any(m[:2] == ("S", 205) for m in world.client.log)
         moved += any(m[:2] == ("S", 215) for m in world.client.log)
         broke += any(m[:2] == ("S", 210) for m in world.client.log)
-        assert world.client.resyncs == [] and len(world.over) == 1 and not world.fight
+        assert out_of_line(world.client) == [] and len(world.over) == 1 and not world.fight
         assert world.client.win == (world.over == [S.PLAYER])
     assert results == {True, False} and spelled > 25 and moved > 0 and broke > 2       # 咏唱、换目标、抢 S 都真的走到了
 
@@ -241,7 +256,7 @@ def test_statuses_shown_to_the_client_match(part):
             _matches(world)
             now = {o for o, u in client.units.items() if u.dead}
             raised, down = raised + len(down - now), now
-        assert client.resyncs == [] and not (client.finished and any(client.pools.values()))
+        assert out_of_line(client) == [] and not (client.finished and any(client.pools.values()))
     assert raised
 
 

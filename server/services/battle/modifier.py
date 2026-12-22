@@ -33,6 +33,8 @@ VALUE_AT = {**dict.fromkeys((*ELEMENT_DEALT, *ELEMENT_TAKEN, *HEALED, *ANY_TARRY
 
 PHYSICAL, MAGIC, HEAL_ARTS, ARTS_CRITICAL, DRAIN = "physical", "magic", "heal_arts", "arts_critical", "drain"      # unit["traits"]：随机伤害率的上限、回复アーツ、アーツ的暴击率、普攻和战技吸血
 CRAFT, ART, ATTACK = 0, 1, 2                                       # skill._type
+PIERCING, IGNORE, FIRM = "pierce", "ignore", "firm"                # 触发效果给这一次出手的特性：贯穿 "cases" 里的护盾、无视 [%] 的减伤、不击退
+PERKS = (PIERCING, IGNORE, FIRM)
 KINDS = {0: (CRAFT, ART, ATTACK), 1: (ATTACK,), 2: (CRAFT,), 3: (ART,), 4: (ATTACK, CRAFT), 5: (ATTACK, ART), 6: (CRAFT, ART)}      # 参数里的招式种类
 ELEMENTS = range(8)
 TARRY, CAST = 100, 200                                             # 延迟率的两种：出手后、咏唱；加上客户端的键
@@ -51,8 +53,8 @@ def is_magic(skill):
 
 
 # ---- 伤害 ----
-def damage(me, foe, skill, rules, spread=0.0, critical=False, boost=1, luck=0.0):
-    """D.damage，算上双方的状态。luck：0 到 1，主石英随机加成抽到几成。"""
+def damage(me, foe, skill, rules, spread=0.0, critical=False, boost=1, luck=0.0, ignore=0):
+    """D.damage，算上双方的状态。luck：0 到 1，主石英随机加成抽到几成；ignore：无视对方百分之几的减伤。"""
     kinds = (0, 2 if is_magic(skill) else 1)                       # SkillDamageType：0 都算，1 物理，2 魔法
     more = _total(me, ELEMENT_DEALT, 2, lambda p: p[1] == foe["element"])
     more += _total(me, {BY_TYPE: 1}, 3, lambda p: p[1] in kinds and skill["_type"] in KINDS[p[2]])
@@ -64,7 +66,7 @@ def damage(me, foe, skill, rules, spread=0.0, critical=False, boost=1, luck=0.0)
     if D.affinity(me["element"], foe["element"]) > 0:
         more += _total(me, {OVERCOMING: 1}, 1)
     taken = _total(foe, ELEMENT_TAKEN, 2, lambda p: p[1] == me["element"])
-    return D.damage(me, foe, skill, rules, spread, critical, boost, more=more, taken=taken, sharp=_total(me, {CRITICAL: 1}, 1))
+    return D.damage(me, foe, skill, rules, spread, critical, boost, more=more, taken=taken, sharp=_total(me, {CRITICAL: 1}, 1), ignore=ignore)
 
 
 def shield(unit, magic):
