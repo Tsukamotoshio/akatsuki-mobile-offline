@@ -4,6 +4,8 @@ import os
 import sys
 from datetime import datetime, timezone
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.clock import FixedClock                           # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
@@ -35,6 +37,24 @@ class FakeStore:
 
     def save(self, state):
         self.saved.append(json.loads(json.dumps(state)))
+
+
+def test_save_waits_for_a_file_in_use(tmp_path, monkeypatch):
+    path, real, fails = tmp_path / "s.json", os.replace, [1, 1]
+
+    def busy(src, dst):
+        if fails:
+            fails.pop()
+            raise PermissionError
+        real(src, dst)
+    monkeypatch.setattr("server.save.os.replace", busy)
+    monkeypatch.setattr("server.save.time.sleep", lambda s: None)
+    Store(str(path), ["quests"]).save({"quests": {"1": 1}})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"quests": {"1": 1}}
+    monkeypatch.setattr("server.save.os.replace", lambda src, dst: (_ for _ in ()).throw(PermissionError()))
+    with pytest.raises(PermissionError):
+        Store(str(path), ["quests"]).save({"quests": {"1": 2}})
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_state_commits_only_on_success():

@@ -9,6 +9,18 @@ import os
 import shutil
 import tempfile
 import threading
+import time
+
+
+def replace(src, dst, tries=20, wait=0.05):
+    """os.replace；Windows 上目标正被别的程序（杀毒、备份）打开时会拒绝访问，等一会儿再试。"""
+    for left in reversed(range(tries)):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(wait)
 
 
 class Store:
@@ -50,7 +62,7 @@ class Store:
                 os.fsync(f.fileno())
             if os.path.exists(self.path):
                 shutil.copyfile(self.path, self.path + ".bak")
-            os.replace(tmp, self.path)
+            replace(tmp, self.path)
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
