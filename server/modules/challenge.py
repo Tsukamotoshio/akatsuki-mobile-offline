@@ -1,5 +1,5 @@
 """レイドバトル（Challenge）：同步和排行 272、出击 528、领奖 529。规则和协议见 services/challenge。
-战斗本身、打完的记账和参加赏由桥交给旧战斗（legacy_bridge.install_challenge，provider raid_battle）。
+战斗本身、打完的记账和参加赏由桥接到旧实现的收尾（legacy_bridge.install_challenge，provider raid_battle）。
 
 步骤：本地 docs/mobile/07-进度与实施手册.md 的 6g。命令号和错误码：proto.MODULES["challenge"]（从客户端枚举生成）。
 """

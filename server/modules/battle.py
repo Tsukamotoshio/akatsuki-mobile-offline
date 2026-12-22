@@ -1,8 +1,8 @@
-"""战斗。按来源一个个从旧实现换过来（config 的 new_battle 列着已经换的），一场战斗只归一边：会话里有 FIGHT 的归这里，没有的由旧实现处理。
+"""战斗。会话里有 FIGHT 的（还在打，或者连续战停在两战之间）归这里；分出胜负之后的 115、107 归旧实现收尾。
 规则在 services/battle：start 开战、turn 一回合。协议见本地 docs/mobile/07-进度与实施手册.md 第 9 节。
 
-开战：都经过旧实现的 run_auto_battle，桥（install_new_battle）按来源让旧实现只记账、不推开场，会话层再发 battle_open 事件；这里推 229 和 201。
-结束：分出胜负的那一手把血量交回旧实现、由它发奖励；会话里的 FIGHT 去掉，之后的 115、107 归旧实现收尾。
+开战：各来源都经过 battle.run_auto_battle，桥（install_open_battle）让旧实现记账，会话层再发 battle_open 事件；这里推 229 和 201。
+结束：分出胜负的那一手把血量交回旧实现、由它发奖励；会话里的 FIGHT 去掉（输了还能续战的留着）。
 """
 import json
 import logging
@@ -112,8 +112,11 @@ def register(router, rng=None, rules=None):
 
     def route(name, when=fighting):
         def wrap(fn):
-            @router.route(S_BATTLE, M.up[name], when=when)
+            @router.route(S_BATTLE, M.up[name], when=when if name == "RolesHpRecord" else None)
             def handler(ctx, rpc):
+                if not when(ctx.session):                          # 重复的、迟到的
+                    log.info("没有在打，不管 %s", name)
+                    return
                 fn(ctx, moves(ctx, ctx.state(FIGHT)), rpc.s32[0] if rpc.s32 else [], [json.loads(s) for s in rpc.strs[0]] if rpc.strs else [])
             handler.__qualname__ = "battle." + name
             return fn
@@ -238,7 +241,7 @@ def register(router, rng=None, rules=None):
 
     @router.route(S_BATTLE, M.up["ForceQuitBattle"])
     def force_quit(ctx, rpc):
-        """「緊急脱出」：还在打的算输，已经分出胜负的收尾，客户端收到应答就重启。旧战斗的也归这里，旧实现没有应答。"""
+        """「緊急脱出」：还在打的算输，已经分出胜负的收尾，客户端收到应答就重启。旧实现没有应答，都归这里。"""
         battle = start.running(ctx.session)
         ctx.put(FIGHT, None)
         ctx.legacy["battle_quit"](battle)

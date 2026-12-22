@@ -22,7 +22,7 @@ async def serve(cfg):
     modules.register_all(router)                      # 重写过的模块；没有路由的请求交给旧实现桥
     modules.subscribe_all(events)
     design = Design()
-    store = legacy_bridge.start(design, skip_tutorials=cfg["skip_tutorials"], new_battle=cfg["new_battle"])
+    store = legacy_bridge.start(design, skip_tutorials=cfg["skip_tutorials"])
     legacy_bridge.add_save_keys(store, modules.save_keys())
     admin.start(cfg, design, store.path)
     srv = await asyncio.start_server(

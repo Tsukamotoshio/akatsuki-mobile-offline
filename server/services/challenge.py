@@ -49,7 +49,7 @@ WEEKDAY_SCENE = (18, 20, 19, 21, 22, 23, 24)
 BOSS, MINION, GROUP = 1000030, 1000038, 90000
 MINIONS = 3
 BOSS_UID = "raid-boss"
-CRAFT_RATE = 1.0
+SKILL_RATE = 100                                     # 敌人能用战技时用的概率（%），自定
 LIMITER, BIG = 24301, "_skill3"                      # BOSS 的被动：几回合的时钟、压低 STR 和 ATS 的「制御装置」；大技在角色表的哪一列
 CLOCK, LIFTED, RELEASE = 5251, (5255, 5256), 24317   # 时钟和压低的两个状态；「最終制御装置解除！」
 GUARD = (5323, 5342)                                 # 跟班常驻的减伤（合计 99%），BOSS 倒下就解除（自定：不解除打不满 2500 万）
@@ -172,14 +172,14 @@ def claim(design, s, day):
 
 
 def battle_spec(design, day):
-    """今天的 BOSS 和跟班（旧战斗 run_auto_battle 要的 spec）；表里没有这些角色返回 None。"""
+    """今天的 BOSS 和跟班（开战的 spec）；表里没有这些角色返回 None。"""
     element, scene = WEEKDAY_ELEMENT[day.weekday()], WEEKDAY_SCENE[day.weekday()]
     minion = MINION + (element - 1) * MINIONS
     lineup = {"enemies": [[BOSS + element, 1]] + [[minion + i, 1] for i in range(MINIONS)], "lv": 1}
     group = GROUP + element
     spec = DB.spec(design, group, BOSS_UID, {str(group): lineup}, {}, scene)
     if spec:
-        spec.update(hp_override=True, enemy_craft_rate=CRAFT_RATE, raid=True, ai_skill=round(CRAFT_RATE * 100), source="raid", type=2,
+        spec.update(raid=True, ai_skill=SKILL_RATE, source="raid", type=2,
                     final={"clock": CLOCK, "turns": design.row("skill", LIMITER)["_add1_param"][0], "say": RELEASE, "lift": LIFTED, "speed": FASTER, "guard": GUARD, "skill": design.row("role", BOSS + element)[BIG]})
     return spec
 

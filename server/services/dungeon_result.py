@@ -41,7 +41,7 @@ def rules(path=None):
 def tally(data, run, mob_done):
     """到当前层为止楼层上的敌人、宝箱：{"mobs": [总数, 打倒], "chests": [总数, 打开]}。
     宝箱 = 楼层文本里的 Kind 2 + 这一局在锚点上刷出来的（run["spawned"]）；打开的看 run["opened"]（"层:uid"）。
-    mob_done：旧战斗记的打倒的敌人 {楼层名: [uid 字符串]}。"""
+    mob_done：旧实现结算时记的打倒的敌人 {楼层名: [uid 字符串]}。"""
     opened = set(run.get("opened") or ())
     spawned = run.get("spawned") or {}
     out = {"mobs": [0, 0], "chests": [0, 0]}

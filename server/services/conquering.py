@@ -170,15 +170,12 @@ def check(st, stage, team):
         raise Refused("第 %d 队不能出击" % team)
 
 
-def sortie(design, st, stage, team):
+def sortie(st, stage, team):
     """开战要的 (spec, side)：side 是我方，见 modules/battle.open_battle；没有 "places"，由桥排站位。st["kits"] 要先冻结好。"""
     st["count"] += 1
     kits = [st["kits"][uid] for uid in living(st, team)]
     foes = st["enemies"][stage - 1]["kits"]
-    roles = [kit["role"]["id"] for kit in foes]
-    rows = [design.row("role", r) for r in roles]
-    spec = {"roles": roles, "uids": [kit["role"]["uid"] for kit in foes], "group": MOB_GROUP, "lv": 1, "spds": [float(r["_spd"]) for r in rows], "hps": [float(r["_hp"]) for r in rows],
-            "atk": rows[0]["_commonAtk"], "atk_list": [r["_commonAtk"] for r in rows], "cls": 0, "scene": SCENE, "trigger_id": 0, "source": KEY, "type": BATTLE_TYPE, "continue": False,
+    spec = {"roles": [kit["role"]["id"] for kit in foes], "uids": [kit["role"]["uid"] for kit in foes], "group": MOB_GROUP, "lv": 1, "cls": 0, "scene": SCENE, "trigger_id": 0, "source": KEY, "type": BATTLE_TYPE, "continue": False,
             "kits": foes, "harden": [RESIST, WITHER], "stage": stage, "team": team}
     members = [(kit["role"]["id"], kit["role"]["uid"]) for kit in kits]
     now = {uid: {BS.HP: v["hp"], BS.EP: v["ep"], BS.CP: v["cp"]} for uid, v in st["status"].items()}

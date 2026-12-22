@@ -216,7 +216,7 @@ def test_refused_enter_replies_the_error_and_starts_nothing():
 def test_battle_spec_uses_the_configured_lineup_then_the_placeholder():
     spec = DB.spec(D, 503, 10100133, RULES, FLOORS["groups"], 1)
     assert spec["roles"] == [100107, 100107, 100113] and spec["lv"] == 10 and spec["cls"] == 2 and spec["scene"] == 1
-    assert spec["uids"] == ["10100133", "10100133-1", "10100133-2"] and spec["hps"] == [350.0, 350.0, 150.0] and spec["atk_list"] == [8007, 8007, 8003]
+    assert spec["uids"] == ["10100133", "10100133-1", "10100133-2"] and spec["hps"] == [350.0, 350.0, 150.0]
     placeholder = DB.spec(D, 501, 9, {}, FLOORS["groups"], 1)
     assert placeholder["roles"] == [777] and placeholder["lv"] == 1                              # 没配编成：占位 × 1、Lv1
     assert DB.spec(D, 999, 9, RULES, FLOORS["groups"], 1) is None                                # 不认识的组

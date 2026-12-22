@@ -107,7 +107,7 @@ def register(router):
             owned = CQ.eligible(ctx.design, ctx.session)
             members = [(owned[uid], uid) for uids in st["teams"].values() for uid in uids]
             st["kits"] = {kit["role"]["uid"]: kit for kit in BS.kits(ctx.design, RoleData(ctx.design), ctx.session, members, Crafts(ctx.design), ctx.legacy["craft_data"]())}
-        spec, side = CQ.sortie(ctx.design, st, stage, team)
+        spec, side = CQ.sortie(st, stage, team)
         ctx.put(CQ.KEY, st)
         log.info("試練の道第 %d 关，第 %d 队出击：%s，敌人 %s", stage, team, side["starters"] + side["bench"], spec["roles"])
         ctx.send(C_CONQUERING, u32=[[D["BattleStart"]], [0, stage]], u64=[_request(rpc)], strs=[[]])

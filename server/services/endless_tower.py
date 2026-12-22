@@ -28,7 +28,7 @@
   - 楼层说明里的特殊规则（地の試練：打中时有概率中毒……）在 rules/tower_effects.json。
   - 打赢（battle_won）：这一层的任务（每层一个、一步）完成；第一次完成发任务奖励触发器的礼盒（初回クリア報酬）；三颗评价星都给
     （评价条件 wiki 和客户端都没写，旧实现同样全给）。
-  - 正在战斗（旧战斗的 in_battle）时再来的开战请求（重发、连点）回 1，不再扣钥匙。
+  - 正在战斗（in_battle）时再来的开战请求（重发、连点）回 1，不再扣钥匙。
   - 自动攻略（wiki「★3評価を得ると自動攻略を選択できる」）：只看评价星不看这个月打没打过（wiki：每月 1 日进度重置后，★3 的层照样能自动攻略）；
     评价星没拿齐回 15（9618），这一层没有 _wipeOutGift 回 13（9619），
     放不下回 11（9620）；扣钥匙、发 _wipeOutGift（分队之外的每次通关奖励：ミラ + 一件掉落），回 [0, 层, 1] + [奖励 JSON]。
@@ -36,7 +36,7 @@
 
 每次通关奖励（wiki 各层的「分隊 / ミラ / ドロップ」三栏）：分队经验 _rExp（主塔每层 50，其余塔空）+ _wipeOutGift（ミラ = _rAmounts，
   掉落 = 说明文本 _rRewardTextId 写的那件；「【確率でもらえる】」的层礼盒里是抽取池，概率没有资料，每次抽一件，和自动攻略一样）。
-  正常打赢由桥在旧战斗结算时发（legacy_bridge.install_endless_tower），物品进结算画面的「獲得物一覧」。
+  正常打赢由桥在结算时发（legacy_bridge.install_endless_tower），物品进结算画面的「獲得物一覧」。
   itemdrop 里和 _rRewardTextId 同号的行（86101…）内容和说明对不上（装备和别的池），是撞号，不用。
 
 买钥匙 BuyKey 3 [层, 个数, 是否自动攻略] → 4099 [错误码, 层, 是否自动攻略]（反汇编 PanelEndlessTower.HandleKeyNotEnoughAfterUpdate、BuyKeyRply）：
@@ -79,10 +79,10 @@ CLEAR_ACHV_PARENT, CLEAR_ACHV_STEP = 471, 10                       # 「無限�
 DAILY_KEY = "d_tower"                                              # 旧成就计数（achv.on_daily）的键
 BUY_KEYS = (*EN.KEYS, "currencies", PD.KEY)
 WIPE_KEYS = (*EN.KEYS, "items", "item_slot_next", "currencies")
-READ = ("quests", "achievements", "player_lv", "orbments", "backpack_buys", "in_battle")      # in_battle：旧战斗开场记、结束清
+READ = ("quests", "achievements", "player_lv", "orbments", "backpack_buys", "in_battle")      # in_battle：旧实现开战记、结束清
 RULES = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules")
 LINEUPS_PATH, EFFECTS_PATH = os.path.join(RULES, "tower_battles.json"), os.path.join(RULES, "tower_effects.json")
-CRAFT_RATE = 1.0
+SKILL_RATE = 100                                     # 敌人能用战技时用的概率（%），自定
 _lineups = {}
 
 
@@ -212,13 +212,13 @@ def start(design, s, rules, tower, day, now_ts):
 
 
 def battle_spec(design, row, floors):
-    """这一层的战斗 spec（旧战斗 run_auto_battle 要的）；编成文件里没有这一层、角色行不存在返回 None。"""
+    """这一层的战斗 spec；编成文件里没有这一层、角色行不存在返回 None。"""
     entry = floors.get(str(row["_id"]))
     trigger = design.row("trigger", row["_trigger"]) or {}
     group, scene = trigger.get("_aBattleMobGroup") or 0, trigger.get("_aBattleScene") or 0
     spec = DB.spec(design, group, "tower-%d" % row["_id"], {str(group): entry}, {}, scene) if entry else None
     if spec:
-        spec.update(trigger_id=row["_trigger"], enemy_craft_rate=CRAFT_RATE, ai_skill=round(CRAFT_RATE * 100), source="tower",
+        spec.update(trigger_id=row["_trigger"], ai_skill=SKILL_RATE, source="tower",
                     notes=notes(design, row["_id"], spec["roles"]))
     return spec
 

@@ -62,7 +62,7 @@ def call(session, cmd, ints=(), at=NOW, battles=None):
 def test_spec_is_the_weekday_boss_with_its_minions():
     spec = CH.battle_spec(D, DAY)
     assert spec["roles"] == [1000031, 1000038, 1000039, 1000040] and spec["group"] == 90001 and spec["scene"] == 18
-    assert sum(spec["hps"]) == FULL and spec["hp_override"] and spec["raid"]
+    assert sum(spec["hps"]) == FULL and spec["raid"]
     assert (spec["source"], spec["type"], spec["ai_skill"], spec["final"]["turns"], spec["final"]["skill"]) == ("raid", 2, 100, 30, 1000036)
     assert CH.battle_spec(D, DAY + timedelta(days=1))["roles"] == [1000033, 1000044, 1000045, 1000046]      # 周二 火
     assert CH.battle_spec(D, DAY + timedelta(days=6))["roles"] == [1000037, 1000056, 1000057, 1000058]      # 周日 幻
@@ -168,7 +168,7 @@ def install(monkeypatch):
     from server import legacy_bridge as LB
     log = {"items": [], "bumps": [], "starts": 0, "saved": None, "members": 0}
     periods = {}
-    battle = types.SimpleNamespace(_raid_score=None, push_start_battle=lambda conn: log.__setitem__("starts", log["starts"] + 1))
+    battle = types.SimpleNamespace(push_start_battle=lambda conn: log.__setitem__("starts", log["starts"] + 1))
     raid = types.SimpleNamespace(on_battle_end=None, _st=None)
     for name, mod in {"battle": battle, "challenge": raid, "quests": types.SimpleNamespace(persist=lambda conn: log.__setitem__("saved", json.dumps([conn.state, periods]))),
                       "guild": types.SimpleNamespace(push_members=lambda conn: log.__setitem__("members", log["members"] + 1)),
@@ -183,10 +183,9 @@ def install(monkeypatch):
 def test_bridge_settles_the_battle(monkeypatch):
     LB, battle, raid, log, periods = install(monkeypatch)
     conn = Conn({"battle_type": 2, "challenge_battle": True, LB.RAID_HPS: [100.0, 10.0], "mob_hp": [30.0, 0.0]})
-    assert battle._raid_score(conn) == 80
     raid.on_battle_end(conn)
     assert conn.state["challenge"]["damage"] == 80 and log["items"] == [(8056, 1), (261, 2)] and log["bumps"] == []
-    assert not {"battle_type", "challenge_battle", LB.RAID_HPS} & set(conn.state) and battle._raid_score(conn) is None
+    assert not {"battle_type", "challenge_battle", LB.RAID_HPS} & set(conn.state)
     assert [p[0] for p in conn.pushed] == [784, 786] and json.loads(conn.pushed[1][2][0]) == [{"id": 8056, "count": 1}, {"id": 261, "count": 2}]
     assert periods["day"]["counts"] == {"d_raid": 1, "d_raid_damage": 80} and periods["week"]["counts"] == {"w_raid": 1, "w_raid_damage": 80}
     assert conn.state["raid_all"] == {"total": 80, "battles": 1, "best": 80} and log["saved"] == json.dumps([conn.state, periods]) and log["members"] == 0

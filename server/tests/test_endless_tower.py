@@ -191,7 +191,7 @@ def test_start_checks_open_group_previous_floor_and_keys():
 def test_battle_spec_reads_the_lineup_file_and_the_trigger():
     spec = ET.battle_spec(D, D.row("endless_tower", 1), FLOORS)
     assert spec["roles"] == [800002, 800002, 800001] and spec["lv"] == 3 and spec["group"] == 10001 and spec["scene"] == 208
-    assert spec["trigger_id"] == 2001 and spec["enemy_craft_rate"] == ET.CRAFT_RATE and (spec["ai_skill"], spec["source"]) == (100, "tower") and spec["atk_list"] == [9002, 9002, 9001]
+    assert spec["trigger_id"] == 2001 and (spec["ai_skill"], spec["source"]) == (100, "tower")
     assert len(set(spec["uids"])) == 3
     assert ET.battle_spec(D, D.row("endless_tower", 2), FLOORS) is None     # 编成文件里没有这一层
 
@@ -319,12 +319,6 @@ def test_bridge_battle_uses_the_tower_party_until_another_battle_starts(monkeypa
     B.run_auto_battle(conn, "别的战斗")
     assert LB.TOWER_PARTY not in conn.state and B.player_starter_roles(conn) == ["main"] and B._ally_battle_slots(conn) == [0] * 8
     assert log["runs"] == ["塔", "别的战斗"]
-    conn.state.update({LB.TOWER_PARTY: party, "battle_mobs": {"trigger_id": 2001}})
-    B.push_start_battle(conn)
-    assert conn.state[LB.TOWER_PARTY] == party                                # 塔自己的开场：留着
-    conn.state["battle_mobs"] = {"trigger_id": 151}
-    B.push_start_battle(conn)                                                 # 不走 run_auto_battle 的别的战斗（任务 151）开场：清掉
-    assert LB.TOWER_PARTY not in conn.state and log["runs"][-2:] == ["开场", "开场"]
 
 
 def test_progressive_price_follows_the_client_sequence_rules():

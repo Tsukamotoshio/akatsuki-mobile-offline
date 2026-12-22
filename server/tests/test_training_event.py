@@ -326,21 +326,12 @@ def test_bridge_falls_back_to_the_design_table_for_stages_the_old_table_lacks(mo
 def test_a_battle_starting_without_the_stage_marker_throws_the_abandoned_stage_away(monkeypatch):
     import types
     from server import legacy_bridge as LB
-    import rpc_ids as R
-    pushes = []
-
-    class C:
-        new_opening = False
-        state = {"quickbattle": {"te": 21, "trigger": 0}}
-
-        def push(self, index, **kw):
-            pushes.append((index, kw))
-    fake_battle = types.SimpleNamespace(push_start_battle=lambda conn: pushes.append("201 StartBattle") or "done")
+    fake_battle = types.SimpleNamespace()
     monkeypatch.setitem(sys.modules, "battle", fake_battle)
     LB.install_battle_start()
-    conn = C()
-    assert fake_battle.push_start_battle(conn) == "done"                                     # 别的战斗（没标记）：丢掉放弃的那一关
-    assert pushes == [(R.C_BATTLE, {"uint32": [[229], []], "sint32": [[1]], "strings": [[]]}), "201 StartBattle"]      # 229 [1] 在前：_isRoomMaker = 真
+    conn = types.SimpleNamespace(state={"quickbattle": {"te": 21, "trigger": 0}, "fight": {}, "battle_kills_counted": True})
+    fake_battle.push_start_battle(conn)                                                      # 别的战斗（没标记）：丢掉放弃的那一关，连同上一场留下的
+    assert not conn.state
     assert "quickbattle" not in conn.state
     conn.state.update({"quickbattle": {"te": 21, "trigger": 0}, "quickbattle_armed": True})
     fake_battle.push_start_battle(conn)                                                      # 这一关自己的战斗（有标记）：保留

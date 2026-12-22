@@ -11,7 +11,6 @@ DEFAULTS = {
     "port": 22710,            # local_server.py 下发给客户端的游戏服端口要和它一致
     "skip_tutorials": True,   # 跳过教学引导（新手教学任务一接就直接完成）；第 5 组按原版做好教学后改成 false
     "admin_port": 22711,      # 管理页（选开放哪些历史卡池）的端口，只听 127.0.0.1；0 = 不开
-    "new_battle": [],         # 用重写的战斗（modules/battle）的来源，现在可填 "dungeon"（地城）、"training"（训练活动）、"story"（剧情）、"tower"（无限之塔）、"raid"（レイドバトル）；全部来源换完再默认打开
     # 以下三项只有 run_servers.py（一键启动 / 开机常驻）用，路径相对 tools/jp_mobile
     "game_host": "10.0.2.2",  # 下发给客户端的电脑地址（模拟器里是 10.0.2.2；真机填电脑的局域网地址，同时把 bind 改成 0.0.0.0）
     "patch_cache": "../../_client/jp_mobile/cache",   # 补丁服的下载缓存目录（设备 files/ 的拷贝）

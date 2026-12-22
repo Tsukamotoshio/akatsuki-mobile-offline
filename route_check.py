@@ -70,6 +70,7 @@ MAY_CHANGE = {
 }
 # 乱填的请求没有应答是原版行为的
 NO_REPLY = {
+    **{"battle/%d" % cmd: "没有在打的时候晚到的、重复的战斗命令，不管" for cmd in (*range(101, 107), *range(108, 112), 114, 117)},
     "star_stone/1": "失败时推的是请求里那颗星石的当前状态；星石不存在就没有可推的（客户端发的都是自己列表里的 uid）",
     "star_stone/2": "同上", "star_stone/3": "同上",
     "star_plate/1": "同上（星盘）", "star_plate/2": "同上（星盘）",

@@ -24,9 +24,6 @@ class Design:
         return {"_defalutCP": 25}
 
 
-def uid_of(order):
-    return {0: "p0", 1: "p1", 4: "e0"}.get(order)
-
 
 def test_freeze_keeps_everything_that_is_not_saved_and_thaw_restores_it():
     state = {"quests": QUESTS, "in_battle": True, "cp": {0: 25, 4: 0}, "tarry_sent": {(0, 1, 10): 80}, "used": {1, 2}, "timer": object()}
@@ -42,45 +39,15 @@ def test_wanted(quests, battle, run, expected):
     assert RS.wanted({"quests": quests, RS.KEY: {"battle": battle, "state": {}}}, run) is expected
 
 
-def test_observed_attributes_follow_updates_and_role_changes_and_reset_with_a_new_battle():
-    state = {}
-    RS.observe_battle(state, RS.ATTR_UPDATE, [0, 6, 100], [], uid_of)
-    RS.observe_battle(state, RS.ATTR_UPDATE, [0, 6, 120], [], uid_of)
-    RS.observe_battle(state, RS.CHANGE, [0, 0, 4], ["{}"], uid_of)                                      # 取消换人
-    assert RS.view(state)["attrs"] == {0: {"6": 120}}
-    RS.observe_battle(state, RS.CHANGE, [1, 0, 4], ["{}"], uid_of)
-    assert RS.view(state)["attrs"] == {0: {}, 4: {"6": 120}}
-    RS.observe_battle(state, RS.START_BATTLE, [], ["1"], uid_of)
-    assert RS.view(state)["attrs"] == {}
-
-
-def test_observed_statuses_come_from_status_messages_and_battle_messages():
-    def change(kind, sid, event=0):
-        return {"status_change": kind, "status": {"id": sid, "case_params": [1], "tick_counter": 0, "event_counter": event}}
-    state = {}
-    RS.observe_status(state, RS.APPEND, [], [json.dumps({"uid": "p0", "status": change(1, 7)["status"]})])
-    RS.observe_status(state, RS.TICK, [7], ["p0"])
-    RS.observe_status(state, RS.EVENT, [7], ["nobody"])                                                # 没有的不管
-    info = [{"attackees_info": {"4": {"status": [change(1, 8), change(1, 9)]}, "1": {}}, "extra_status": {"4": [change(2, 9)], "77": [change(1, 5)]}}]
-    RS.observe_battle(state, 203, [], [json.dumps(info), "plain text"], uid_of)
-    pools = json.loads(RS.status_json(state))["pools"]
-    assert [(s["id"], s["tick_counter"]) for s in pools["p0"]] == [(7, 1)] and [s["id"] for s in pools["e0"]] == [8] and set(pools) == {"p0", "e0"}
-    RS.observe_battle(state, 203, [], [json.dumps([{"attackees_info": {"4": {"status": [change(3, 8, 2)]}}}])], uid_of)
-    assert json.loads(RS.status_json(state))["pools"]["e0"][0]["event_counter"] == 2
-    RS.observe_status(state, RS.REMOVE, [8], ["e0"])
-    assert "e0" not in json.loads(RS.status_json(state))["pools"]
-
-
-def test_unit_uses_the_ledger_over_the_last_sent_attributes():
-    state = {RS.VIEW: {"attrs": {0: {"1": 999, "10": 50}}, "status": {}}}
-    got = RS.unit(state, 0, {"id": 1, "uid": "p0"}, RS.PLAYER, True, 300, ep=0, cp=40, max_hp=900, flags={"1": 0},
+def test_unit_uses_the_values_of_now_over_the_prototype():
+    got = RS.unit(0, {"id": 1, "uid": "p0", "attribute": {"1": 999, "10": 50}}, RS.PLAYER, True, 300, ep=0, cp=40, max_hp=900, flags={"1": 0},
                   tarry=[(1, 10, 80), (2, 3, 50)], spelling={"skill": 77, "target": 0, "point": [3, 4]})
     assert got["attribute"] == {"1": 300, "2": 900, "3": 0, "5": 40, "10": 50} and got["resume"] and got["faction"] == 0
     assert got["skill_tarry_change"] == {"10": 80} and got["spelling_tarry_change"] == {"3": 50} and got["status_flag"] == {"1": 0}
     assert got["spelling_info"] == {"skill_id": 77, "target_uid": "", "target_battle_order": 0, "target_point": {"x": 3, "y": 4}}
-    on_unit = RS.unit(state, 0, {}, RS.PLAYER, True, 300, spelling={"skill": 77, "target": 4, "point": None})["spelling_info"]
+    on_unit = RS.unit(0, {}, RS.PLAYER, True, 300, spelling={"skill": 77, "target": 4, "point": None})["spelling_info"]
     assert on_unit["target_battle_order"] == 5 and on_unit["target_point"] is None                    # 格子和单位只给一样
-    assert "spelling_info" not in RS.unit(state, 1, {}, RS.ENEMY, True, 5)
+    assert "spelling_info" not in RS.unit(1, {}, RS.ENEMY, True, 5)
 
 
 class Legacy(dict):

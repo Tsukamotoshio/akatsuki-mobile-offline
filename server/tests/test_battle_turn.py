@@ -369,11 +369,23 @@ def test_battle_survives_the_save():
     assert world.over
 
 
-def test_routes_only_apply_while_a_new_battle_is_on():
+def test_battle_messages_without_a_battle_are_ignored():
+    """晚到的、重复的都不管；只有 115 归旧实现记账。"""
     router = Router()
     module.register(router)
-    rpc = Rpc.make(S_BATTLE, u32=[[109]], s32=[[0]], strs=[[]])
-    assert not router.handles(rpc, {}) and router.handles(rpc, {module.FIGHT: {"units": {}}})
+    for cmd in (101, 105, 109, 110, 111):
+        rpc = Rpc.make(S_BATTLE, u32=[[cmd]], s32=[[0]], strs=[[]])
+        assert router.handles(rpc, {}) and not router.dispatch(Ctx(None, {}, design=Design()), rpc)
+    record = Rpc.make(S_BATTLE, u32=[[115]], s32=[[]], strs=[["[]"]])
+    assert not router.handles(record, {}) and router.handles(record, {module.FIGHT: {"units": {}}})
+
+
+def test_a_battle_that_cannot_be_resumed_leaves_nothing(monkeypatch):
+    """换成重写的战斗之前存下的续玩数据，没有 FIGHT。"""
+    from server import legacy_bridge as LB
+    conn, _ = bridge(monkeypatch, {"in_battle": True, "battle_mobs": {"roles": [1]}, "story_battle_trigger": 60102, "battle_won": False})
+    monkeypatch.setattr(LB.LR, "drop", lambda c: None)
+    assert conn._resume_battle() == [] and conn.state == {"battle_won": False}
 
 
 def test_resume_leaves_fallen_enemies_out_and_fallen_allies_in(monkeypatch):
@@ -387,7 +399,7 @@ def test_resume_leaves_fallen_enemies_out_and_fallen_allies_in(monkeypatch):
     team[0]["rates"] = {M.TARRY + 23: 50, M.CAST + 3: 180}
     team[-1]["spelling"] = {"skill": FIELD_ART, "point": [3, 4], "ally": False, "fallen": False}
     monkeypatch.setitem(sys.modules, "player_data", SimpleNamespace(battle_role_def=lambda conn, rid, uid: {"id": rid, "uid": uid, "level": 1}))
-    units = LR.fight_units(SimpleNamespace(state={}), fight)
+    units = LR.units(None, fight)
     assert [u["uid"] for u in units] == [u["uid"] for _, u in sorted(BS.members(fight).items())]
     shown = {u["uid"] for u in units if u["appear"]}
     assert shown == {u["uid"] for u in fight["units"].values()} - {foes[0]["uid"]}
@@ -560,7 +572,7 @@ def test_retreating(base, own, away):
 def test_force_quit_answers_and_drops_the_battle():
     world, _ = ready_world()
     assert [m[0] for m in world(121, [], [])] == [235] and not world.fight and len(world.quit) == 1
-    world.session["in_battle"] = True                              # 旧战斗的也应答
+    # 已经分出胜负、停在结算的也应答
     assert [m[0] for m in world(121, [], [])] == [235] and world.quit[1] is None
 
 
@@ -607,25 +619,23 @@ def test_using_an_item_fires_only_what_names_items():
 # ---- 和旧实现的交接 ----
 def bridge(monkeypatch, state, end_battle=None):
     from server.legacy_bridge import LegacyConn
-    conn, sent, removed = LegacyConn.__new__(LegacyConn), [], []
+    conn, sent = LegacyConn.__new__(LegacyConn), []
     conn.state = state
     monkeypatch.setattr(LegacyConn, "push", lambda self, index, **kw: sent.append((index, kw)))
     monkeypatch.setitem(sys.modules, "battle", SimpleNamespace(
-        run_auto_battle=lambda c, spec: c.state.update(quiet=c.new_opening, role_hp=None, battle_mobs=spec), clear_spelling=lambda c: c.state.pop("spelling", None),
-        _status_remove=lambda c, uid, sid: removed.append((uid, sid)), battle_order_roles=lambda c: [11, 12, 13], player_starter_roles=lambda c: [11, 12],
+        battle_order_roles=lambda c: [11, 12, 13], player_starter_roles=lambda c: [11, 12],
         _unit_uid=lambda c, order: "u%d" % order, enemy_first_order=lambda c: 3, deployment_map=lambda c: {"0": {}}, push_end_battle=end_battle))
-    return conn, sent, removed
+    monkeypatch.setattr(LegacyConn, "book_battle", staticmethod(lambda c, spec: c.state.update(role_hp=None, battle_mobs=spec)))
+    return conn, sent
 
 
-def test_opening_keeps_the_last_condition_and_resets_the_ledgers(monkeypatch):
-    state = {"dungeon_instance": 1, "role_hp": [30, 0, 9], "role_ep": {0: 5}, "cp": {0: 70}, "battle_kills_counted": True, "pstatus": {}, "role_flags": {}, "spelling": 1, "status_stale": [("u0", 7)]}
-    conn, _, removed = bridge(monkeypatch, state)
+def test_opening_keeps_the_last_condition(monkeypatch):
+    state = {"dungeon_instance": 1, "role_hp": [30, 0, 9], "role_ep": {0: 5}, "cp": {0: 70}}
+    conn, _ = bridge(monkeypatch, state)
     side = conn._new_battle({})
     assert side["starters"] == [(11, "u0"), (12, "u1")] and side["bench"] == [(13, "u2")]
     assert side["places"] == [{"0": {}}] and state["battle_mobs"] == {}
     assert side["condition"] == {"u0": {"1": 30, "3": 5, "5": 70}, "u1": {"1": 1}, "u2": {"1": 9}}
-    assert state["quiet"] and not conn.new_opening and removed == [("u0", 7)]
-    assert not {"battle_kills_counted", "pstatus", "role_flags", "spelling", "status_stale"} & set(state)
 
 
 def test_settlement_writes_the_ledgers_back_and_holds_only_the_end_message(monkeypatch):
@@ -636,7 +646,7 @@ def test_settlement_writes_the_ledgers_back_and_holds_only_the_end_message(monke
     for u in fight["units"].values():
         u["hp"] = 0 if u["side"] == S.ENEMY else u["hp"]
     fight["turns"] = 6
-    conn, sent, _ = bridge(monkeypatch, {}, end_battle)
+    conn, sent = bridge(monkeypatch, {}, end_battle)
     assert conn._battle_over(fight) == ["true"] and [index for index, _ in sent] == [5] and "push" not in vars(conn)
     everyone = [u for _, u in sorted(BS.members(fight).items())]
     assert conn.state["role_hp"] == [u["hp"] for u in everyone] and conn.state["cp"] == {i: u["cp"] for i, u in enumerate(everyone)}
@@ -645,7 +655,7 @@ def test_settlement_writes_the_ledgers_back_and_holds_only_the_end_message(monke
 
     def broken(conn, win):
         raise RuntimeError
-    conn, _, _ = bridge(monkeypatch, {}, broken)
+    conn, _ = bridge(monkeypatch, {}, broken)
     with pytest.raises(RuntimeError):
         conn._battle_over(fight)
     assert "push" not in vars(conn)
@@ -661,7 +671,7 @@ def test_retreat_continue_and_quit_keep_the_ledgers(monkeypatch):
         ends.append(win)
         conn.state.pop("in_battle", None)
         conn.push(C_BATTLE, uint32=[[202], []], sint32=[[]], strings=[["false"]])
-    conn, sent, _ = bridge(monkeypatch, state, end_battle)
+    conn, sent = bridge(monkeypatch, state, end_battle)
     conn._battle_over(fight)                                       # 双方都站着：撤退
     assert state["battle_lost"] and state["dungeon_ko"] == 1 and ends == [False] and max(state["role_hp"]) > 0
     B, healed = sys.modules["battle"], []
@@ -693,15 +703,13 @@ def test_retreat_continue_and_quit_keep_the_ledgers(monkeypatch):
 @pytest.mark.parametrize("now, expected", [({"in_battle": True, "battle_mobs": {1: 1}}, [False, "reward", "healed"]), ({"battle_mobs": {1: 1}}, ["reward"]),
                                            ({"battle_lost": True, "battle_mobs": {1: 1}}, ["reward", "healed"]), ({}, [])])
 def test_force_quit_finishes_whatever_was_left(monkeypatch, now, expected):
-    """旧战斗的、赢了停在结算的、输了停在菜单的、已经收完尾的。重写的战斗也是同一条路。"""
+    """还在打的、赢了停在结算的、输了停在菜单的、已经收完尾的。"""
     done = []
-    for fight in (None, World(1).fight)[:1 + ("in_battle" in now)]:
-        done.clear()
-        conn, _, _ = bridge(monkeypatch, copy.deepcopy(now), lambda c, win: (done.append(win), c.push(C_BATTLE, uint32=[[202], []], strings=[["false"]])))
-        B = sys.modules["battle"]
-        B.push_end_reward, B._restore_after_loss = lambda c: done.append("reward"), lambda c: done.append("healed")
-        conn._battle_quit(fight)
-        assert done == expected and conn.quitting
+    conn, _ = bridge(monkeypatch, dict(now), lambda c, win: (done.append(win), c.push(C_BATTLE, uint32=[[202], []], strings=[["false"]])))
+    B = sys.modules["battle"]
+    B.push_end_reward, B._restore_after_loss = lambda c: done.append("reward"), lambda c: done.append("healed")
+    conn._battle_quit(World(1).fight if now.get("in_battle") else None)
+    assert done == expected and conn.quitting
 
 
 # ---- 格子 ----
@@ -733,24 +741,20 @@ def test_stand(target, size, reach, expected):
     assert G.stand(me, G.body(foe["pos"], size), reach, G.walkable(me, [foe])) == expected
 
 
-def test_the_source_of_a_battle_decides_which_battle_runs_it(monkeypatch):
+def test_every_battle_with_a_source_is_opened_and_booked(monkeypatch):
     from server import legacy_bridge as LB
-    conn, _, _ = bridge(monkeypatch, {"role_hp": [30, 9, 9]})
-    old, opened, plain = [], [], sys.modules["battle"].run_auto_battle
-
-    def run(c, spec=None):
-        old.append(spec)
-        if spec:
-            plain(c, spec)
-    sys.modules["battle"].run_auto_battle = run
-    LB.install_new_battle()
-    conn.new_battle, conn.opener = {"training"}, lambda spec, side: opened.append((spec, side["condition"])) or True
-    start, theirs, ours = sys.modules["battle"].run_auto_battle, {"source": "dungeon"}, {"source": "training"}
-    start(conn, theirs), start(conn)
-    assert old == [theirs, None] and not opened and conn.state["quiet"] is False
-    conn.state["role_hp"] = [30, 9, 9]
+    conn, _ = bridge(monkeypatch, {"role_hp": [30, 9, 9]})
+    booked, opened, B = [], [], sys.modules["battle"]
+    monkeypatch.setattr(LB.LegacyConn, "book_battle", None)
+    B.run_auto_battle = lambda c, spec: booked.append(spec)
+    LB.install_open_battle()
+    conn.opener = lambda spec, side: opened.append((spec, side["condition"])) or True
+    start, ours = B.run_auto_battle, {"source": "training"}
+    conn.state["battle_mobs"] = ours
+    start(conn, {"roles": [1]}), start(conn)                                # 没有编成的不开
+    assert not booked and not opened
     start(conn, ours)
-    assert old[2:] == [ours] and conn.state["quiet"] is True               # 旧实现照旧记账，不推开场
+    assert booked == [ours]                                                # 旧实现照旧记账
     assert opened == [(ours, {})]                                          # 不在地城里：上一场剩的血不带过来
     conn.opener = lambda spec, side: False
     conn.state.update(in_battle=True, battle_mobs=ours, quickbattle={"te": 1}, story_battle_trigger=60102)
@@ -778,22 +782,22 @@ def test_the_client_is_told_what_the_stage_changed_on_the_first_turn():
     assert [ints[1:] for ints in told] == [[S.MAX_HP, foe["raw"][S.MAX_HP]], [S.MAX_HP - 1, foe["raw"][S.MAX_HP]]]
 
 
-def test_a_story_battle_goes_to_the_new_battle_only_with_a_lineup(monkeypatch):
+def test_a_story_battle_needs_a_lineup(monkeypatch):
     from server import legacy_bridge as LB
-    old, run = [], []
-    monkeypatch.setitem(sys.modules, "battle", SimpleNamespace(start_trigger_battle=lambda *args: old.append(args[1:]), run_auto_battle=lambda c, spec: run.append(spec), BATTLE_SCENE_ID=1))
+    run = []
+    monkeypatch.setitem(sys.modules, "battle", SimpleNamespace(run_auto_battle=lambda c, spec: run.append(spec), BATTLE_SCENE_ID=1))
     monkeypatch.setitem(sys.modules, "event_dungeon", SimpleNamespace(sepith_battle_scene=lambda instance: 20 if instance == 103 else None))
     monkeypatch.setattr(LB.DB, "rules", lambda path: dict.fromkeys(("60007", "60151"), {"enemies": [[5, 2]], "lv": 9, "hp": 30}))
-    quests = SimpleNamespace(Q151_BATTLE=60151, _qstate=lambda c: c.quests, _q151_start_battle=lambda c: "旧")
+    quests = SimpleNamespace(Q151_BATTLE=60151, _qstate=lambda c: c.quests)
     monkeypatch.setitem(sys.modules, "quests", quests)
     role = {"_spd": 1, "_hp": 2, "_commonAtk": 6}
-    conn = SimpleNamespace(state={}, quests={}, new_battle={"story"}, design=SimpleNamespace(row=lambda table, rid: role if table == "role" else {"_deployment": 2, "_aBattleMobGroup": 1619, "_aBattleScene": 202}))
+    conn = SimpleNamespace(state={"story_battle_trigger": 200001}, quests={}, design=SimpleNamespace(row=lambda table, rid: role if table == "role" else {"_deployment": 2, "_aBattleMobGroup": 1619, "_aBattleScene": 202}))
     LB.install_story()
     start = sys.modules["battle"].start_trigger_battle
     start(conn, 129, 221, 60007), start(conn, 23571, 208, 200001)
     [spec] = run
-    assert (spec["roles"], spec["lv"], spec["group"], spec["scene"], spec["trigger_id"], spec["source"], spec["hp"]) == ([5, 5], 9, 129, 221, 60007, "story", 30)
-    assert old == [(23571, 208, 200001, None)] and not conn.state
+    assert (spec["roles"], spec["lv"], spec["group"], spec["scene"], spec["trigger_id"], spec["source"], spec["hp"]) == ([5, 5], 9, 1619, 202, 60007, "story", 30)      # 敌人组和场景按手游表，不用传来的
+    assert not conn.state                                                  # 没开成的不留重复触发的标记
     conn.state.update(dungeon_instance=103, dungeon_floor_idx=0)
     start(conn, 129, 221, 60007)
     assert run[1]["scene"] == 20 and conn.state["story_battle_in_dungeon"]
@@ -805,9 +809,6 @@ def test_a_story_battle_goes_to_the_new_battle_only_with_a_lineup(monkeypatch):
         conn.state.clear()
     conn.quests["151"] = {"check_fired": 2}
     assert quests._q151_start_battle(conn) and len(run) == 3
-    conn.new_battle = {"dungeon"}
-    start(conn, 129, 221, 60007)
-    assert len(run) == 3 and len(old) == 2 and quests._q151_start_battle(conn) == "旧"
 
 
 def test_winning_a_wave_opens_the_next_one_with_what_is_left(monkeypatch):

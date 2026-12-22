@@ -1,5 +1,5 @@
 """无限之塔。已接管：同步 Sync 2、编成 EditTeam 4（6g-1a），开战 / 自动攻略 StartStage 1（6g-1b-1），买钥匙 BuyKey 3、每月重置（6g-1b-2）。
-战斗本身和打赢后的结算（任务、初回奖励、评价星、每次通关奖励）由桥交给旧战斗、旧任务（legacy_bridge.install_endless_tower）；
+战斗本身和打赢后的结算（任务、初回奖励、评价星、每次通关奖励）由桥接到旧实现的收尾和旧任务（legacy_bridge.install_endless_tower）；
 日间成就的计数在旧成就模块（provider tower_challenged）。
 规则和协议见 services/endless_tower。命令号在 sint32 桶：上行 [[命令], [整数…]]，下行同样。
 
