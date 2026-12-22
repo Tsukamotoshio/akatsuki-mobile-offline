@@ -10,7 +10,7 @@ import random
 
 from ..ids import C_BATTLE, C_STATUS, S_BATTLE
 from ..proto import MODULES
-from ..services.battle import damage, note, passive, start, turn
+from ..services.battle import bonus, damage, note, passive, start, turn
 from ..services.battle import skill as K
 from ..services.battle.hero import Heroes
 from ..services.battle.status import APPEND, REMOVE, SYNC, TICK, USE
@@ -44,7 +44,10 @@ def open_battle(ctx, spec, side, cp):
                             Crafts(design), ctx.legacy["craft_data"]())
     enemies = start.mobs(design, spec["roles"], spec["uids"], spec["lv"], place, len(everyone))
     battle = start.create(everyone[:first], everyone[first:], enemies, design.row("mob_group", spec["group"]), spec, place)
-    passive.opening(battle, lambda sid: K.load(design, sid), damage.load(), _rng, lambda sid: note.read(design, sid))
+    rules = damage.load()
+    battle["pool"] = bonus.pool(design, rules)
+    battle["bonus"] = [bonus.roll(battle["pool"], _rng) for _ in battle["bonus"]]
+    passive.opening(battle, lambda sid: K.load(design, sid), rules, _rng, lambda sid: note.read(design, sid))
     ctx.put(FIGHT, battle)
     log.info("开战：我方 %s，敌人 %s（Lv%s）", [(u["role"], u["hp"]) for u in everyone], [(u["role"], u["hp"]) for u in enemies], spec["lv"])
     turn.begin(sender(ctx), battle, start.battle_input(battle))

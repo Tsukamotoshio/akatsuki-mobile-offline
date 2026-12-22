@@ -12,6 +12,7 @@ from server.services.battle import ai                              # noqa: E402
 from server.services.battle import damage as D                     # noqa: E402
 from server.services.battle import ground as G                     # noqa: E402
 from server.services.battle import skill as K                      # noqa: E402
+from server.services.battle import bonus as BONUS              # noqa: E402
 from server.services.battle import state as S                      # noqa: E402
 from server.services.battle.turn import AUTO, HALF_AUTO, Turn      # noqa: E402
 from server.tests import test_battle_turn as B                     # noqa: E402
@@ -27,7 +28,7 @@ def unit(side, pos, skills=(), size=0, **now):
 
 def battle(ours, foes):
     """第一个我方排在队首。"""
-    out = {**S.create(ours, 0, foes), "bonus": [2] * 4, "turns": 1, "ready": True}
+    out = {**S.create(ours, 0, foes), "bonus": [BONUS.EMPTY] * 4, "pool": [], "turns": 1, "ready": True}
     out["line"].sort(key=lambda x: x[0])
     return out
 
@@ -53,7 +54,7 @@ def shown(sent):
 
 
 def test_rules_file_is_complete():
-    assert D.load().keys() == B.RULES.keys()
+    assert D.load().keys() == {*B.RULES, "at_bonus"}
 
 
 # ---- 消耗 ----

@@ -7,6 +7,7 @@ import logging
 
 from ..resume import spelling_info
 from . import ai
+from . import bonus as B
 from . import damage as D
 from . import effect as E
 from . import ground as G
@@ -25,8 +26,6 @@ POLLING_END = 4
 ROOM_MAKER = 1                                                     # 229：自己是房主，不是的话客户端当成旁观
 MANUAL, HALF_AUTO, AUTO = 0, 1, 2                                  # BattleAiMode
 FLOATING = 100000                                                  # 没有动作的技能，行动结束的跳字用它演
-NO_BONUS = 2                                                       # at_bonus 表里没有效果的一格
-BONUS_SLOTS = 4
 MAX_BOUNCES = 20                                                   # 双方都能反射、又不限次数时，弹这么多下就算了
 log = logging.getLogger(__name__)
 
@@ -37,10 +36,6 @@ def dump(data):
 
 def point(pos):
     return {"x": pos[0], "y": pos[1]}
-
-
-def bonus(bid):
-    return {"id": bid, "on_turn_start": False}
 
 
 def updates(rows=None):
@@ -100,6 +95,7 @@ class Turn:
         self.send(OPENING, [], [self._line()])
 
     def start(self):
+        infos = []
         if not self.battle["ready"]:                               # 重复的 109 只回应答
             self.battle["turns"] += 1
             self.battle["ready"] = True
@@ -107,7 +103,18 @@ class Turn:
                 self.before = {o: (u["raw"], ST.NO_FLAGS) for o, u in self.battle["units"].items()}
                 self._sync()
             self._rates()
-        self.send(START_TURN, [], ["[]"])
+            infos = self._boon()
+        self.send(START_TURN, [], [dump(infos)])
+
+    def _boon(self):
+        """轮到时的 AT 奖励：回复。抢 S 插进来的人这一格就没有了。"""
+        me, slots = S.current(self.battle), self.battle["bonus"]
+        if slots[0]["case"] != B.HEAL:
+            return []
+        out, gained = B.gain(me, slots[0])
+        differ(out, **gained)
+        slots[0] = B.spent(me, slots[0])
+        return [floating(me, out)]
 
     def _rates(self, but=None):
         """延迟率变了的告诉客户端。别人的在一手结束时发，客户端收尾时刷新招式，下一手的预览就对；行动者（but）的留到下一手开始，
@@ -217,7 +224,7 @@ class Turn:
         if key:
             S.change(me, **{key: -amount})
         paid = updates({str(me["order"]): {key: me[key]}} if key else None)
-        edge = self._edge(me, skill)
+        edge = {**self._edge(me, skill), "bonus": self.battle["bonus"][0]["case"]}
         shown, struck, extra = self._land(me, targets, skill, boost, edge)
         if away := [u for u in targets if self._hostile(me, u) and not shown[str(u["order"])]["is_hit"]]:
             self._fire(me, Q.MISS, skill, away, extra=extra)
@@ -238,7 +245,7 @@ class Turn:
                 "roles_data_update": updates({str(u["order"]): {k: u[k] for k in ("hp", "ep", "cp")} for u in (me, *targets)})}
 
     def _edge(self, me, skill):
-        """这一次出手的特性（STRIKE 的触发效果）：{哪种: 数字合计 或 贯穿哪些护盾}。"""
+        """这一次出手的特性（STRIKE 的触发效果）：{哪种: 数字合计 或 贯穿哪些护盾}。自己这一手的出手另有 "bonus"：AT 奖励是哪种。"""
         out = {}
         for t in self._due(me, Q.STRIKE, skill):
             for _, add in t["gives"]:
@@ -251,7 +258,7 @@ class Turn:
     def _land(self, me, targets, skill, boost, edge, sure=False):
         """对每个目标生效，再算施放者自己的收获和触发效果。返回 (attackees_info, 打掉血的人, {Order: 另外的状态变化})。"""
         before, held = set(self.saved), {u["order"]: Q.of(u) for u in targets}      # 这一下才挂上去的，不算在挨打之前就有
-        shown = {str(u["order"]): self._hit(me, u, skill, boost, edge, sure) if self._hostile(me, u) else self._heal(me, u, skill) for u in targets}
+        shown = {str(u["order"]): self._hit(me, u, skill, boost, edge, sure) if self._hostile(me, u) else self._heal(me, u, skill, edge) for u in targets}
         hit = [u for u in targets if self._hostile(me, u) and shown[str(u["order"])]["is_hit"]]
         struck = [u for u in hit if not shown[str(u["order"])].get("is_guard")]
         dealt = sum(x.pop("dealt", 0) for x in shown.values())
@@ -401,6 +408,8 @@ class Turn:
 
     def _extra(self, me, foe, add, out):
         """触发的追加伤害：必中、不暴击，有护盾就挡住、不算用掉一次（自定）；按能力值算的不看防御和减伤。返回打出几下。"""
+        if self.battle["bonus"][0]["case"] == B.GUARD and me is S.current(self.battle) and self._hostile(me, foe):
+            return 0
         attr, percent, hits, loss, element = add["params"][:5]
         skill = self.skill(me["atk"])
         skill = {**skill, "_power": skill["_power"] * percent / 100, "_element": element or skill["_element"]}
@@ -425,10 +434,12 @@ class Turn:
         out, amount = {"is_hit": True, "status": []}, 0
         if skill["_power"]:
             rate = ST.critical_rate(me, foe, self.rules) + (me["traits"].get(M.ARTS_CRITICAL, 0) if skill["_type"] == K.ART else 0)
-            critical, side = self.rng.random() * 100 < rate, D.affinity(me["element"], foe["element"])
+            critical, side = self.rng.random() * 100 < rate or edge.get("bonus") == B.CRITICAL, D.affinity(me["element"], foe["element"])
             amount = M.damage(me, foe, skill, self.rules, self.rng.uniform(-1, 1), critical, boost, luck=self.rng.random() if me["traits"] else 0, ignore=edge.get(M.IGNORE, 0))
             out.update(is_critical=critical, is_overcoming=side > 0, is_resistant=side < 0)
         amount += sum(E.fixed(me, add) for add in skill["adds"] if add["case"] == E.FIXED)
+        if amount and edge.get("bonus") == B.GUARD:                # 对方的护盾不用掉
+            return {**out, "is_guard": True}
         shield = M.shield(foe, M.is_magic(skill)) if amount else None
         if shield:                                                 # 出手的一方一手只用掉对方一次，弹回来的另算；贯穿的也用掉
             out["status"] += self._use(foe, [shield])
@@ -441,7 +452,8 @@ class Turn:
             out["gain"] = self.rules["cp_big" if amount * 100 >= foe["attrs"][S.MAX_HP] * self.rules["cp_big_share"] else "cp"]
             out["dealt"] = self._hurt(foe, amount, out, cp=out["gain"])
             out["status"] += self._note(foe, ST.remove(foe, lambda s: s["case"] == ST.SLEEP))
-            if foe["hp"] > 0 and ST.has(foe, ST.PETRIFY) and self._lands({"id": 0, "case": E.DEATH, "chance": "petrify_break", "bonus": 0}, foe):
+            deaths = ["petrify_break"] * ST.has(foe, ST.PETRIFY) + [100] * (edge.get("bonus") == B.DEATH)
+            if foe["hp"] > 0 and any(self._lands({"id": 0, "case": E.DEATH, "chance": chance, "bonus": 0}, foe) for chance in deaths):
                 self._hurt(foe, foe["hp"], out, back=False)
         if foe["hp"] > 0:
             self._inflict(me, foe, skill, out)
@@ -504,18 +516,21 @@ class Turn:
         if casting and not foe["spelling"]:
             out["cancel_spell"] = True
 
-    def _heal(self, me, ally, skill):
+    def _heal(self, me, ally, skill, edge):
         """回复、强化一个自己人。倒下的要有复活效果才起来，没有就不动。"""
+        more = self.rules["critical"] if edge.get("bonus") == B.CRITICAL else 1
         out, revive = {"is_hit": True, "status": []}, next((a for a in skill["adds"] if a["case"] == E.REVIVE), None)
         if ally["hp"] <= 0:
             if not revive:
                 return out
             self._raise(ally, revive, out)
         if revive:
-            differ(out, **E.revive(ally, revive))
+            differ(out, **E.revive(ally, B.raised(revive, more)))
         if skill["_power"]:
-            differ(out, **S.change(ally, hp=M.heal(me, ally, skill, self.rules)))
+            differ(out, **S.change(ally, hp=int(M.heal(me, ally, skill, self.rules) * more)))
         for add in skill["adds"]:
+            if add["case"] == E.GAIN_HP:
+                add = B.raised(add, more)
             if add["case"] in E.RESOURCES:
                 differ(out, **E.resource(ally, add, spare=True))
             elif add["case"] in E.DELAYS and not out.get("is_delay"):
@@ -636,6 +651,8 @@ class Turn:
             if won or u["hp"] <= 0:
                 self._note(u, ST.remove(u))
         ticks += [floating(u, out) for u, out in self.floats]
+        if glow := battle["bonus"][0].get("glow"):                 # 没出手的话客户端不会自己收
+            ticks.append({**floating(battle["units"][glow[0]]), "extra_status": {str(glow[0]): glow[1:]}})
         joined = {} if won else P.rejoin(battle, self.skill, self.revived, self.expired, self.rules, self.rng)
         if joined:
             ticks.append({**floating(me), "extra_status": {str(o): self._note(battle["units"][o], changes) for o, changes in joined.items()}})
@@ -649,7 +666,7 @@ class Turn:
         self._rates(me["order"])
         for order in self.revived:
             T.revive(battle["line"], order, battle["units"][order]["attrs"][S.SPD])
-        T.act(battle["line"], tarry, me["attrs"][S.SPD], self.delayed, shift)
+        T.act(battle["line"], tarry if battle["bonus"][0]["case"] != B.RUSH else 0, me["attrs"][S.SPD], self.delayed, shift)
         for order, late in sorted(self.shifts.items()):            # 客户端不知道触发的提前和推迟，收到 226 会重建行动条
             T.push(battle["line"], [order], late)
         cut = [u["order"] for u in battle["units"].values() if u["hp"] <= 0 and u["spelling"]]
@@ -657,10 +674,10 @@ class Turn:
             self.send(RETARGET, [caster["order"]], [dump(spelling_info(caster["spelling"]))])
         for order in cut:                                          # 倒下不会让客户端收掉法术区域，复活后会接着发动
             self.send(RETARGET, [order], [dump(None)])
-        battle["bonus"] = battle["bonus"][1:] + [NO_BONUS]
+        battle["bonus"] = battle["bonus"][1:] + [B.roll(battle["pool"], self.rng)]
         if won:
             self.send(END_BATTLE, [], self.settle(won))
-        self.send(END_TURN, [], [self._line(), dump(bonus(battle["bonus"][-1]))])
+        self.send(END_TURN, [], [self._line(), dump(B.payload(battle["bonus"][-1]))])
 
     def _line(self):
         return dump(T.payload(self.battle["line"]))

@@ -22,6 +22,7 @@ from server.services.battle import master as Q                     # noqa: E402
 from server.services.battle import trigger as TR                   # noqa: E402
 from server.services.battle import modifier as M                   # noqa: E402
 from server.services.battle import passive as P                    # noqa: E402
+from server.services.battle import bonus as BONUS              # noqa: E402
 from server.services.battle import skill as K                     # noqa: E402
 from server.services.battle import start as BS                     # noqa: E402
 from server.services.battle import state as S                      # noqa: E402
@@ -35,6 +36,8 @@ RULES = {"attack": 2.5, "defense": 1.25, "spread": 0.0667, "critical": 1.5, "cri
 NEAR, FAR = 1, 2                                                   # 射程 1、射程 = 角色射程
 
 
+POOL = [{"id": i, "weight": 1, "case": case, "add": add} for i, (case, add) in enumerate(      # AT 奖励，每种都有
+    [(case, None) for case in (0, 0, BONUS.DEATH, BONUS.CRITICAL, BONUS.GUARD, BONUS.RUSH)] + [(BONUS.HEAL, {"id": case, "case": case, "params": [kind, value, 0, 0, 0, 0]}) for case, kind in ((E.GAIN_HP, 2), (E.GAIN_EP, 2), (E.GAIN_CP, 1)) for value in (10, 50)])]
 CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE, HEAL_SCRAFT, COUNTER = 3, 4, 5, 6, 7, 8, 9, 10, 11
 ADDING = 2000                                                     # 2000 + StatusCase：附加这种状态的战技，能力值提高的对自己人用
 PASSIVE, COMMAND = 4000, 6000                                     # 加 StatusCase：一直给自己、给全队（坏的给敌方全体）
@@ -147,12 +150,14 @@ class World:
         spec = {"roles": list(range(foes)), "uids": [u["uid"] for u in mobs], "lv": 1, "group": 1, "scene": 1}
         group = {"_plusCpPlayer": 50, "_plusCpEnemy": 25, "_combatState": 4}
         self.session = {module.FIGHT: BS.create(ours[:team], ours[team:], mobs, group, spec, place)}
+        self.fight["pool"] = POOL
+        self.fight["bonus"] = [BONUS.roll(POOL, rng) for _ in self.fight["bonus"]]
         P.opening(self.fight, lambda sid: K.load(Design(), sid), RULES, rng)
         self.router, self.rng, self.over, self.opened = Router(), rng, [], False
         module.register(self.router, rng=rng, rules=RULES)
         self.known = known = {o: {u["atk"], u["counter"], *u["skills"]} for o, u in self.fight["units"].items()}
         self.client = Client(self, [(u["raw"][S.MAX_HP], u["raw"][S.SPD]) for u in ours[:team]], bench,
-                             lambda role, lv: (mobs[role]["raw"][S.MAX_HP], mobs[role]["raw"][S.SPD]), self._skill, known=lambda o: known[o])
+                             lambda role, lv: (mobs[role]["raw"][S.MAX_HP], mobs[role]["raw"][S.SPD]), self._skill, bonus_case=lambda i: POOL[i]["case"], known=lambda o: known[o])
 
     @staticmethod
     def _skill(sid):
@@ -315,7 +320,7 @@ def test_battle_input_follows_the_battle():
 
 
 def test_battle_survives_the_save():
-    world = World(2)
+    world = World(4)
     world.client.open()
     world.client.turn(auto=1)
     before = json.dumps(world.fight, sort_keys=True)

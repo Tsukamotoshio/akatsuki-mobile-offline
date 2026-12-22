@@ -1,11 +1,12 @@
 """开战：拼一场战斗的状态，和发给客户端的 BattleInput（201 开场、214 续战都用它）。纯函数。
 
 battle 在 state.create 的基础上加：
-  "bench"：替补（不进战场，占 Order，回血时要带着）；"bonus"：AT 奖励的几格；"turns"：到第几手；"ready"：这一手问过 109、还没行动；"sbreak"：抢 S 插到队首、还没出手的 Order；
+  "bench"：替补（不进战场，占 Order，回血时要带着）；"bonus"：AT 奖励的几格，"pool"：会出现哪些（bonus.py）；"turns"：到第几手；"ready"：这一手问过 109、还没行动；"sbreak"：抢 S 插到队首、还没出手的 Order；
   "place"：{Order: {"position", "direction"}} 开场站位；"info"：BattleInput 里开场定下就不变的部分。
 """
 from ..role_data import instances
 from ..star_stone import Stones
+from . import bonus as B
 from . import line
 from . import master
 from . import mob
@@ -14,7 +15,7 @@ from . import skill as K
 from . import state as S
 from . import status as ST
 from . import timeline as T
-from .turn import BONUS_SLOTS, NO_BONUS, bonus, point, updates
+from .turn import point, updates
 
 FIGHT = "fight"                                                    # 进行中的战斗在会话里的键
 HP, EP, CP = "1", "3", "5"                                         # condition 的键（RoleAttribute）
@@ -65,7 +66,7 @@ def create(starters, bench, enemies, group, spec, place):
             "combat_state": group["_combatState"], "total_mob_ids": spec["roles"], "mob_group_id": spec["group"], "deployment": 0, "trigger_id": 0,
             "continue": False, "retreat_rate": 0,                  # 还没做续战和撤退：客户端不给这两个选项
             "now_wave": 0, "max_wave": 1, "has_next": False, "dead_disappear": False, "deny_change": True, "can_force_retreat": False}
-    return {**battle, "bench": bench, "bonus": [NO_BONUS] * BONUS_SLOTS, "turns": 0, "ready": False, "sbreak": None, "place": place, "info": info}
+    return {**battle, "bench": bench, "bonus": [B.EMPTY] * B.SLOTS, "pool": [], "turns": 0, "ready": False, "sbreak": None, "place": place, "info": info}
 
 
 def members(battle):
@@ -78,5 +79,5 @@ def battle_input(battle):
     """现在这一刻的 BattleInput。"""
     place = {**battle["place"], **{str(o): {**battle["place"][str(o)], "position": point(u["pos"])} for o, u in battle["units"].items()}}
     now = {str(o): {k: u[k] for k in ("hp", "ep", "cp")} for o, u in members(battle).items()}
-    return {**battle["info"], "map_deployment": place, "timeline": T.payload(battle["line"]), "at_bonus": [bonus(b) for b in battle["bonus"]],
+    return {**battle["info"], "map_deployment": place, "timeline": T.payload(battle["line"]), "at_bonus": [B.payload(b) for b in battle["bonus"]],
             "cost_update": [updates()], "roles_data_update": [updates(now)]}
