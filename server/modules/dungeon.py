@@ -123,7 +123,10 @@ def register(router, rng=None):
         if how == "battle":
             sid = DG.find(data, run, uid, kind)[2]
             spec = DB.spec(ctx.design, sid, uid, DB.rules(), data.get("groups") or {}, DG.BATTLE_SCENE)
-            if spec and ctx.legacy["dungeon_battle"](uid, spec):
+            side = spec and ctx.legacy["dungeon_battle"](uid, spec)
+            if side:
+                if side is not True:                                 # 这场归重写的战斗
+                    ctx.emit("battle_open", spec=spec, side=side, cp=ctx.design.row("dgn_section_info", run["section"])["_defalutCP"])
                 log.info("地城开战：%s，敌人组 %s → %s（Lv%s）", uid, sid, spec["roles"], spec["lv"])
                 return ctx.send(C_DUNGEON, s32=[[REPLY_INTERACT], DG.interact_reply(uid, kind, True)], strs=[[]])
             log.info("地城开不了战：%s（敌人组 %s 配不出敌人，或者正在战斗）", uid, sid)

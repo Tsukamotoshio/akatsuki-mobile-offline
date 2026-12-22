@@ -6,6 +6,8 @@ from .ids import C_BATTLE, C_STATUS, S_BATTLE
 from .modules.status import SYNC_REPLY
 from .services import dungeon as DG
 from .services import resume as RS
+from .services.battle import start as BS
+from .services.battle import state as ST
 
 log = logging.getLogger(__name__)
 START_TURN = 109
@@ -65,6 +67,8 @@ def condition(conn):
     血量至少 1（客户端打完把战斗单位写回队伍时的规则）。"""
     import battle as B
     state = conn.state
+    if state.get(BS.FIGHT):
+        return {u["uid"]: {RS.HP: max(1, u["hp"]), RS.EP: u["ep"], RS.CP: u["cp"]} for u in BS.members(state[BS.FIGHT]).values() if u["side"] == ST.PLAYER}
     hps, eps, cps = state.get("role_hp") or [], _int_keys(state.get("role_ep")), _int_keys(state.get("cp"))
     out = {}
     if not hps:
@@ -108,7 +112,19 @@ def units(conn):
         base = dict(enemy_roles[k]) if k < len(enemy_roles) else {"id": rid, "uid": B._enemy_uid(conn, order) or "mob-local-%d" % (k + 1),
                                                                  "level": int(mobs.get("lv") or 1)}
         base["attribute"] = {**RS.MOB_DEFAULTS, **{str(a): v for a, v in (base.get("attribute") or {}).items()}}
-        out.append(RS.unit(state, order, base, RS.ENEMY, True, mob_hps[k], **common(order)))
+        out.append(RS.unit(state, order, base, RS.ENEMY, mob_hps[k] > 0, mob_hps[k], **common(order)))
+    return out
+
+
+def fight_units(conn, fight):
+    """重写的战斗（services/battle）的单位。能力值客户端按表算，这里只给现值。"""
+    import player_data as PD
+    out, there = [], {u["order"] for u in ST.on_field(fight)}               # 倒下的敌人给了上场就又站在原地
+    for order, u in sorted(BS.members(fight).items()):
+        ours = u["side"] == ST.PLAYER
+        base = PD.battle_role_def(conn, u["role"], u["uid"]) if ours else {"id": u["role"], "uid": u["uid"], "level": u["lv"], "attribute": RS.MOB_DEFAULTS}
+        out.append(RS.unit(conn.state, order, base, RS.PLAYER if ours else RS.ENEMY, order in there, u["hp"], ep=u["ep"], cp=u["cp"],
+                           max_hp=u["attrs"][ST.MAX_HP], max_ep=u["attrs"][ST.MAX_EP], spelling=u["spelling"]))
     return out
 
 
@@ -135,7 +151,11 @@ def battle_messages(conn):
     返回 [(模块哈希, u32, s32, strs)]。"""
     import battle as B
     state = conn.state
-    strings = RS.resume_strings(units(conn), battle_input(conn), B._raid_score(conn) or 0, state.get("battle_continue_times") or 0)
+    fight = state.get(BS.FIGHT)
+    if fight:
+        strings = RS.resume_strings(fight_units(conn, fight), BS.battle_input(fight), 0, 0)
+    else:
+        strings = RS.resume_strings(units(conn), battle_input(conn), B._raid_score(conn) or 0, state.get("battle_continue_times") or 0)
     log.info("续战：敌人 %s", B._battle_mobs(conn)["roles"])
     pool = [(C_STATUS, [[SYNC_REPLY], []], [], [[text]]) for text in ("1", RS.status_json(state))]
     return [*pool, (C_BATTLE, [[SHOW_LOADING], []], [[1]], [[]]),

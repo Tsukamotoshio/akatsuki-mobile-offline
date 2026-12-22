@@ -6,10 +6,11 @@
 已登记的事件：
   new_day(day, previous)      业务日变了（JST 06:00 换日）。day / previous 是 ISO 日期串，previous 可能是 None（第一次登录）。
                               每日次数、登录奖励、每日成就在这里重置。发出点：modules/login.py 的 tick。
+  battle_open(spec, side, cp) 新战斗开场（modules/battle）。spec 敌人编成，side 我方名单和站位，cp 开场的 CP。发出点：来源模块（现在只有地城）。
 以后要加的（成就计数用，做到时登记）：战斗胜利、任务完成、抽卡、获得角色、训练、觉醒……
 """
 
-KNOWN = {"new_day", "login"}
+KNOWN = {"new_day", "login", "battle_open"}
 
 
 class Events:

@@ -330,6 +330,7 @@ def test_a_battle_starting_without_the_stage_marker_throws_the_abandoned_stage_a
     pushes = []
 
     class C:
+        new_opening = False
         state = {"quickbattle": {"te": 21, "trigger": 0}}
 
         def push(self, index, **kw):

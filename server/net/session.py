@@ -125,11 +125,11 @@ class Session:
         self.legacy.after()
 
     def _requests(self, mtype, body, rpcs):
-        if not any(self._router.handles(r) for r in rpcs):
+        if not any(self._router.handles(r, self.legacy.state) for r in rpcs):
             self.legacy.feed(mtype, body)                     # 排队，以及还没重写的 RPC
             return
         for r in rpcs:
-            if self._router.handles(r):
+            if self._router.handles(r, self.legacy.state):
                 self._send_rpcs(self._router.dispatch(self._ctx(), r))
             else:
                 self.legacy.feed(MSG_RPC, encode_rpcs([r]))

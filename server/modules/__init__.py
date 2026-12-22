@@ -6,7 +6,7 @@
 接管一条命令 = 在那个模块的 register 里加一条路由（有路由的请求就不再交给旧实现）；
 哪些命令已经接管，运行 tools/jp_mobile/rpc_coverage.py 看。
 """
-from . import (achievement, airship, arena, backpack, beginner_carnival, challenge, chatroom, conquering, currency,
+from . import (achievement, airship, arena, backpack, battle, beginner_carnival, challenge, chatroom, conquering, currency,
                dungeon, endless_tower, energy, event_dungeon, expedition, exploration, friend, gacha, general, guild,
                level, limited_reward, login, login_bonus, mail, mall, market, monster_book, notification,
                offline_reward, orbment, progressive_data, quest, raid, ranking, referee, role, role_shop, session,
@@ -15,13 +15,12 @@ from . import (achievement, airship, arena, backpack, beginner_carnival, challen
 ALL = (session, general, status, energy, currency, notification, monster_book, backpack, role, beginner_carnival,
        # 以下是骨架，按手册的步骤顺序
        orbment, star_stone, star_plate, role_shop, level, mail, login_bonus, achievement, shop, gacha, mall,
-       quest, trigger, exploration, event_dungeon, dungeon, endless_tower, challenge,
+       quest, trigger, exploration, event_dungeon, dungeon, battle, endless_tower, challenge,
        airship, expedition, training_event, arena, conquering,
        offline_reward, limited_reward, progressive_data, guild, market, friend, chatroom, referee, raid, ranking)
 
 # 协议表里有上行命令、但不写新模块的
 NOT_PLANNED = {
-    "battle": "保留旧实现，只做收口和清理（手册第 9 节）",
     "camping": "废案：野营在日服没有上线",
     "redeem": "兑换码是在线运营功能，不实现",
 }

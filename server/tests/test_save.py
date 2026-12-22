@@ -28,6 +28,8 @@ def test_save_writes_keys_atomically_and_keeps_backup(tmp_path):
 
 
 class FakeStore:
+    keys = ("gold", "count")
+
     def __init__(self):
         self.saved = []
 
@@ -63,6 +65,8 @@ def test_state_commits_only_on_success():
 
 def test_save_failure_keeps_reply(caplog):
     class Broken:
+        keys = ("gold",)
+
         def save(self, state):
             raise OSError("磁盘满")
 
@@ -76,3 +80,10 @@ def test_save_failure_keeps_reply(caplog):
     c = Ctx(FixedClock(datetime(2026, 11, 3, tzinfo=timezone.utc)), session, Broken())
     assert r.dispatch(c, Rpc.make(5, u32=[[1]])) == [Rpc.make(6, u32=[[1]])]
     assert session["gold"] == 2 and "磁盘满" in caplog.text
+
+
+def test_keys_outside_the_save_are_not_written():
+    r, store, session = Router(), FakeStore(), {"quests": {"1": 1}}
+    r.route(5, 1)(lambda ctx, q: ctx.put("fight", {"turns": 1}))
+    r.dispatch(Ctx(FixedClock(datetime(2026, 11, 3, tzinfo=timezone.utc)), session, store), Rpc.make(5, u32=[[1]]))
+    assert session["fight"] == {"turns": 1} and store.saved == []

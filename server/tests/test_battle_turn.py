@@ -1,0 +1,251 @@
+"""重写的战斗接进服务器的部分（modules/battle、services/battle 的 turn、start、ground）。技能、能力值是编的，不依赖游戏数据。"""
+import json
+import os
+import random
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from server.core.context import Ctx                                # noqa: E402
+from server.core.dispatch import Router                            # noqa: E402
+from server.ids import C_BATTLE, S_BATTLE                          # noqa: E402
+from server.modules import battle as module                        # noqa: E402
+from server.net.rpc import Rpc                                     # noqa: E402
+from server.services import resume as RS                           # noqa: E402
+from server.services.battle import ground as G                     # noqa: E402
+from server.services.battle import start as BS                     # noqa: E402
+from server.services.battle import state as S                      # noqa: E402
+from server.services.battle.turn import begin                      # noqa: E402
+from server.tests.battle_client import Client                      # noqa: E402
+
+RULES = {"attack": 2.5, "defense": 1.25, "spread": 0.0667, "critical": 1.5, "critical_value": 0.5, "advantage": 1.34, "disadvantage": 0.66, "heal": 1, "hit": 1}
+NEAR, FAR = 1, 2                                                   # 射程 1、射程 = 角色射程
+
+
+def skill(sid):
+    return {"_id": sid, "_rng": 1 if sid == NEAR else 0, "_plusRoleRng": sid == FAR, "_atkType": 0, "_defType": 1, "_power": 100, "_hit": 0, "_element": 0, "_delay": 30}
+
+
+class Design:
+    def row(self, table, rid):
+        return skill(rid)
+
+
+def fighter(side, rng, pos, order, size=0):
+    attrs = {1: 0, 2: rng.randint(60, 400), 3: 100, 4: 100, 6: rng.randint(30, 80), 7: rng.randint(10, 60), 10: rng.randint(5, 150), 11: rng.choice((1, 3, 5) if side == S.PLAYER else (0, 1, 3, 5)),
+             12: rng.randint(0, 40), 13: rng.randint(0, 40), 14: rng.choice((1, 2, 5))}
+    return S.unit(side, "u%d" % order, 1, 1, attrs, pos, element=rng.randint(0, 7), atk=rng.choice((NEAR, FAR)), size=size)
+
+
+class World:
+    """路由、会话和桥的替身；客户端模型把它当服务器调。"""
+
+    def __init__(self, seed):
+        rng = random.Random(seed)
+        team, bench, foes = rng.randint(1, 4), rng.randint(0, 4), rng.randint(1, 5)
+        cells = [(7, 10), (8, 12), (9, 10), (10, 13), (5, 15), (6, 15), (7, 15), (8, 15), (7, 4), (10, 5), (13, 8), (4, 7), (7, 7)]
+        place = {str(o): {"position": {"x": 0, "y": 0}, "direction": 6} for o in range(16)}
+        ours = [fighter(S.PLAYER, rng, cells[o], o) for o in range(team + bench)]
+        mobs = [fighter(S.ENEMY, rng, cells[8 + i], team + bench + i, size=int(i == 0 and rng.random() < 0.3)) for i in range(foes)]
+        spec = {"roles": list(range(foes)), "uids": [u["uid"] for u in mobs], "lv": 1, "group": 1, "scene": 1}
+        group = {"_plusCpPlayer": 50, "_plusCpEnemy": 25, "_combatState": 4}
+        self.session = {module.FIGHT: BS.create(ours[:team], ours[team:], mobs, group, spec, place)}
+        self.router, self.rng, self.over, self.opened = Router(), rng, [], False
+        module.register(self.router, rng=rng, rules=RULES)
+        self.client = Client(self, [(u["hp"], u["attrs"][S.SPD]) for u in ours[:team]], bench,
+                             lambda role, lv: (mobs[role]["hp"], mobs[role]["attrs"][S.SPD]), lambda sid: {"delay": 30, "affected": 0, "select_map": False})
+
+    @property
+    def fight(self):
+        return self.session[module.FIGHT]
+
+    def _settle(self, battle):
+        won = S.winner(battle)
+        self.over.append(won)
+        return ["true", "{}", "[]"] if won == S.PLAYER else ["false", "{}", "[]"]
+
+    def __call__(self, cmd, ints, strs):
+        if cmd == 117 and not self.opened:                             # 开场是服务器自己推的，模型里挂在 117 上
+            self.opened, out = True, []
+            begin(lambda *m: out.append(m), BS.battle_input(self.fight))
+            return out
+        rpc = Rpc.make(S_BATTLE, u32=[[cmd]], s32=[ints], strs=[strs])
+        if not self.router.handles(rpc, self.session):
+            assert self.over and cmd in (107, 115)                 # 打完以后归旧实现
+            return [(209, [], [])] if cmd == 107 else []
+        before = {o: (u["pos"], u["attrs"][11]) for o, u in self.fight["units"].items()}
+        out = self.router.dispatch(Ctx(None, self.session, design=Design(), legacy={"battle_over": self._settle}), rpc)
+        assert all(m.index == C_BATTLE for m in out)
+        self._check_cells(before)
+        return [(m.u32[0][0], m.s32[0], m.strs[0]) for m in out]
+
+    def _check_cells(self, before):
+        if not self.fight:
+            return
+        cells = [c for u in S.on_field(self.fight) for c in G.body(u["pos"], u["size"])]
+        assert len(cells) == len(set(cells)) and all(0 <= x < G.SIDE and 0 <= y < G.SIDE for x, y in cells)
+        for order, (pos, mov) in before.items():
+            now = self.fight["units"][order]["pos"]
+            assert (pos[0] - now[0]) ** 2 + (pos[1] - now[1]) ** 2 <= mov ** 2
+
+    def choose(self, client, unit):
+        kind = self.rng.choice(("attack", "attack", "attack", "move", "wait"))
+        if kind == "attack":
+            foe = self.rng.choice(client.alive("enemy")).order
+            return "attack", [foe], self.fight["units"][unit.order]["atk"], self.fight["units"][foe]["pos"]
+        return ("move", (self.rng.randint(0, 16), self.rng.randint(0, 16))) if kind == "move" else ("wait",)
+
+
+def test_random_battles_never_hang():
+    results = set()
+    for seed in range(500):
+        world = World(seed)
+        results.add(world.client.fight(auto=seed % 3, choose=world.choose))
+        assert world.client.resyncs == [] and len(world.over) == 1 and not world.fight
+        assert world.client.win == (world.over == [S.PLAYER])
+    assert results == {True, False}
+
+
+def test_health_shown_to_the_client_matches():
+    world = World(3)
+    world.client.open()
+    while world.client.turn(auto=1):
+        assert {o: u["hp"] for o, u in world.fight["units"].items()} == {o: max(0, u.hp) for o, u in world.client.units.items()}
+
+
+def test_battle_input_follows_the_battle():
+    world = World(1)
+    first = BS.battle_input(world.fight)
+    assert first["at_bonus"] and set(first["roles_data_update"][0]["role_update"]) == {str(o) for o in BS.members(world.fight)}
+    world.client.open()
+    for _ in range(5):
+        world.client.turn(auto=1)
+    now, fight = BS.battle_input(world.fight), world.fight
+    assert now["timeline"]["timeline_infos"].keys() == {str(o) for o, _ in fight["line"]}
+    for order, u in fight["units"].items():
+        assert now["roles_data_update"][0]["role_update"][str(order)]["hp"] == u["hp"]
+        assert now["map_deployment"][str(order)]["position"] == {"x": u["pos"][0], "y": u["pos"][1]}
+
+
+def test_battle_survives_the_save():
+    world = World(2)
+    world.client.open()
+    world.client.turn(auto=1)
+    before = json.dumps(world.fight, sort_keys=True)
+    world.session.update(RS.thaw(json.loads(json.dumps(RS.freeze(world.session, ())))))
+    assert json.dumps(world.fight, sort_keys=True) == before
+    assert world(117, [], []) == []                                 # 客户端收到 229 都会发 117，不用回
+    while world.client.turn(auto=1):
+        pass
+    assert world.over
+
+
+def test_routes_only_apply_while_a_new_battle_is_on():
+    router = Router()
+    module.register(router)
+    rpc = Rpc.make(S_BATTLE, u32=[[109]], s32=[[0]], strs=[[]])
+    assert not router.handles(rpc, {}) and router.handles(rpc, {module.FIGHT: {"units": {}}})
+
+
+def test_resume_leaves_fallen_enemies_out_and_fallen_allies_in(monkeypatch):
+    from server import legacy_resume as LR
+    world = World(1)
+    fight, team = world.fight, [u for u in world.fight["units"].values() if u["side"] == S.PLAYER]
+    foes = [u for u in fight["units"].values() if u["side"] == S.ENEMY]
+    team[0]["hp"] = foes[0]["hp"] = 0
+    monkeypatch.setitem(sys.modules, "player_data", SimpleNamespace(battle_role_def=lambda conn, rid, uid: {"id": rid, "uid": uid, "level": 1}))
+    units = LR.fight_units(SimpleNamespace(state={}), fight)
+    assert [u["uid"] for u in units] == [u["uid"] for _, u in sorted(BS.members(fight).items())]
+    shown = {u["uid"] for u in units if u["appear"]}
+    assert shown == {u["uid"] for u in fight["units"].values()} - {foes[0]["uid"]}
+    assert units[0]["attribute"]["1"] == 0 and units[0]["attribute"]["2"] == team[0]["attrs"][S.MAX_HP]
+
+
+def test_repeated_requests_do_not_act_for_the_next_unit():
+    world = World(0)
+    world.client.open()
+    world(109, [0], [])
+    assert len(world(109, [0], [])) == 1 and world.fight["turns"] == 1
+    me = S.current(world.fight)["order"]
+    foe = S.foes(world.fight, world.fight["units"][me])[0]["order"]
+    hit = [json.dumps([me + 1]), json.dumps([foe + 1]), "1", '{"x": 1, "y": 1}']
+    other = [json.dumps([foe + 1]), *hit[1:]]
+    assert world(101, [], other) == [] and world(104, [foe + 1, 1, 1], []) == []       # 没轮到它
+    assert world(101, [], hit)[-1][0] == 226
+    assert world(101, [], hit) == [] and world(105, [], []) == [] and world(111, [0], []) == [] and world(104, [me + 1, 1, 1], []) == []
+
+
+# ---- 和旧实现的交接 ----
+def bridge(monkeypatch, state, end_battle=None):
+    from server.legacy_bridge import LegacyConn
+    conn, sent, removed = LegacyConn.__new__(LegacyConn), [], []
+    conn.state = state
+    monkeypatch.setattr(LegacyConn, "push", lambda self, index, **kw: sent.append((index, kw)))
+    monkeypatch.setitem(sys.modules, "battle", SimpleNamespace(
+        run_auto_battle=lambda c, spec: c.state.update(quiet=c.new_opening, role_hp=None), clear_spelling=lambda c: c.state.pop("spelling", None),
+        _status_remove=lambda c, uid, sid: removed.append((uid, sid)), battle_order_roles=lambda c: [11, 12, 13], player_starter_roles=lambda c: [11, 12],
+        _unit_uid=lambda c, order: "u%d" % order, enemy_first_order=lambda c: 3, deployment_map=lambda c: {"0": {}}, push_end_battle=end_battle))
+    return conn, sent, removed
+
+
+def test_opening_keeps_the_last_condition_and_resets_the_ledgers(monkeypatch):
+    state = {"role_hp": [30, 0, 9], "role_ep": {0: 5}, "cp": {0: 70}, "battle_kills_counted": True, "pstatus": {}, "role_flags": {}, "spelling": 1, "status_stale": [("u0", 7)]}
+    conn, _, removed = bridge(monkeypatch, state)
+    side = conn._new_battle({})
+    assert side["starters"] == [(11, "u0"), (12, "u1")] and side["bench"] == [(13, "u2")]
+    assert side["condition"] == {"u0": {"1": 30, "3": 5, "5": 70}, "u1": {"1": 1}, "u2": {"1": 9}}
+    assert state["quiet"] and not conn.new_opening and removed == [("u0", 7)]
+    assert not {"battle_kills_counted", "pstatus", "role_flags", "spelling", "status_stale"} & set(state)
+
+
+def test_settlement_writes_the_ledgers_back_and_holds_only_the_end_message(monkeypatch):
+    def end_battle(conn, win):
+        conn.push(C_BATTLE, uint32=[[202], []], sint32=[[]], strings=[["true" if win else "false"]])
+        conn.push(5, uint32=[[1]], strings=[[]])
+    fight = World(1).fight
+    for u in fight["units"].values():
+        u["hp"] = 0 if u["side"] == S.ENEMY else u["hp"]
+    fight["turns"] = 6
+    conn, sent, _ = bridge(monkeypatch, {}, end_battle)
+    assert conn._battle_over(fight) == ["true"] and [index for index, _ in sent] == [5] and "push" not in vars(conn)
+    everyone = [u for _, u in sorted(BS.members(fight).items())]
+    assert conn.state["role_hp"] == [u["hp"] for u in everyone] and conn.state["cp"] == {i: u["cp"] for i, u in enumerate(everyone)}
+    assert conn.state["battle_boss_acts"] == 6 and "battle_lost" not in conn.state
+
+    def broken(conn, win):
+        raise RuntimeError
+    conn, _, _ = bridge(monkeypatch, {}, broken)
+    with pytest.raises(RuntimeError):
+        conn._battle_over(fight)
+    assert "push" not in vars(conn)
+
+
+# ---- 格子 ----
+def at(order, pos, mov=5, size=0):
+    return {"order": order, "pos": list(pos), "size": size, "attrs": {11: mov}}
+
+
+def test_walk_is_limited_by_straight_distance_and_borders():
+    steps = G.walkable(at(0, (0, 0), 2), [])
+    assert set(steps) == {(0, 0), (1, 0), (0, 1), (2, 0), (0, 2), (1, 1)} and steps[1, 1] == 1
+    assert set(G.walkable(at(0, (8, 8), 1), [])) == {(8, 8), (7, 8), (9, 8), (8, 7), (8, 9)}
+    assert set(G.walkable(at(0, (1, 1), 1, size=1), [])) == {(1, 1), (2, 1), (1, 2)}
+
+
+def test_diagonal_needs_one_open_side():
+    one = [at(1, (1, 0))]
+    assert (1, 1) in G.walkable(at(0, (0, 0), 1.5), one)
+    assert set(G.walkable(at(0, (0, 0), 1.5), one + [at(2, (0, 1))])) == {(0, 0)}
+
+
+@pytest.mark.parametrize("target, size, reach, expected", [
+    ((3, 3), 0, 1, ((3, 3), True)),                                # 射程 1 含斜角：原地就能打 (4, 4)
+    ((8, 3), 0, 1, ((7, 3), True)), ((8, 3), 1, 1, ((6, 3), True)), ((8, 3), 0, 3, ((5, 3), True)), ((16, 3), 0, 1, ((8, 3), False))])
+def test_stand(target, size, reach, expected):
+    me = at(0, (3, 3))
+    if target == (3, 3):
+        target = (4, 4)
+    foe = at(1, target, size=size)
+    assert G.stand(me, G.body(foe["pos"], size), reach, G.walkable(me, [foe])) == expected

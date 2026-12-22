@@ -148,7 +148,7 @@ class Ctx:
         changed = {k: v for k, v in self._work.items() if self.session.get(k) != v}
         if changed:
             self.session.update(changed)
-            if self.store:
+            if self.store and any(k in self.store.keys for k in changed):          # 只在内存里的键（进行中的战斗）不用落盘
                 try:
                     self.store.save(self.session)
                 except Exception:

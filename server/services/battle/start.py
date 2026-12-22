@@ -1,0 +1,68 @@
+"""开战：拼一场战斗的状态，和发给客户端的 BattleInput（201 开场、214 续战都用它）。纯函数。
+
+battle 在 state.create 的基础上加：
+  "bench"：替补（不进战场，占 Order，回血时要带着）；"bonus"：AT 奖励的几格；"turns"：到第几手；"ready"：这一手问过 109、还没行动；
+  "place"：{Order: {"position", "direction"}} 开场站位；"info"：BattleInput 里开场定下就不变的部分。
+"""
+from ..role_data import instances
+from . import mob
+from . import state as S
+from . import timeline as T
+from .turn import BONUS_SLOTS, NO_BONUS, bonus, point, updates
+
+FIGHT = "fight"                                                    # 进行中的战斗在会话里的键
+HP, EP, CP = "1", "3", "5"                                         # condition 的键（RoleAttribute）
+
+
+def heroes(design, builder, sheet, session, members, condition, cp, place, first):
+    """我方单位。members：[(角色, uid)]；builder / sheet：RoleData、Heroes；condition：上一场打完的 {uid: {"1" 血量, "3" EP, "5" CP}}，没有的按满血、cp。"""
+    by_uid = {uid: rid for _, uid, rid in instances(session)}
+    out = []
+    for order, (rid, uid) in enumerate(members, first):
+        data = builder.build(session, rid, uid, by_uid)
+        row, now = design.row("role", rid), condition.get(uid) or {}
+        attrs = sheet.attrs(data, ((session.get("star_plates") or {}).get(uid) or {}).get("attr_sum_list"))
+        unit = S.unit(S.PLAYER, uid, rid, data["level"], attrs, _cell(place, order), cp=now.get(CP, cp), element=row["_element"], size=row["_size"], atk=row["_commonAtk"])
+        S.change(unit, hp=now.get(HP, unit["hp"]) - unit["hp"], ep=now.get(EP, unit["ep"]) - unit["ep"])
+        out.append(unit)
+    return out
+
+
+def mobs(design, roles, uids, lv, place, first):
+    out = []
+    for order, (rid, uid) in enumerate(zip(roles, uids), first):
+        row = design.row("role", rid)
+        attrs = mob.attrs(row, lv, design.row("element_effect", row["_elementEffect"]))
+        out.append(S.unit(S.ENEMY, uid, rid, lv, attrs, _cell(place, order), element=row["_element"], size=row["_size"], atk=row["_commonAtk"]))
+    return out
+
+
+def _cell(place, order):
+    at = place[str(order)]["position"]
+    return at["x"], at["y"]
+
+
+def create(starters, bench, enemies, group, spec, place):
+    """group：mob_group 的行（双方开场加的 CP）；spec：services/dungeon_battle.spec。"""
+    for unit in (*starters, *bench, *enemies):
+        S.change(unit, cp=group["_plusCpEnemy" if unit["side"] == S.ENEMY else "_plusCpPlayer"])
+    battle = S.create(starters, len(bench), enemies)
+    info = {"type": 0, "mob_ids": spec["roles"], "mob_uids": spec["uids"], "mob_lv": spec["lv"], "enemy_roles": None, "battle_scene_id": spec["scene"],
+            "combat_state": group["_combatState"], "total_mob_ids": spec["roles"], "mob_group_id": spec["group"], "deployment": 0, "trigger_id": 0,
+            "continue": False, "retreat_rate": 0,                  # 还没做续战和撤退：客户端不给这两个选项
+            "now_wave": 0, "max_wave": 1, "has_next": False, "dead_disappear": False, "deny_change": True, "can_force_retreat": False}
+    return {**battle, "bench": bench, "bonus": [NO_BONUS] * BONUS_SLOTS, "turns": 0, "ready": False, "place": place, "info": info}
+
+
+def members(battle):
+    """{Order: 单位}，带替补。"""
+    first = sum(u["side"] == S.PLAYER for u in battle["units"].values())
+    return {**battle["units"], **dict(enumerate(battle["bench"], first))}
+
+
+def battle_input(battle):
+    """现在这一刻的 BattleInput。"""
+    place = {**battle["place"], **{str(o): {**battle["place"][str(o)], "position": point(u["pos"])} for o, u in battle["units"].items()}}
+    now = {str(o): {k: u[k] for k in ("hp", "ep", "cp")} for o, u in members(battle).items()}
+    return {**battle["info"], "map_deployment": place, "timeline": T.payload(battle["line"]), "at_bonus": [bonus(b) for b in battle["bonus"]],
+            "cost_update": [updates()], "roles_data_update": [updates(now)]}

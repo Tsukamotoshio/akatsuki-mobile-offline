@@ -1,7 +1,7 @@
 """一场战斗的状态：单位、咏唱、胜负。纯函数，状态是普通字典。
 
 battle：{"units": {Order: 单位}, "line": 行动顺序（timeline.py）}
-单位：{"order", "side"（player / enemy）, "uid", "role", "lv", "attrs"（RoleAttribute → 值）, "hp", "ep", "cp", "pos": [x, y], "spelling"（咏唱中：{"skill", "point" 或 "target", "ally", "fallen"}，否则 None；
+单位：{"order", "side"（player / enemy）, "uid", "role", "lv", "attrs"（RoleAttribute → 值）, "element", "size"（1 占 3×3）, "atk"（普攻的技能）, "hp", "ep", "cp", "pos": [x, y], "spelling"（咏唱中：{"skill", "point" 或 "target", "ally", "fallen"}，否则 None；
   ally：对自己人用，fallen：能选倒下的单位，如复活魔法）}
 Order：我方先发从 0 起，替补只占号不进场，敌人接在替补后面。
 """
@@ -12,8 +12,8 @@ MAX_HP, MAX_EP, SPD = 2, 4, 10                                     # RoleAttribu
 MAX_CP = 200
 
 
-def unit(side, uid, role, lv, attrs, pos, hp=None, ep=None, cp=0):
-    return {"side": side, "uid": uid, "role": role, "lv": lv, "attrs": dict(attrs), "pos": list(pos), "spelling": None,
+def unit(side, uid, role, lv, attrs, pos, hp=None, ep=None, cp=0, element=0, size=0, atk=0):
+    return {"side": side, "uid": uid, "role": role, "lv": lv, "attrs": dict(attrs), "pos": list(pos), "spelling": None, "element": element, "size": size, "atk": atk,
             "hp": attrs[MAX_HP] if hp is None else hp, "ep": attrs[MAX_EP] if ep is None else ep, "cp": cp}
 
 
@@ -29,6 +29,11 @@ def current(battle):
 
 def alive(battle, side=None):
     return [u for u in battle["units"].values() if u["hp"] > 0 and side in (None, u["side"])]
+
+
+def on_field(battle):
+    """场上占着格子的：倒下的敌人离场，倒下的我方还躺在原地。"""
+    return [u for u in battle["units"].values() if u["hp"] > 0 or u["side"] == PLAYER]
 
 
 def foes(battle, unit):

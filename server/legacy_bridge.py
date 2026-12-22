@@ -25,6 +25,9 @@ from .ids import C_BATTLE, C_STATUS                                   # noqa: E4
 from .services.craft import apply_extra                               # noqa: E402
 from .services import dungeon as DG                                   # noqa: E402
 from .services import resume as RS                                    # noqa: E402
+from .services.battle import start as BS                              # noqa: E402
+from .services.battle import state as ST                              # noqa: E402
+from .services.battle.turn import END_BATTLE                          # noqa: E402
 from .services.endless_tower import DAILY_KEY as TOWER_DAILY_KEY      # noqa: E402
 from .modules import role as role_module                              # noqa: E402
 
@@ -72,7 +75,7 @@ def _gm_watcher():
         GS.command_watcher()
 
 
-def start(design, skip_tutorials=False):
+def start(design, skip_tutorials=False, new_battle=()):
     """旧服务器离线模式 main() 里除监听以外的事：启动时备份存档、GM 触发文件线程。
     另外把旧实现的落盘（quests.persist，离线时直接覆盖写文件）换成 Store 的原子写，返回这个 Store；
     已经重写的模块，把旧实现里对应的函数换成调新实现（install_*）。"""
@@ -80,6 +83,7 @@ def start(design, skip_tutorials=False):
     import resume_state
     import server_config as SC
     # 只支持离线模式：线上 / 多账号模式按账号分档，这里的 Store 只有一个全局存档
+    LegacyConn.new_battle = frozenset(new_battle)
     assert not (SC.ONLINE or SC.DEV_MULTI), "日服手游服务器只支持离线模式（不要设 AKATSUKI_ONLINE / AKATSUKI_DEV_MULTI）"
     store = Store(Q.SAVE_PATH, Q.SAVE_KEYS)
 
@@ -768,6 +772,9 @@ def install_battle_start():
         # 训练关自己开战前会先标一个 quickbattle_armed（training_run），这里认出来、保留。
         if not conn.state.pop("quickbattle_armed", False):
             conn.state.pop("quickbattle", None)
+        conn.state.pop(BS.FIGHT, None)
+        if conn.new_opening:                             # 归重写的战斗：开场由它推，这里只借旧实现开战时的记账
+            return None
         conn.push(R.C_BATTLE, uint32=[[SHOW_LOADING], []], sint32=[[1]], strings=[[]])
         return original(conn)
 
@@ -1099,6 +1106,8 @@ def add_save_keys(store, keys):
 
 class LegacyConn(GS.Conn):
     design = None                                    # install_role 设（新模块拼同步数据要用）
+    new_battle = frozenset()                         # 归重写的战斗的来源（start 按配置设）
+    new_opening = False                              # 正在替重写的战斗开战
     def __init__(self, addr, out):
         super().__init__(None, addr)                 # 只设属性、登记到 ACTIVE_CONNS（GM 触发要用），不 start
         say = lambda text: log.info("%s:%d %s", addr[0], addr[1], text)
@@ -1148,6 +1157,7 @@ class LegacyConn(GS.Conn):
             "team_roles": self._team_roles,
             "dungeon_mirror": self._dungeon_mirror,
             "dungeon_battle": self._dungeon_battle,
+            "battle_over": self._battle_over,
             "tower_battle": self._tower_battle,
             "tower_challenged": lambda: self._achv(("on_daily", TOWER_DAILY_KEY),),
             "raid_battle": self._raid_battle,
@@ -1200,6 +1210,7 @@ class LegacyConn(GS.Conn):
         except Exception:
             log.exception("续战拼不出来，放弃这一场")
             self.state.pop("in_battle", None)
+            self.state.pop(BS.FIGHT, None)
             LR.drop(self)
             return []
 
@@ -1370,7 +1381,8 @@ class LegacyConn(GS.Conn):
                      dungeon_floor_names=list(run["floors"]), dungeon_floor_name=run["floors"][run["floor"]])
 
     def _dungeon_battle(self, uid, spec):
-        """地城里碰到敌人：交给旧战斗开战（打赢后旧实现推 514 把这只怪从地图上抹掉），返回 True。
+        """地城里碰到敌人：交给旧战斗开战（打赢后旧实现推 514 把这只怪从地图上抹掉），返回 True；
+        来源换成了重写的战斗时旧实现只记账，返回我方名单、站位和上一场打完的状态，由 modules/battle 开场。
         不开、返回 False 的两种：正在打；这只怪这一层已经打死了（旧实现在结算时记进 dungeon_mob_done，514 要 1.5 秒后才推，
         客户端偶尔在这段时间对同一只怪再发一次交互——旧实现实机见过，再开就是白拿一场奖励），这时补推一次 514。"""
         import battle as B
@@ -1384,8 +1396,55 @@ class LegacyConn(GS.Conn):
             D.push_remove_interact(self, uid, D.KIND_MOB)
             return False
         state.update(dungeon_mob_uid=uid, dungeon_mob_floor=floor, battle_won=False)
+        if "dungeon" in self.new_battle:
+            return self._new_battle(spec)
         B.run_auto_battle(self, spec)
         return True
+
+    def _new_battle(self, spec):
+        import battle as B
+        condition = LR.condition(self)                                      # 开战会清掉账本，先取
+        self.new_opening = True
+        try:
+            B.run_auto_battle(self, spec)
+        finally:
+            self.new_opening = False
+        # 旧实现推开场时顺带做的每场重置：补摘上一场没摘掉的状态图标，清咏唱、状态、讨伐计数的标记
+        for uid, status in self.state.pop("status_stale", None) or ():
+            B._status_remove(self, uid, status)
+        B.clear_spelling(self)
+        for key in ("pstatus", "role_flags", "battle_kills_counted"):
+            self.state.pop(key, None)
+        self.state[RS.VIEW] = {"attrs": {}, "status": {}}
+        members = [(rid, B._unit_uid(self, order)) for order, rid in enumerate(B.battle_order_roles(self))]
+        first = len(B.player_starter_roles(self))
+        return {"starters": members[:first], "bench": members[first:], "condition": condition, "place": B.deployment_map(self)}
+
+    def _battle_over(self, battle):
+        """重写的战斗分出了胜负：血量写回旧实现的账本（下一场、地城里回血都看它），由它发奖励、计数。
+        返回 202 的字符串（要排在这一手的演出后面，由新战斗推）；别的它照常直接推。"""
+        import battle as B
+        everyone = [u for _, u in sorted(BS.members(battle).items())]
+        win = ST.winner(battle) == ST.PLAYER
+        hps = [u["hp"] for u in everyone]
+        self.state.update(role_hp=hps, role_hp_initial=hps, role_hp_max=[u["attrs"][ST.MAX_HP] for u in everyone], role_ep={i: u["ep"] for i, u in enumerate(everyone)},
+                          cp={i: u["cp"] for i, u in enumerate(everyone)}, battle_boss_acts=battle["turns"])
+        if not win:
+            self.state["battle_lost"] = True
+        end = []
+
+        def push(index, uint32=None, uint64=None, sint32=None, strings=None):
+            if index == C_BATTLE and uint32[0] == [END_BATTLE]:
+                end.append(strings[0])
+            else:
+                LegacyConn.push(self, index, uint32=uint32, uint64=uint64, sint32=sint32, strings=strings)
+
+        self.push = push
+        try:
+            B.push_end_battle(self, win)
+        finally:
+            del self.push                            # 回到类上的 push
+        return end[0]
 
     def _tower_battle(self, tower, quest, party, spec):
         """无限之塔开战（新模块已经扣了钥匙、回了 4097）：先接这一层的任务（客户端要先认识它，打赢后的完成推送才不会被丢；已完成的不重接），
