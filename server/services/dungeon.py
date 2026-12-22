@@ -56,7 +56,7 @@ MOB, SALVAGE, GATE, ENTRANCE, PLAYER, BREAK_BOX, ANCHOR = 1, 2, 3, 4, 5, 6, 7
 INTERACTIONS = {MOB: "battle", GATE: "open", ENTRANCE: "next", SALVAGE: "salvage", BREAK_BOX: "break"}
 ONCE = ("salvage", "break")                                              # 一局里每个只能用一次
 LOOT_KEYS = (RUN, "items", "item_slot_next", "currencies", "dungeon_bc_water")
-LOOT_READ = ("orbments", "backpack_buys")
+LOOT_READ = ("orbments", "backpack_buys", "ship_bonus")
 _cache = {}
 
 

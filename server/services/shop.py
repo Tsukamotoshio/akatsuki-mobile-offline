@@ -37,7 +37,7 @@ def has_shop(design, shop_id):
 
 def _fits_after(design, s, items, spend_items, equipped):
     """先扣费用物品再放新物品，占格数增加的包不超容量（在副本上试）。"""
-    trial = {"items": copy.deepcopy(s.get("items") or {}), "item_slot_next": int(s.get("item_slot_next") or 1), "backpack_buys": s.get("backpack_buys"),
+    trial = {"items": copy.deepcopy(s.get("items") or {}), "item_slot_next": int(s.get("item_slot_next") or 1), "backpack_buys": s.get("backpack_buys"), "ship_bonus": s.get("ship_bonus"),
              "orbments": s.get("orbments")}
     for i, a in spend_items.items():
         B.take(trial, i, a, equipped)

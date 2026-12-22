@@ -2,7 +2,7 @@
 推送和旧实现的连带动作（成就、等级同步、默认石英）由调用方做。modules/role 重新导出这些名字。
 
 原版规则：
-  - 角色栏：本体和複製体每只占一格，上限 = 50 + 已扩充数（role_max_extra）。满了不发，提示文本 83
+  - 角色栏：本体和複製体每只占一格，上限 = 50 + 已扩充数（role_max_extra）+ 飞行船的乗船人数（ship_bonus）。满了不发，提示文本 83
     （General 530 ShowMsg：u32 [530, 文本 id]，客户端 ShowConfirmMsg；PC 版没有这条，旧实现用的触发器 59990 是 PC 补丁，手游没有）。
     剧情固定加入的角色（story）不查栏位，免得卡主线（2026-11-01 用户定）。
   - 新获得的本体从干净状态开始：清掉同 uid 残留的等级、潜在力、运气、导力器、穿着的装备、锁定，和按角色记的装备强化。
@@ -20,13 +20,13 @@ BASE_MAX, EXTRA_MAX = 50, 950
 TEAM_SIZE = 4
 NEW, OWNED, FULL = "new", "owned", "full"
 # 发角色（grant / add_dupes）和连带的背包、货币会动的存档键：模块做工作副本时用
-GRANT_KEYS = ("items", "item_slot_next", "currencies", "backpack_buys", "orbments", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override",
+GRANT_KEYS = ("items", "item_slot_next", "currencies", "backpack_buys", "ship_bonus", "orbments", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override",
               "role_dupe_serial", "role_lv", "role_attr_bonus", "role_luck", "role_locked", "equip_items", "role_max_extra", "role_book", "equip_lv",
               "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub", "_orbment_dirty")
 
 
 def capacity(s):
-    return BASE_MAX + int(s.get("role_max_extra") or 0)
+    return BASE_MAX + int(s.get("role_max_extra") or 0) + int((s.get("ship_bonus") or {}).get("crew", 0))
 
 
 def slots_left(s):

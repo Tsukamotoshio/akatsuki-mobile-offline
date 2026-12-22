@@ -17,7 +17,7 @@ from . import currency as CUR
 from .kizuna_book import blocked as kizuna_blocked
 from . import role_growth as G
 from .role_data import RoleData, in_teams, instances
-from .role_instances import BASE_MAX, EXTRA_MAX, capacity, carry_over, consume, remember_groups, transform
+from .role_instances import EXTRA_MAX, capacity, carry_over, consume, remember_groups, transform
 from .role_training import Failed, release_gear
 
 PROTECTED = (201, 302, 1001)                       # 固定角色：按角色组算（换装、觉醒之后角色 id 变了，组不变）
@@ -72,8 +72,8 @@ def expand(s, times=1):
     times = int(times)
     if times < 1:
         raise Failed("次数不对")
-    if capacity(s) + EXPAND_STEP * times > BASE_MAX + EXTRA_MAX:
-        raise Failed("已经到上限 %d" % (BASE_MAX + EXTRA_MAX))
+    if int(s.get("role_max_extra") or 0) + EXPAND_STEP * times > EXTRA_MAX:
+        raise Failed("已经扩充到上限 %d" % EXTRA_MAX)
     paid, updates = CUR.spend(s, [(CUR.BC, EXPAND_COST_BC * times)])
     if not paid:
         raise Failed("BC 不够（要 %d）" % (EXPAND_COST_BC * times))

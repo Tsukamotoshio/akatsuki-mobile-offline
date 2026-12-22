@@ -152,7 +152,7 @@ def give(design, s, got, equipped=()):
             given["currency"][t] = CUR.get(s, t) - before
     for iid, n in sorted(got["items"].items()):
         trial = {"items": copy.deepcopy(s.get("items") or {}), "item_slot_next": int(s.get("item_slot_next") or 1),
-                 "backpack_buys": s.get("backpack_buys")}
+                 "backpack_buys": s.get("backpack_buys"), "ship_bonus": s.get("ship_bonus")}
         B.grant(trial, rules_, iid, n, True, None, equipped)
         if B.used(trial, B.BAG_DUNGEON, equipped) > max(B.capacity(s, B.BAG_DUNGEON), B.used(s, B.BAG_DUNGEON, equipped)):
             continue

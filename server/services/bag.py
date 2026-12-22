@@ -7,7 +7,7 @@ import json
 
 from . import currency as CUR
 
-CHANGE = 145                    # BackpackChange 推送的命令号
+CHANGE, EXTENDED = 145, 146     # 推送的命令号：背包变化、容量变化
 # BackpackRpcErrno（手游 dump）；应答 u32 参数 [0, 错误码]（客户端读第二个）
 OK, UNKNOW_BP, EMPTY_SLOT, NO_MORE_EXTEND, INVALID_CARRY, NO_ENOUGH_ITEM, ADD_ITEM_FAIL = 0, 10, 13, 19, 21, 23, 34
 NO_ENOUGH_CURR = 200
@@ -167,15 +167,16 @@ def used(s, bag, equipped=()):
     return sum(1 for rec in (s.get("items") or {}).values() if bag_of(rec, equipped) == bag)
 
 
-def capacity(s, bag, bonus=None):
+def capacity(s, bag):
+    """上限 = 基础 + 扩容买的 + 飞行船给的（ship_bonus，见 services/airship）。"""
     bought = int((s.get("backpack_buys") or {}).get(str(bag), 0))
-    return BASE_CAP[bag] + bought * BUY_STEP.get(bag, 0) + (bonus or {}).get(bag, 0)
+    return BASE_CAP[bag] + bought * BUY_STEP.get(bag, 0) + int((s.get("ship_bonus") or {}).get(str(bag), 0))
 
 
-def info_json(s, bonus=None, equipped=()):
+def info_json(s, equipped=()):
     """容量信息：BackpackType 1..8 各 [容量, 已用格数, 最多扩几次, 已扩几次]。"""
     buys = s.get("backpack_buys") or {}
-    return json.dumps([[capacity(s, t, bonus), used(s, t, equipped), BUY_LIMIT.get(t, 0), int(buys.get(str(t), 0))]
+    return json.dumps([[capacity(s, t), used(s, t, equipped), BUY_LIMIT.get(t, 0), int(buys.get(str(t), 0))]
                        for t in BASE_CAP], separators=(",", ":"))
 
 
@@ -299,6 +300,11 @@ def change_json(changes):
         for t in types:
             by_type.setdefault(str(t), {"sid": {}})["sid"][str(slot)] = _item_json(slot, iid, amount, attr)
     return json.dumps({"backpack_type": by_type}, ensure_ascii=False, separators=(",", ":"))
+
+
+def info_rpc(s, equipped=()):
+    """146 只推容量信息的参数（u32, u64, strs）。"""
+    return [[EXTENDED], [0, 1]], [[0]], [[info_json(s, equipped=equipped)]]
 
 
 def change_rpcs(s, changes, equipped=()):

@@ -16,7 +16,7 @@ from ..services.role_training import Failed
 log = logging.getLogger(__name__)
 INSERT, TAKE_OUT, STRENGTHEN = 1, 2, 3
 SAVE_KEYS = ("star_plates",)
-KEYS = ("items", "item_slot_next", "backpack_buys", "star_plates", "currencies", "orbments", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override")
+KEYS = ("items", "item_slot_next", "backpack_buys", "ship_bonus", "star_plates", "currencies", "orbments", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override")
 
 
 def register(router):

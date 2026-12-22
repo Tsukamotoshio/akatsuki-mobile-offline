@@ -1130,6 +1130,7 @@ def install_role(design):
     旧代码按模块名调这些函数，换掉模块属性就全换了。GM 工具的批量发角色（grant_roles_bulk）不动。"""
     LegacyConn.design = design
     import achv
+    import airship
     import handlers as H
     import player_data as PD
     import quests as Q
@@ -1195,6 +1196,8 @@ def install_role(design):
     PD.add_role_dupe = lambda conn, rid, count=1, uid=None: role.add_dupes(conn.state, int(rid), count, uid)
     PD.consume_role_instance = lambda conn, rid, uid: role.consume(conn.state, int(rid), str(uid or ""))
     PD.notify_role_full = notify_full
+    PD.role_capacity = lambda conn: role.capacity(conn.state)
+    airship.OLD_SAVE_RANK = 0                        # 新旧代码谁先建飞行船数据都一样
 
 
 def add_save_keys(store, keys):
@@ -1230,8 +1233,7 @@ class LegacyConn(GS.Conn):
         def capacity():
             # 客户端 MaxNumber = additional_number + max_number，MaxCapacity = additional_number + 200
             H._ensure_role_fit(self)                 # 旧档一次性迁移：栏位垫到装得下现有角色
-            return (H._ROLE_BASE_MAX + int(state.get("role_max_extra") or 0) - H._ROLE_CLIENT_ADDITIONAL,
-                    H._ROLE_CLIENT_ADDITIONAL)
+            return role_module.capacity(state) - H._ROLE_CLIENT_ADDITIONAL, H._ROLE_CLIENT_ADDITIONAL
 
         return {
             "role_extra": self._role_extra,
@@ -1272,6 +1274,7 @@ class LegacyConn(GS.Conn):
             "advanced": self._advanced,
             "disbanded": self._disbanded,
             "after_sync": self._push_star_plates,
+            "airship_counts": self._airship_counts,
             "training_enter": self._training_enter,
             "training_tutorial": self._training_tutorial,
             "training_prepare": self._training_prepare,
@@ -1601,14 +1604,14 @@ class LegacyConn(GS.Conn):
         return end[0]
 
     def _battle_reward(self):
-        """重写的战斗打赢了：发经验、货币（services/battle_reward），返回 202 的 Reward。公会、飞行船的加成还是旧实现算的。"""
+        """重写的战斗打赢了：发经验、货币（services/battle_reward），返回 202 的 Reward。公会的加成还是旧实现算的。"""
         import copy
         import random
         import achv
-        import airship_bonus
         import battle as B
         import currency
         import quests as Q
+        from .modules.airship import battle_bonus
         from .services import battle_reward as BR
         from .services.battle import damage
         from .services.rewards import Rewards
@@ -1617,8 +1620,9 @@ class LegacyConn(GS.Conn):
         lucky = sum(random.random() < guild["sepith_chance"] for wave in battle["waves"] for _ in wave["roles"])      # 公会セピス技術：每个敌人掷一次
         battle["sepith"] = battle.get("sepith", 0) + lucky * guild["sepith_amount"]
         exp, money = BR.earned(design, Rewards(design.table("giftbox"), design.table("itemdrop")), battle, damage.load()["gift_chance"], random)
-        exp, sepith = airship_bonus.apply_battle_bonus(self, int(exp * (1 + guild["exp_pct"] / 100)), {t: n for t, n in money.items() if t in BR.SEPITH})
-        money.update(sepith)
+        exp_pct, sepith_pct = battle_bonus(design, state)
+        exp = int(exp * (1 + guild["exp_pct"] / 100)) * (100 + exp_pct) // 100
+        money.update({t: n * (100 + sepith_pct) // 100 for t, n in money.items() if t in BR.SEPITH})
         work = {**state, "role_lv": copy.deepcopy(state.get("role_lv") or {})}
         levels = BR.level_up(design, work, battle, exp)
         out = BR.result_json(exp, money, levels)
@@ -1840,6 +1844,41 @@ class LegacyConn(GS.Conn):
             except Exception:
                 log.exception("成就计数失败：%s", key)
 
+    def _airship_counts(self, counts):
+        """飞行船做了什么（services/airship 的 counts）记进成就。"""
+        import achv
+        import quests as Q
+        try:
+            book = self.state.setdefault("achv_cum", {})
+            for key, n in counts.items():
+                if key == "rank":                                  # 9522「Rank3 を改装」：到过的最高等级
+                    book["cum_cabin_rank3"] = max(int(book.get("cum_cabin_rank3") or 0), n)
+                else:
+                    book[key] = int(book.get(key) or 0) + n
+            for _ in range(counts.get("cum_cabin_make", 0)):
+                achv.on_daily(self, "d_airship")
+            achv.sync_progress(self)
+        except Exception:
+            log.exception("飞行船的成就计数失败：%s", counts)
+        Q.persist(self)
+
+    def _ship_changed(self):
+        """旧代码让船员下船之后重算飞行船给的上限，变了就推背包容量和角色同步。"""
+        import handlers as H
+        from .ids import C_BACKPACK
+        from .modules.airship import limits
+        from .net.frame import MSG_RPC
+        from .net.rpc import Rpc, encode_rpcs
+        from .services import bag
+        bonus, before = limits(self.design, self.state), self.state.get("ship_bonus") or {}
+        if not bonus or bonus == before:
+            return
+        self.state["ship_bonus"] = bonus
+        u32, u64, strs = bag.info_rpc(self.state, bag.equipped_slots(self.state.get("orbments")))
+        self.out([(MSG_RPC, encode_rpcs([Rpc.make(C_BACKPACK, u32=u32, u64=u64, strs=strs)]))])
+        if bonus["crew"] != before.get("crew", 0):
+            H.push_role_sync(self)
+
     def _role_extra(self, rid, uid, data):
         """新模块拼好的 RoleData 上补旧实现管的字段：behavior（飞行船船员 / 编队状态），
         计算器「发送测试阵容」打开时的覆盖（等级、属性、满级战技；只改这次下发的数据）。"""
@@ -1879,6 +1918,7 @@ class LegacyConn(GS.Conn):
         drop = [u for u in uids if u not in busy]
         if drop:
             AS.drop_crew(self, drop)
+            self._ship_changed()
             Q.persist(self)
             log.info("船员下船：%s", ", ".join(drop))
 
@@ -1908,8 +1948,9 @@ class LegacyConn(GS.Conn):
         old = list(PD.deploy_ids(self)) + list(self.state.get("team_sub") or [])
         if not PD.save_team_order(self, raw):
             return None
-        Q.persist(self)
         airship.on_team_changed(self, old)           # 编进队的飞行船船员撤下
+        self._ship_changed()
+        Q.persist(self)
         try:
             achv.sync_tutorial(self)                 # 新人訓練「3人でチームを組む」按人数补授
         except Exception:

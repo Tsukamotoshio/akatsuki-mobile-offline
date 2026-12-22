@@ -186,7 +186,7 @@ def register(router, rng=None, rules=None):
         s = {"items": ctx.state("items", {})}                      # 这一手可能打赢、发了奖励，出完手才取工作副本
         _, changes = bag.take_slot(s, slot, 1, equipped)
         ctx.put("items", s["items"])
-        u32, u64, texts = bag.change_rpcs({**s, "backpack_buys": ctx.state("backpack_buys", {})}, changes, equipped)
+        u32, u64, texts = bag.change_rpcs({**s, "backpack_buys": ctx.state("backpack_buys", {}), "ship_bonus": ctx.session.get("ship_bonus")}, changes, equipped)
         ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=texts)
 
     @route("Spell")

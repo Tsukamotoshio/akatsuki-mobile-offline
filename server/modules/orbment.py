@@ -32,7 +32,8 @@ SAVE_KEYS = ()
 
 
 def _bag(ctx):
-    return {"items": ctx.state("items", {}), "item_slot_next": ctx.state("item_slot_next", 1)}
+    return {"items": ctx.state("items", {}), "item_slot_next": ctx.state("item_slot_next", 1),
+            **{key: ctx.session.get(key) for key in ("backpack_buys", "ship_bonus")}}
 
 
 def _role(ctx, uid):

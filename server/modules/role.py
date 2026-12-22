@@ -91,10 +91,10 @@ SAVE_KEYS = ("teams", "role_luck", "craft_extra", "role_book", "kizuna")
 TRAIN_KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus",
               "role_luck", "role_locked", "orbments", "equip_items", "items",
               "item_slot_next", "currencies", "craft_swap", "craft_extra", "role_book", "kizuna", "star_plates", "_orbment_dirty",
-              "backpack_buys", "deploy", "team_sub", "deploy_uids", "team_sub_uids")
+              "backpack_buys", "ship_bonus", "deploy", "team_sub", "deploy_uids", "team_sub_uids")
 # 觉醒还动：装备熟练度、装扮收藏、出战 / 替补名单里的角色 id（旧实现也读写这两个键，改的只是旧 id → 新 id）
 ADVANCE_KEYS = ("equip_lv", "equip_ovr", "avatar_unlock", "avatar_lv", "deploy", "team_sub")
-EXPAND_KEYS = ("currencies", "role_max_extra")
+EXPAND_KEYS = ("currencies", "role_max_extra", "ship_bonus")
 POWER_KEYS = ("avatar_lv", "kizuna", "role_max_extra", "star_plates")
 KIZUNA_KEYS = ("kizuna",)
 ROLE_KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override")        # 只读：认实例                  # 返还 / 继承还动：装扮等级、羁绊成员（3d 的存档键）

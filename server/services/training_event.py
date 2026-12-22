@@ -32,7 +32,7 @@ from .gacha_pools import QuestView
 
 SAVE_KEYS = ("training_cleared", "qb_entrance", "qb_purchase")
 KEYS = (*SAVE_KEYS, *EN.KEYS, "items", "item_slot_next", "currencies")
-READ = ("quests", "player_lv", "orbments", "backpack_buys", "achievements")             # backpack_buys：背包变化推送里算容量要读；achievements：扫荡要看评价星达成了没有
+READ = ("quests", "player_lv", "orbments", "backpack_buys", "ship_bonus", "achievements")             # backpack_buys：背包变化推送里算容量要读；achievements：扫荡要看评价星达成了没有
 RUSH_ITEM, RUSH_MAX = 98, 10                                              # TrainingEventRushDefine：自動訓練チケット（物品 98）每回 1 张，一次 1 – 10 回
 JST_HOURS, RESET_HOURS = 9, 6
 HISTORIC_BEFORE = "203001010000"                                           # 日期窗在这之前结束的关卡是「历史关卡」：设计包里改成靠 hidden 开关（design/training_event_open.py），由排期决定开不开

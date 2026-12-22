@@ -10,7 +10,7 @@
   - 新装备不滚随机词条（原作者的自创体系）。
 容量（BackpackType 顺序，82 / 145 的 info 串）：リュック 20（每次 +1、最多 20 次，PC wiki）、倉庫 150（每次 +5，手游 wiki）、
   キューブ 10（手游 wiki）；其余几个包没查到，沿用旧实现的 100。倉庫最多扩到 700（手游 wiki，BUY_LIMIT）。
-  扩容价格、步长客户端写死（70 BC，リュック +1 / 倉庫 +5）。飞行船的容量加成留了参数（bonus），第 8 组接上。
+  扩容价格、步长客户端写死（70 BC，リュック +1 / 倉庫 +5）。飞行船给的容量在 services/bag 里加。
   满了拿不到（原版文本 2000104）暂不在发放时强制（2026-11-04 用户同意）：旧代码的商店、邮件、奖励都不先查容量，
   现在限制会"扣了钱却拿不到"；那些模块迁过来、每处先查容量后再打开。移动（25）查目标空位，满了就不动。
 
@@ -28,12 +28,12 @@ from ..core.context import utf8_chunks
 from ..ids import C_BACKPACK, S_BACKPACK
 from ..services import currency as CUR
 from ..services.bag import *                                       # noqa: F401,F403（旧调用方按 backpack.X 用这些名字）
-from ..services.bag import (BC_TYPE, BUY_LIMIT, EMPTY_SLOT, NO_ENOUGH_CURR, NO_MORE_EXTEND, OK, Rules, change_rpcs, count,
+from ..services.bag import (BC_TYPE, BUY_LIMIT, EMPTY_SLOT, NO_ENOUGH_CURR, NO_MORE_EXTEND, OK, Rules, change_rpcs, count, info_rpc,
                             drop, equipped_slots, exchange, find, grant, info_json, key_iid, sell, sync_json, take, take_slot)
 from ..services.equipment import Wear
 from ..services.role_data import instances, sync_role_message
 
-SYNC, SYNC_REPLY, CHANGE, EXTENDED = 81, 82, 145, 146
+SYNC, SYNC_REPLY = 81, 82
 WEAR, WEAR_REPLY = 33, 34
 UNKNOWN, UNKNOW_ITEM = 1, 12
 SAVE_KEYS = ("equip_times_v1",)
@@ -85,7 +85,7 @@ def register(router):
 
     @router.route(S_BACKPACK, SYNC)
     def sync(ctx, rpc):
-        s = {"items": ctx.state("items", {}), "backpack_buys": ctx.state("backpack_buys", {})}
+        s = {"items": ctx.state("items", {}), "backpack_buys": ctx.state("backpack_buys", {}), "ship_bonus": ctx.session.get("ship_bonus")}
         equipped = equipped_slots(ctx.state("orbments"))
         info = info_json(s, equipped=equipped)
         chunks = utf8_chunks(sync_json(s, equipped))
@@ -94,7 +94,7 @@ def register(router):
 
     def state(ctx):
         return {"items": ctx.state("items", {}), "item_slot_next": ctx.state("item_slot_next", 1),
-                "backpack_buys": ctx.state("backpack_buys", {})}
+                "backpack_buys": ctx.state("backpack_buys", {}), "ship_bonus": ctx.state("ship_bonus", {})}
 
     def commit(ctx, s, changes):
         for k, v in s.items():
@@ -193,7 +193,8 @@ def register(router):
         ctx.put("backpack_buys", s["backpack_buys"])
         pay_out(ctx, currencies, updates)
         reply(ctx, rpc, BUY_CAPACITY_REPLY, OK)
-        ctx.send(C_BACKPACK, u32=[[EXTENDED], [0, 1]], u64=[[0]], strs=[[info_json(s, equipped=equipped_slots(ctx.state("orbments")))]])
+        u32, u64, strs = info_rpc(s, equipped_slots(ctx.state("orbments")))
+        ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
 
 
 def subscribe(events):

@@ -56,7 +56,7 @@ GUARD = (5323, 5342)                                 # 跟班常驻的减伤（�
 FASTER = 50                                          # 解除后 SPD 加 50%（自定）
 FIGHT_KEYS = (KEY, "currencies")
 CLAIM_KEYS = (KEY, "items", "item_slot_next")
-CLAIM_READ = ("orbments", "backpack_buys")
+CLAIM_READ = ("orbments", "backpack_buys", "ship_bonus")
 
 
 class Refused(Exception):

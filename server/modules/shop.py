@@ -31,7 +31,7 @@ OPEN, BUY, SELL_SEPITH, QUICK_BUY, BUY_AP, USE_AP_ITEM, AP_TIMES = 256, 257, 259
 QUICK_BUY_REPLY, BUY_AP_REPLY, USE_AP_ITEM_REPLY, AP_TIMES_REPLY = 517, 518, 519, 520
 ERROR, BUY_ERROR, OPEN_ERROR, SELL_SEPITH_ERROR, QUICK_BUY_ERROR, AP_ERROR = 65535, 2, 1, 4, 6, 7
 SAVE_KEYS = ("shop_sold", *AP.KEYS)
-KEYS = (*SAVE_KEYS, *EN.KEYS, "player_lv", "items", "item_slot_next", "currencies", "backpack_buys", "orbments", "roles_owned", "role_dupes", "role_base_gone",
+KEYS = (*SAVE_KEYS, *EN.KEYS, "player_lv", "items", "item_slot_next", "currencies", "backpack_buys", "ship_bonus", "orbments", "roles_owned", "role_dupes", "role_base_gone",
         "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus", "role_luck", "role_locked", "equip_items", "role_max_extra", "role_book",
         "equip_lv", "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub", "_orbment_dirty")
 

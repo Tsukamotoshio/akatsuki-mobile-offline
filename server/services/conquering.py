@@ -42,7 +42,7 @@ TOP = 12
 POWER = [0.4 + 0.075 * i for i in range(STAGES)]
 RESET_KEYS = (KEY, "currencies")
 CLAIM_KEYS = (KEY, "currencies", "items", "item_slot_next")
-CLAIM_READ = ("orbments", "backpack_buys")
+CLAIM_READ = ("orbments", "backpack_buys", "ship_bonus")
 ATTRS = {"hp": 2, "str": 6, "def": 7, "ats": 8, "adf": 9, "spd": 10}
 
 
