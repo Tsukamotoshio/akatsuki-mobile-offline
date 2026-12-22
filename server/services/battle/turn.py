@@ -101,7 +101,7 @@ class Turn:
             self.battle["turns"] += 1
             self.battle["ready"] = True
             if self.battle["turns"] == 1:                          # 常驻加成：客户端开场时只有自己算的能力值
-                self.before = {o: (u["raw"], ST.NO_FLAGS, 0) for o, u in self.battle["units"].items()}
+                self.before = {o: (u.get("table", u["raw"]), ST.NO_FLAGS, 0) for o, u in self.battle["units"].items()}
                 self._sync()
                 for order, u in self.battle["units"].items():
                     if more := u["traits"].get(M.ITEM_RANGE):

@@ -3,7 +3,7 @@
 battle：{"units": {Order: 单位}, "line": 行动顺序（timeline.py）}
 单位：{"order", "side"（player / enemy）, "uid", "role", "lv", "attrs"（RoleAttribute → 值）, "element", "size"（1 占 3×3）, "atk"（普攻的技能）, "skills"（会的其他技能）, "passives"（带着的常驻加成，见 passive.py）, "counter"（反击的技能）, "opening" / "traits"（主石英的效果，见 master.py）, "triggers"（触发效果，见 trigger.py；开战时加上被动的）, "acted"（过了自己的几手）, "hp", "ep", "cp", "pos": [x, y], "spelling"（咏唱中：{"skill", "point" 或 "target", "ally", "fallen"}，否则 None；
   ally：对自己人用，fallen：能选倒下的单位，如复活魔法），
-  "raw" / "bare" / "status" / "resist"：没有状态时的能力值、百分比增减按它算的基础值、身上的状态、抗性，见 status.py；"rates"：客户端现在按哪些延迟率算，见 modifier.rates}
+  "raw" / "bare" / "status" / "resist"：没有状态时的能力值、百分比增减按它算的基础值、身上的状态、抗性，见 status.py；"table"：敌人按角色表算的能力值，关卡规则改过的和 raw 不一样，客户端开场只知道这个；"rates"：客户端现在按哪些延迟率算，见 modifier.rates}
 Order：我方先发从 0 起，替补只占号不进场，敌人接在替补后面。
 """
 import copy

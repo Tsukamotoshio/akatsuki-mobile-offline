@@ -1,4 +1,4 @@
-"""开战时的敌人编成：地城里碰到地图上的敌人（6c），训练活动的关卡（stage_battles.json，W4c）。纯函数。
+"""开战时的敌人编成：地城里碰到地图上的敌人（6c），训练活动的关卡（stage_battles.json）和剧情（story_battles.json，键是触发器）（W4c）。纯函数。
 
 编成按数据定，不写在代码里：
   - rules/dungeon_battles.json（入库，按攻略 wiki 配）：{"groups": {mob_group: {"enemies": [[角色, 只数], …], "lv": 等级}}}；
@@ -15,6 +15,7 @@ from .battle.damage import ADF, DEF
 
 RULES_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules", "dungeon_battles.json")
 STAGES = os.path.join(os.path.dirname(RULES_PATH), "stage_battles.json")
+STORY = os.path.join(os.path.dirname(RULES_PATH), "story_battles.json")
 _cache = {}
 
 
@@ -43,6 +44,13 @@ def waves(design, group, uid, configured, placeholders, scene):
         out.append(one)
         group = (design.row("mob_group", group) or {}).get("_nextMobGroup")
     return out
+
+
+def story(design, trigger, group, scene, configured):
+    """剧情触发器开的战斗；没配的返回 None。"hp"：敌人的血量不按角色表算，是这么多。"""
+    entry = configured.get(str(trigger))
+    one = entry and spec(design, group, "story-%d" % trigger, {str(group): entry}, {}, scene)
+    return one and {**one, "trigger_id": trigger, "source": "story", "hp": entry.get("hp", 0)}
 
 
 def stage_rules(text):

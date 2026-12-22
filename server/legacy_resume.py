@@ -127,7 +127,7 @@ def fight_units(conn, fight):
     for order, u in sorted(BS.members(fight).items()):
         ours = u["side"] == ST.PLAYER
         base = PD.battle_role_def(conn, u["role"], u["uid"]) if ours else {"id": u["role"], "uid": u["uid"], "level": u["lv"], "attribute": RS.MOB_DEFAULTS}
-        changed = {str(a): v for a, v in u["attrs"].items() if v != u["raw"].get(a)}
+        changed = {str(a): v for a, v in u["attrs"].items() if v != u.get("table", u["raw"]).get(a)}
         base = {**base, "attribute": {**(base.get("attribute") or {}), **changed}, "item_range": u["traits"].get(M.ITEM_RANGE, 0), "retreat_rate": M.retreat(u)}
         out.append(RS.unit(conn.state, order, base, RS.PLAYER if ours else RS.ENEMY, order in there, u["hp"], ep=u["ep"], cp=u["cp"],
                            max_hp=u["attrs"][ST.MAX_HP], max_ep=u["attrs"][ST.MAX_EP], spelling=u["spelling"], flags=STATUS.flags(u),

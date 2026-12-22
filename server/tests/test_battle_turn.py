@@ -383,6 +383,7 @@ def test_resume_leaves_fallen_enemies_out_and_fallen_allies_in(monkeypatch):
     foes = [u for u in fight["units"].values() if u["side"] == S.ENEMY]
     team[0]["hp"] = foes[0]["hp"] = 0
     foes[-1]["spelling"] = {"skill": ART, "target": 0, "ally": False, "fallen": False}
+    foes[-1]["table"] = {**foes[-1]["raw"], S.MAX_HP: 5}                                    # 血量被关卡规则改过
     team[0]["rates"] = {M.TARRY + 23: 50, M.CAST + 3: 180}
     team[-1]["spelling"] = {"skill": FIELD_ART, "point": [3, 4], "ally": False, "fallen": False}
     monkeypatch.setitem(sys.modules, "player_data", SimpleNamespace(battle_role_def=lambda conn, rid, uid: {"id": rid, "uid": uid, "level": 1}))
@@ -392,6 +393,7 @@ def test_resume_leaves_fallen_enemies_out_and_fallen_allies_in(monkeypatch):
     assert shown == {u["uid"] for u in fight["units"].values()} - {foes[0]["uid"]}
     assert (units[0]["skill_tarry_change"], units[0]["spelling_tarry_change"]) == ({"23": 50}, {"3": 180})
     assert units[0]["attribute"]["1"] == 0 and units[0]["attribute"]["2"] == team[0]["attrs"][S.MAX_HP]
+    assert units[foes[-1]["order"]]["attribute"][str(S.MAX_HP)] == foes[-1]["raw"][S.MAX_HP]
     aims = [units[u["order"]]["spelling_info"] for u in (foes[-1], team[-1])]
     assert [(a["skill_id"], a["target_battle_order"], a["target_point"]) for a in aims] == [(ART, 1, None), (FIELD_ART, 0, {"x": 3, "y": 4})]
 
@@ -750,9 +752,50 @@ def test_the_source_of_a_battle_decides_which_battle_runs_it(monkeypatch):
     assert old[2:] == [ours] and conn.state["quiet"] is True               # 旧实现照旧记账，不推开场
     assert opened == [(ours, {})]                                          # 不在地城里：上一场剩的血不带过来
     conn.opener = lambda spec, side: False
-    conn.state.update(in_battle=True, battle_mobs=ours, quickbattle={"te": 1})
+    conn.state.update(in_battle=True, battle_mobs=ours, quickbattle={"te": 1}, story_battle_trigger=60102)
     start(conn, ours)
-    assert not {"in_battle", "battle_mobs", "quickbattle"} & set(conn.state)
+    assert not {"in_battle", "battle_mobs", "quickbattle", "story_battle_trigger"} & set(conn.state)
+
+
+def test_the_client_is_told_what_the_stage_changed_on_the_first_turn():
+    world = World(3)
+    order, foe = next((o, u) for o, u in world.fight["units"].items() if u["side"] == S.ENEMY)
+    foe["table"] = {**foe["raw"], S.MAX_HP: foe["raw"][S.MAX_HP] + 500}
+    world.client.fight(auto=2)
+    told = [m[2] for m in world.client.log if m[:2] == ("S", 224) and m[2][0] == order][:2]
+    assert [ints[1:] for ints in told] == [[S.MAX_HP, foe["raw"][S.MAX_HP]], [S.MAX_HP - 1, foe["raw"][S.MAX_HP]]]
+
+
+def test_a_story_battle_goes_to_the_new_battle_only_with_a_lineup(monkeypatch):
+    from server import legacy_bridge as LB
+    old, run = [], []
+    monkeypatch.setitem(sys.modules, "battle", SimpleNamespace(start_trigger_battle=lambda *args: old.append(args[1:]), run_auto_battle=lambda c, spec: run.append(spec), BATTLE_SCENE_ID=1))
+    monkeypatch.setitem(sys.modules, "event_dungeon", SimpleNamespace(sepith_battle_scene=lambda instance: 20 if instance == 103 else None))
+    monkeypatch.setattr(LB.DB, "rules", lambda path: dict.fromkeys(("60007", "60151"), {"enemies": [[5, 2]], "lv": 9, "hp": 30}))
+    quests = SimpleNamespace(Q151_BATTLE=60151, _qstate=lambda c: c.quests, _q151_start_battle=lambda c: "旧")
+    monkeypatch.setitem(sys.modules, "quests", quests)
+    role = {"_spd": 1, "_hp": 2, "_commonAtk": 6}
+    conn = SimpleNamespace(state={}, quests={}, new_battle={"story"}, design=SimpleNamespace(row=lambda table, rid: role if table == "role" else {"_deployment": 2, "_aBattleMobGroup": 1619, "_aBattleScene": 202}))
+    LB.install_story()
+    start = sys.modules["battle"].start_trigger_battle
+    start(conn, 129, 221, 60007), start(conn, 23571, 208, 200001)
+    [spec] = run
+    assert (spec["roles"], spec["lv"], spec["group"], spec["scene"], spec["trigger_id"], spec["source"], spec["hp"]) == ([5, 5], 9, 129, 221, 60007, "story", 30)
+    assert old == [(23571, 208, 200001, None)] and not conn.state
+    conn.state.update(dungeon_instance=103, dungeon_floor_idx=0)
+    start(conn, 129, 221, 60007)
+    assert run[1]["scene"] == 20 and conn.state["story_battle_in_dungeon"]
+    conn.state.clear()
+    assert quests._q151_start_battle(conn) and (run[2]["trigger_id"], run[2]["group"], run[2]["scene"]) == (60151, 1619, 202)
+    for busy in ("in_battle", "story_battle_clearing"):
+        conn.state[busy] = True
+        assert quests._q151_start_battle(conn)
+        conn.state.clear()
+    conn.quests["151"] = {"check_fired": 2}
+    assert quests._q151_start_battle(conn) and len(run) == 3
+    conn.new_battle = {"dungeon"}
+    start(conn, 129, 221, 60007)
+    assert len(run) == 3 and len(old) == 2 and quests._q151_start_battle(conn) == "旧"
 
 
 def test_winning_a_wave_opens_the_next_one_with_what_is_left(monkeypatch):
@@ -808,10 +851,11 @@ def test_stage_rules_change_the_enemies(monkeypatch):
     monkeypatch.setattr(BS.passive, "of_mob", lambda *args: [])
     monkeypatch.setattr(BS.ST, "resistance", lambda *args: {})
     place = {"0": {"position": {"x": 1, "y": 1}}}
-    [plain], [hard] = BS.mobs(Table(), [5], ["a"], 1, place, 0), BS.mobs(Table(), [5], ["a"], 1, place, 0, 50, 4, 9)
+    [plain], [hard] = BS.mobs(Table(), [5], ["a"], 1, place, 0), BS.mobs(Table(), [5], ["a"], 1, place, 0, 50, 4, 9, 30)
     assert not plain["triggers"] and [plain["attrs"][50 + i] for i in range(1, 8)] == [100, 100, 100, 150, 100, 100, 100]
     assert [hard["attrs"][50 + i] for i in range(1, 8)] == [50, 50, 50, 150, 50, 50, 50]
     assert (hard["attrs"][7], hard["attrs"][9], plain["attrs"][9]) == (30, 80, 40) and hard["triggers"][0]["chance"] == 50
+    assert hard["hp"] == hard["attrs"][S.MAX_HP] == 30 and hard["table"] == plain["attrs"]
     [(_, add)] = hard["triggers"][0]["gives"]
     assert hard["triggers"][0]["when"] == TR.STRIKE and set(add["cases"]) == set(M.SHIELDS)
 
@@ -827,7 +871,7 @@ def test_the_session_opens_the_battle_with_what_the_source_and_the_enemy_group_s
         def row(self, table, rid):
             return {"_plusCpPlayer": 0, "_plusCpEnemy": 0, "_combatState": rid} if table == "mob_group" else super().row(table, rid)
     monkeypatch.setattr(BS, "heroes", lambda *args: given.append(args[6]) or ours)
-    monkeypatch.setattr(BS, "mobs", lambda *args: hard.append(args[6]) or foes)
+    monkeypatch.setattr(BS, "mobs", lambda *args: hard.append((args[6], args[9])) or foes)
     monkeypatch.setattr(BS, "settle", lambda design, place, roles, first: place)
     monkeypatch.setattr(module.bonus, "pool", lambda *args: POOL)
     for name in ("RoleData", "Heroes", "Crafts"):
@@ -845,7 +889,7 @@ def test_the_session_opens_the_battle_with_what_the_source_and_the_enemy_group_s
     assert fight["units"][fight["line"][0][0]]["side"] == S.ENEMY and (fight["info"]["deployment"], fight["info"]["trigger_id"]) == (2, 77)
     later = {**spec, "group": 2, "trigger_id": 0}
     given.clear(), hard.clear(), state.clear()
-    assert s.open_battle({**spec, "next": [later], "pierce": 2, "odds": 50, "continue": False}, {**side, "places": side["places"] * 2})
+    assert s.open_battle({**spec, "next": [later], "pierce": 2, "odds": 50, "hp": 30, "continue": False}, {**side, "places": side["places"] * 2})
     fight = state[module.FIGHT]
     assert (fight["info"]["now_wave"], fight["info"]["max_wave"], fight["info"]["has_next"], fight["info"]["continue"]) == (1, 2, True, False)
     fight["again"] = 2
@@ -853,7 +897,7 @@ def test_the_session_opens_the_battle_with_what_the_source_and_the_enemy_group_s
     module.follow(ctx, fight)
     fight = ctx.state(module.FIGHT)
     assert (fight["info"]["now_wave"], fight["info"]["has_next"], fight["info"]["continue"], fight["info"]["mob_group_id"]) == (2, False, False, 2)
-    assert hard == [0, 50] and fight["waiting"] and "again" not in fight                    # 第二战起无视护盾；续战次数重新数
+    assert hard == [(0, 30), (50, 30)] and fight["waiting"] and "again" not in fight                    # 第二战起无视护盾；续战次数重新数
     monkeypatch.setattr(BS, "heroes", None)
     state.clear()
     sent[1:] = []

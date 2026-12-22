@@ -121,6 +121,7 @@ def start(design, skip_tutorials=False, new_battle=()):
     install_orbment(design)
     install_dungeon_floors()
     install_new_battle()
+    install_story()
     if skip_tutorials:
         install_tutorial_skip(design)
     GS._backup_save("startup")
@@ -809,10 +810,40 @@ def install_new_battle():
         if conn.new_opening or not mobs or mobs.get("source") not in conn.new_battle:
             return run(conn, mobs)
         if not conn.opener(mobs, conn._new_battle(mobs)):            # 没开成：别留在「战斗中」，不然以后都开不了战
-            for key in ("in_battle", "battle_mobs", "quickbattle"):
+            for key in ("in_battle", "battle_mobs", "quickbattle", "story_battle_trigger", "story_battle_in_dungeon"):
                 conn.state.pop(key, None)
 
     B.run_auto_battle = run_auto_battle
+
+
+def install_story():
+    """剧情触发器开的战斗：编成在 rules/story_battles.json；没配的（无限之塔也从这里开）、配置里剧情还归旧战斗的，由旧实现开。"""
+    import battle as B
+    import event_dungeon as ED
+    import quests as Q
+    start, manhunt = B.start_trigger_battle, Q._q151_start_battle
+
+    def start_trigger_battle(conn, mob_group, scene, trigger_id=0, count=None):
+        room = ED.sepith_battle_scene(conn.state.get("dungeon_instance"))              # セピス探索地里固定用那一层的背景
+        spec = "story" in conn.new_battle and DB.story(conn.design, int(trigger_id), int(mob_group), room or scene or B.BATTLE_SCENE_ID, DB.rules(DB.STORY))
+        if not spec:
+            return start(conn, mob_group, scene, trigger_id, count)
+        if conn.state.get("in_battle"):                                                # 触发之后隔了 0.2 秒才到这里，可能已经开了
+            return None
+        if conn.state.get("dungeon_floor_idx") is not None:
+            conn.state["story_battle_in_dungeon"] = True                               # 结算时不推回城，客户端自己切回楼层
+        return B.run_auto_battle(conn, spec)
+
+    def q151(conn):
+        """任务 151 的手配魔獣：旧实现写死编成、直接推开场，这里按触发器开。返回 True 是这个事件处理了。"""
+        if "story" not in conn.new_battle:
+            return manhunt(conn)
+        if (Q._qstate(conn).get("151") or {}).get("check_fired") != 2 and not conn.state.get("story_battle_clearing"):       # 打赢过、正在收尾的不再开
+            row = conn.design.row("trigger", Q.Q151_BATTLE)
+            start_trigger_battle(conn, row["_aBattleMobGroup"], row["_aBattleScene"], Q.Q151_BATTLE)
+        return True
+
+    B.start_trigger_battle, Q._q151_start_battle = start_trigger_battle, q151
 
 
 def install_retreat():

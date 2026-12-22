@@ -48,16 +48,19 @@ def heroes(design, builder, sheet, session, members, condition, cp, place, first
     return out
 
 
-def mobs(design, roles, uids, lv, place, first, pierce=0, only=0, tough=0):
-    """pierce：无视我方护盾的概率；only：别的属性打过来的有效率都是 RESIST（自定，和表里有耐性的敌人一样）；tough：这一项防御乘 TOUGH（自定）。关卡说明里的规则，见 services/dungeon_battle.stage_rules。"""
+def mobs(design, roles, uids, lv, place, first, pierce=0, only=0, tough=0, hp=0):
+    """pierce：无视我方护盾的概率；only：别的属性打过来的有效率都是 RESIST（自定，和表里有耐性的敌人一样）；tough：这一项防御乘 TOUGH（自定）；hp：血量固定是这么多。关卡说明里的规则，见 services/dungeon_battle.stage_rules。"""
     out = []
     for order, (rid, uid) in enumerate(zip(roles, uids), first):
         row = design.row("role", rid)
         attrs = mob.attrs(row, lv, design.row("element_effect", row["_elementEffect"]))
+        table = dict(attrs)
         attrs.update({ELEMENT + i: RESIST for i in range(1, 8) if only and i != only})
         attrs.update({tough: attrs[tough] * TOUGH} if tough else {})
+        attrs.update({S.MAX_HP: hp} if hp else {})
         out.append(S.unit(S.ENEMY, uid, rid, lv, attrs, _cell(place, order), element=row["_element"], size=row["_size"], atk=row["_commonAtk"], skills=K.of_mob(design, row), passives=passive.of_mob(design, row), counter=row["_counter"],
                           resist=ST.resistance(design, row)))
+        out[-1]["table"] = table                                    # 客户端按角色表自己算的，不一样的由第一手的 224 补
         out[-1]["triggers"] += [Q.make(Q.STRIKE, [(Q.ME, {"case": M.PIERCING, "cases": list(M.SHIELDS)})], chance=pierce)] if pierce else []
     return out
 

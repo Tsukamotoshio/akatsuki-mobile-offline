@@ -67,7 +67,7 @@ def prepare(ctx, waves, places, n, side):
                             Crafts(design), ctx.legacy["craft_data"]())
     place = start.settle(design, place, spec["roles"], len(everyone))
     pierce = spec.get("odds", 100) if 0 < spec.get("pierce", 0) <= n + 1 else 0
-    enemies = start.mobs(design, spec["roles"], spec["uids"], spec["lv"], place, len(everyone), pierce, spec.get("only", 0), spec.get("tough", 0))
+    enemies = start.mobs(design, spec["roles"], spec["uids"], spec["lv"], place, len(everyone), pierce, spec.get("only", 0), spec.get("tough", 0), spec.get("hp", 0))
     battle = start.create(everyone[:first], everyone[first:], enemies, design.row("mob_group", spec["group"]), spec, place, n + 1, len(waves))
     battle["waves"], battle["places"] = waves, places
     rules = damage.load()
