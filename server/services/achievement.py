@@ -50,6 +50,13 @@ WEEKLY_RAID = {9230: "w_raid", 9232: "w_raid", 9234: "w_raid", 9235: "w_raid_dam
                9238: "w_raid_damage", 9239: "w_raid_damage"}
 
 
+# 旧实现算的其余进度，门槛是 PC 表的。週間、月間的和 POWER 里的手游改过，按手游表的 _checkCount；PERIOD_NEED 是表和说明文本对不上的，按文本。
+# 其余的旧门槛和手游的说明文本一致（_checkCount 反而有几条填错，如 3443「罠を50回」是 1000），不动。
+WEEK, MONTH = 2, 3                      # _achvExpire
+POWER = (9508, 9536)                    # 「チーム総戦力 1800P / 6000P」；9508 在 PC 是用复活药
+PERIOD_NEED = {9322: 50}
+
+
 class Refused(Exception):
     pass
 
@@ -69,6 +76,20 @@ def daily_progress(design, counts):
             done = sum(1 for i, (cur, n) in prog.items() if i in DAILY_COUNTERS and cur >= n and (rows.get(i) or {}).get("_achvParent") in groups)
             prog[meta] = (done, need[meta])
     return prog
+
+
+def on_mobile(design, prog):
+    """旧实现的进度 {成就: (当前, 门槛)} 换成手游的门槛；手游没有的成就去掉。"""
+    rows, out = design.table("achievement"), {}
+    for i, (cur, need) in prog.items():
+        if i not in rows:
+            continue
+        if i in POWER:
+            cur = prog[POWER[1]][0]
+        if i in POWER or rows[i].get("_achvExpire") in (WEEK, MONTH):
+            need = PERIOD_NEED.get(i) or rows[i]["_checkCount"]
+        out[i] = (cur, need)
+    return out
 
 
 def weekly_raid_progress(design, counts):

@@ -10,9 +10,8 @@
 maintitle 3、titlelevel 3 的行的 _param。条目表用手游自己的 booktabs（旧实现用 PC 导出的映射，
 手游 1723 条里有 51 条 PC 没有）。
 
-15 项计数（COUNTERS，顺序 = CombatRecordData 字段序）全部留了位置：现在有玩法在记的是
-累積 / 一般 / 勝利 / ダンジョン / S-Break（旧实现的战斗、副本在调）和武術大会两项（旧竞技场在调）；
-其余几项（強行突破、ボス、奇襲、先制、回避反撃、アーツ解除）等重写战斗时由那边调 count；
+15 项计数（COUNTERS，顺序 = CombatRecordData 字段序）：战斗的由桥在开战、胜利时记（累積、一般、強行突破、先制、奇襲被害、
+勝利、ボス撃破），战斗中的（S-Break、回避反撃、アーツ解除）按每个请求记；ダンジョン由副本记，武術大会两项由旧竞技场记；「奇襲攻撃」没有来源。
 最高排名不是累加的（客户端 AddData 对第 15 项非 0 就直接覆盖），用 best_rank，等重写竞技场时调
 （旧竞技场现在直接写 combat_stats["arena_rank"]）。
 
@@ -33,6 +32,7 @@ SYNC_MEET, SYNC_WATCH, SYNC_COMBAT = 256, 257, 258
 MEET_LIST, WATCH_LIST, MEET_CHANGED, WATCH_CHANGED, COMBAT_ALL, COMBAT_PART = 512, 513, 514, 515, 516, 517
 COUNTERS = ("total", "common", "breach", "victory", "dungeon", "boss", "ambush", "initiative",
             "enemy_ambush", "sbreak", "evade", "disarm", "arena", "arena_wins", "arena_rank")
+BOSS = 2                                            # mob_group._mobClass（客户端 DungeonUnitMobClass.Epic）
 
 
 def entries(design):
@@ -56,6 +56,13 @@ def count(stats, deltas):
         stats[k] = int(stats.get(k) or 0) + n
         arr[COUNTERS.index(k)] += n
     return [([[COMBAT_PART], []], [[_dumps(arr)]])] if any(arr) else []
+
+
+def opening(group):
+    """开战时记哪几项：mob_group._combatState（客户端 EnCombatState）1 Raid 强行突破、2 先制、3 被奇襲，强行突破以外的算一般战斗。
+    「奇襲攻撃」没有对上的状态，不记。"""
+    state = group.get("_combatState")
+    return {"breach": 1} if state == 1 else {"common": 1, **({2: {"initiative": 1}, 3: {"enemy_ambush": 1}}.get(state) or {})}
 
 
 def best_rank(stats, rank):

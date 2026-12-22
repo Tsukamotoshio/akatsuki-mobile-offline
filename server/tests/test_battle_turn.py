@@ -4,6 +4,7 @@ import json
 import os
 import random
 import sys
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
@@ -170,7 +171,7 @@ class World:
         self.fight["bonus"] = [BONUS.roll(POOL, rng) for _ in self.fight["bonus"]]
         P.opening(self.fight, lambda sid: K.load(Design(), sid), RULES, rng)
         self.router, self.rng, self.over, self.opened = Router(), rng, [], False
-        self.used, self.pushed, self.agains, self.quit = [], [], [], []
+        self.counts, self.seen, self.pushed, self.agains, self.quit = Counter(), [], [], [], []
         module.register(self.router, rng=rng, rules=RULES)
         self.known = known = {o: {u["atk"], u["counter"], *u["skills"], *(row["_param1"] for row in ITEMS.values())} for o, u in self.fight["units"].items()}
         self.client = Client(self, [(u["raw"][S.MAX_HP], u["raw"][S.SPD]) for u in ours[:team]], bench,
@@ -200,7 +201,7 @@ class World:
             assert self.over and cmd in (107, 115)                 # 打完以后归旧实现
             return [(209, [], [])] if cmd == 107 else []
         before = {o: (u["pos"], u["attrs"][11]) for o, u in (self.fight or {"units": {}})["units"].items()}
-        out = self.router.dispatch(Ctx(None, self.session, design=Design(), legacy={"battle_over": self._settle, "battle_item": self.used.append, "battle_again": self.agains.append, "battle_quit": self.quit.append}), rpc)
+        out = self.router.dispatch(Ctx(None, self.session, design=Design(), legacy={"battle_over": self._settle, "battle_count": lambda counts, seen: (self.counts.update(counts), self.seen.extend(seen)), "battle_again": self.agains.append, "battle_quit": self.quit.append}), rpc)
         self.pushed += [m for m in out if m.index == C_BACKPACK]
         self.money = [m for m in out if m.index == C_CURRENCY]
         out = [m for m in out if m.index not in (C_BACKPACK, C_CURRENCY)]
@@ -449,7 +450,7 @@ def test_an_item_heals_and_one_is_taken():
     world, me = ready_world()
     out, me = use(world, me)
     assert out[0][0] == 203 and out[-1][0] == 226 and me["hp"] > 1
-    assert world.session["items"]["500"]["a"] == 2 and len(world.pushed) == 1 and world.used == [{E.GAIN_HP}]
+    assert world.session["items"]["500"]["a"] == 2 and len(world.pushed) == 1 and not world.counts
     assert json.loads(out[0][2][0]) == dict(zip("xy", me["pos"]))      # 够得着就不走
 
 
@@ -475,7 +476,7 @@ def test_an_item_that_does_nothing_is_answered_but_not_taken(spoil):
     before = json.dumps(bag)
     out, me = use(world, me, slot=101 if spoil == "slot" else None)
     assert [m[0] for m in out if m[0] in (203, 225, 226)] == [203, 225, 226] and me["hp"] == 1
-    assert json.dumps(bag) == before and not world.pushed and not world.used
+    assert json.dumps(bag) == before and not world.pushed and not world.counts
 
 
 def test_a_winning_item_does_not_undo_the_rewards():
@@ -589,7 +590,7 @@ def test_the_item_quartz_heals_more_and_may_keep_the_item():
     _, me = use(plain, me)
     world, us = ready_world(**{M.ITEM_HEAL: 50, M.ITEM_KEPT: 100})
     _, us = use(world, us)
-    assert us["hp"] > me["hp"] and not world.pushed and world.session["items"]["500"]["a"] == 3 and world.used
+    assert us["hp"] > me["hp"] and not world.pushed and world.session["items"]["500"]["a"] == 3
     world, us = ready_world(**{M.ITEM_KEPT: 100})                   # 只管回復アイテム
     use(world, us, iid=505)
     assert world.pushed
@@ -614,6 +615,57 @@ def test_using_an_item_fires_only_what_names_items():
     me["triggers"] = [TR.make(TR.USE, [(TR.ME, Q._add(E.GAIN_CP, 1, n))], kinds=kinds) for kinds, n in (([TR.ITEM], 7), ([K.CRAFT], 50))]
     _, me = use(world, me)
     assert me["cp"] == 7
+
+
+def test_what_happened_is_counted():
+    """赢了的场次敌人都倒下过；解析过的敌人单独报。"""
+    total, won = Counter(), 0
+    for seed in range(20):
+        world = World(seed)
+        foes = sum(u["side"] == S.ENEMY for u in world.fight["units"].values())
+        if world.client.fight(auto=1 + seed % 2, sbreak=world.sbreak):
+            won += 1
+            assert world.counts["kill"] >= foes
+        total.update(world.counts)
+    assert won and all(total[key] for key in ("arts", "ko", "counter"))
+    world, me = ready_world()
+    foe = next(u for u in world.fight["units"].values() if u["side"] == S.ENEMY)
+    use(world, me, 504, target=foe)
+    assert world.seen == [foe["role"]] and not world.counts
+    world, me = ready_world()
+    me["cp"] = 100
+    assert world(108, [me["order"] + 1], [])[0][0] == 210 and world.counts == {"sbreak": 1}
+    world(108, [me["order"] + 1], [])
+    assert world.counts == {"sbreak": 1}                           # 重发的不再算
+
+
+def test_breaking_an_enemy_cast_and_curing_are_counted():
+    fight = World(3).fight
+    act = turn.Turn(fight, lambda sid: K.load(Design(), sid), RULES, random.Random(1), lambda *m: None, None)
+    us, foe = (next(u for u in fight["units"].values() if u["side"] == side) for side in (S.PLAYER, S.ENEMY))
+    for me, unit in ((foe, us), (us, foe), (foe, foe)):
+        out = {}
+        act._broken(me, unit, out)
+        assert out == {"cancel_spell": True}
+    assert act.tally["dispel"] == 1                                # 自己人被打断的、敌人自己打断的不算
+    for me, unit in ((foe, us), (us, foe)):
+        act._inflict(me, unit, act.skill(ADDING + E.OBSERVE), {"status": []})
+    assert act.seen == [foe["role"]]                               # 敌人解析我方的不登记
+    for unit in (us, foe):
+        unit.update(cp=200, hp=unit["attrs"][S.MAX_HP])
+        act._strike(unit, [], act.skill(SCRAFT), unit["pos"], unit["pos"])
+    assert act.tally["scraft"] == 1                                # 敌人放的不算
+
+
+def test_counts_reach_the_achievements_and_the_combat_record(monkeypatch):
+    from server.legacy_bridge import LegacyConn
+    conn, week, book, synced = LegacyConn.__new__(LegacyConn), {"w_kill": 5}, [], []
+    conn.state = {"achv_cum": {"cum_arts": 2}}
+    monkeypatch.setitem(sys.modules, "achv", SimpleNamespace(_period=lambda c, kind: {"counts": week}, sync_progress=synced.append))
+    monkeypatch.setitem(sys.modules, "battlestats", SimpleNamespace(bump=lambda c, key, n: book.append((key, n)), watch_role=lambda c, role: book.append(role)))
+    conn._battle_count({"scraft": 1, "sbreak": 1, "arts": 1, "kill": 3, "ko": 2, "dispel": 1, "cure": 1, "counter": 2}, [100113])
+    assert conn.state["achv_cum"] == {"cum_arts": 3, "cum_scraft": 1, "cum_dispel": 1, "cum_ko": 2, "cum_medic": 1}
+    assert week == {"w_kill": 8, "w_scraft": 1} and book == [("sbreak", 1), ("evade", 2), ("disarm", 1), 100113] and len(synced) == 1
 
 
 # ---- 和旧实现的交接 ----

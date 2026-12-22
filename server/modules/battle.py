@@ -117,7 +117,10 @@ def register(router, rng=None, rules=None):
                 if not when(ctx.session):                          # 重复的、迟到的
                     log.info("没有在打，不管 %s", name)
                     return
-                fn(ctx, moves(ctx, ctx.state(FIGHT)), rpc.s32[0] if rpc.s32 else [], [json.loads(s) for s in rpc.strs[0]] if rpc.strs else [])
+                act = moves(ctx, ctx.state(FIGHT))
+                fn(ctx, act, rpc.s32[0] if rpc.s32 else [], [json.loads(s) for s in rpc.strs[0]] if rpc.strs else [])
+                if act.seen or any(act.tally.values()):
+                    ctx.legacy["battle_count"]({key: n for key, n in act.tally.items() if n}, act.seen)
             handler.__qualname__ = "battle." + name
             return fn
         return wrap
@@ -177,7 +180,7 @@ def register(router, rng=None, rules=None):
             log.warning("道具 %d 不在リュック的格子 %d 里，这次不生效", iid, slot)
         done, kept = act.use([int(o) - 1 for o in targets], item if held else {**item, "adds": []}, (at["x"], at["y"]))
         if done:
-            ctx.legacy["battle_item"]({a["case"] for a in item["adds"]})
+            act.tally["cure"] += any(a.get("cures") for a in item["adds"])
         if not done or kept:
             return
         s = {"items": ctx.state("items", {})}                      # 这一手可能打赢、发了奖励，出完手才取工作副本

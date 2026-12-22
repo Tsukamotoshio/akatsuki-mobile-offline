@@ -68,7 +68,7 @@ def whole(waves):
     if len(waves) == 1:
         return waves[0]
     lists = ("roles", "uids", "hps")
-    return {**waves[0], **{key: [x for one in waves for x in one[key]] for key in lists}}
+    return {**waves[0], **{key: [x for one in waves for x in one[key]] for key in lists}, "cls": max(one["cls"] for one in waves)}
 
 
 def spec(design, group, uid, configured, placeholders, scene):

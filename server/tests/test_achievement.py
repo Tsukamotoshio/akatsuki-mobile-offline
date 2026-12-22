@@ -180,7 +180,7 @@ def test_the_bridge_turns_the_mobile_table_into_the_metadata_the_legacy_counting
     fake = types.ModuleType("achv")
     fake.WEEKLY_ALL_IDS = frozenset({9210})
     fake.DAILY_ALL_IDS = frozenset({9122, 9158, 9999})                      # 旧实现（PC 版）的日間 id
-    fake.progress_map = lambda conn: {9122: (3, 10), 9999: (1, 1), 3001: (1, 2)}
+    fake.progress_map = lambda conn: {9122: (3, 10), 9999: (1, 1), 2: (1, 2)}
     fake._daily = lambda conn: {"counts": {"d_tower": 6}}
     fake._period = lambda conn, kind: {}
     monkeypatch.setitem(sys.modules, "achv", fake)
@@ -188,12 +188,20 @@ def test_the_bridge_turns_the_mobile_table_into_the_metadata_the_legacy_counting
     try:
         LBR.install_achievement(D)
         assert fake.DAILY_ALL_IDS == {9122}
-        assert fake.progress_map(None) == {3001: (1, 2), 9122: (6, 5)}      # 旧的日間进度换成手游表的
+        assert fake.progress_map(None) == {2: (1, 2), 9122: (6, 5)}      # 旧的日間进度换成手游表的
     finally:
         del TABLES["achievement"][9122]
     meta = fake._load_meta()
     assert meta["rewards"]["1"] == [1, 16, 500] and meta["points"] == {"1": 10, "2": 5} and "5" not in meta["rewards"] and meta["rewards"]["10"] == [7, 777, 1]
     assert set(meta["rewarded_ids"]) == {1, 2, 3, 6, 7, 8, 9, 10, 12}
+
+
+def test_other_progress_takes_the_mobile_needs():
+    rows = {9210: {"_achvExpire": 2, "_checkCount": 30}, 9322: {"_achvExpire": 3, "_checkCount": 40}, 3443: {"_achvExpire": 0, "_checkCount": 1000},
+            9508: {"_achvExpire": 0, "_checkCount": 1800}, 9536: {"_achvExpire": 0, "_checkCount": 6000}}
+    table = type("Table", (), {"table": lambda self, name: rows})()
+    prog = {9210: (3, 100), 9322: (1, 40), 3443: (2, 50), 9508: (1, 1), 9536: (900, 3200), 4006: (6, 6)}
+    assert A.on_mobile(table, prog) == {9210: (3, 30), 9322: (1, 50), 3443: (2, 50), 9508: (900, 1800), 9536: (900, 6000)}
 
 
 def test_daily_progress_uses_the_mobile_ids_and_check_counts():

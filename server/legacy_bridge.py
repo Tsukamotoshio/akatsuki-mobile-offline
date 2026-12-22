@@ -26,7 +26,6 @@ from .services.craft import apply_extra                               # noqa: E4
 from .services import dungeon as DG                                   # noqa: E402
 from .services import dungeon_battle as DB                             # noqa: E402
 from .services import resume as RS                                    # noqa: E402
-from .services.battle import effect as E                             # noqa: E402
 from .services.battle import start as BS                              # noqa: E402
 from .services.battle import state as ST                              # noqa: E402
 from .services.battle.turn import END_BATTLE                          # noqa: E402
@@ -718,14 +717,14 @@ def install_notification():
 def install_achievement(design):
     """旧实现的成就计数（授予、进度、通知）读奖励、分数、通知文案、门槛的元数据：从 PC 表导出的 achv_meta.json 换成手游表
     （两边有 284 处奖励对不上）。达成的判定（progress_map、各处 bump / grant）还是旧实现的，
-    只有日間成就和週間レイドバトル的进度换成手游表的（services/achievement：旧实现的日間表是 PC 版的，几个 id 在手游上是别的成就）。"""
+    日間成就、週間レイドバトル的进度和週間、月間的门槛换成手游表的（services/achievement：旧实现的表是 PC 版的，几个 id 在手游上是别的成就）。"""
     import achv as A
     rows = design.table("achievement")
-    from .services.achievement import WEEKLY_RAID, daily_ids, daily_progress, reward_of, weekly_raid_progress
+    from .services.achievement import WEEKLY_RAID, daily_ids, daily_progress, on_mobile, reward_of, weekly_raid_progress
     legacy_daily, progress = A.DAILY_ALL_IDS, A.progress_map
 
     def progress_map(conn):
-        prog = {k: v for k, v in progress(conn).items() if k not in legacy_daily}
+        prog = on_mobile(design, {k: v for k, v in progress(conn).items() if k not in legacy_daily})
         prog.update(daily_progress(design, A._daily(conn).get("counts") or {}))
         prog.update(weekly_raid_progress(design, A._period(conn, "week").get("counts") or {}))
         return prog
@@ -743,7 +742,7 @@ def install_achievement(design):
 
 
 def install_monster_book(design):
-    """旧实现的战斗、副本、竞技场还在调 legacy/battlestats.py（开战、胜利、アナライズ、各项计数）：换成新实现。
+    """旧实现的开战、胜利、副本和桥（_battle_count）调的是 legacy/battlestats.py：换成新实现。
     和旧实现一样不在这里落盘（战斗流程自己会存）。登录时的旧档迁移（backfill、migrate_book_ids）在 LegacyConn.after_login 里照做。"""
     import battlestats as BS
     from .ids import C_MONSTER_BOOK
@@ -754,8 +753,11 @@ def install_monster_book(design):
         for u32, strs in pushes:
             conn.push(C_MONSTER_BOOK, uint32=u32, strings=strs)
 
+    def mobs(conn):
+        return conn.state.get("battle_mobs") or {}
+
     def roles(conn):
-        return [int(r) for r in (conn.state.get("battle_mobs") or {}).get("roles") or []]
+        return [int(r) for r in mobs(conn).get("roles") or []]
 
     def watch_role(conn, rid, push_now=True):
         rid = int(rid or 0)
@@ -766,11 +768,10 @@ def install_monster_book(design):
         return rid
 
     BS.bump = lambda conn, key, n=1: push(conn, N.count(BS.stats(conn), {key: int(n)}))
-    BS.sbreak = lambda conn: push(conn, N.count(BS.stats(conn), {"sbreak": 1}))
     BS.dungeon_clear = lambda conn: push(conn, N.count(BS.stats(conn), {"dungeon": 1}))
-    BS.battle_start = lambda conn: push(conn, N.count(BS.stats(conn), {"total": 1, "common": 1})
+    BS.battle_start = lambda conn: push(conn, N.count(BS.stats(conn), {"total": 1, **N.opening(design.row("mob_group", mobs(conn).get("group")) or {})})
                                         + N.meet(BS.book(conn), known, roles(conn)))
-    BS.battle_win = lambda conn: push(conn, N.count(BS.stats(conn), {"victory": 1}))
+    BS.battle_win = lambda conn: push(conn, N.count(BS.stats(conn), {"victory": 1, "boss": int((mobs(conn).get("cls") or 0) >= N.BOSS)}))
     BS.watch_role = watch_role
     BS.record_payload = lambda conn: N.record(BS.stats(conn))
 
@@ -1260,7 +1261,7 @@ class LegacyConn(GS.Conn):
             "dungeon_mirror": self._dungeon_mirror,
             "dungeon_battle": self._dungeon_battle,
             "battle_over": self._battle_over,
-            "battle_item": self._battle_item,
+            "battle_count": self._battle_count,
             "battle_again": self._battle_again,
             "battle_quit": self._battle_quit,
             "tower_battle": self._tower_battle,
@@ -1518,11 +1519,29 @@ class LegacyConn(GS.Conn):
         self.state["battle_mobs"] = booked
         return {"starters": members[:first], "bench": members[first:], "condition": condition, **(side or {}), "places": places}
 
-    def _battle_item(self, cases):
-        """重写的战斗里用了道具：9508「セラスの薬を使用」、3441「模範的メディック」的计数。cases：道具有哪些效果。"""
-        kind = "revive" if E.REVIVE in cases else "hp" if E.GAIN_HP in cases else ""
-        if kind:
-            self._achv(("on_battle_item", kind))
+    def _battle_count(self, counts, seen):
+        """战斗里发生的事（services/battle/turn.py 的 tally，"cure" 是用了解除异常状态的药）记进成就和戦闘手帳。
+        seen：解析过的敌人，图鉴里登记，战斗中的情报面板也看它。这时奖励可能已经发了，出错只记日志。"""
+        import achv
+        import battlestats
+        try:
+            total, week = self.state.setdefault("achv_cum", {}), achv._period(self, "week")["counts"]
+            for book, keys in ((total, {"scraft": "cum_scraft", "arts": "cum_arts", "dispel": "cum_dispel", "ko": "cum_ko", "cure": "cum_medic"}),
+                               (week, {"scraft": "w_scraft", "kill": "w_kill"})):
+                for what, key in keys.items():
+                    if n := counts.get(what):
+                        book[key] = int(book.get(key) or 0) + n
+            achv.sync_progress(self)
+        except Exception:
+            log.exception("战斗的成就计数失败：%s", counts)
+        try:
+            for what, key in (("sbreak", "sbreak"), ("counter", "evade"), ("dispel", "disarm")):
+                if n := counts.get(what):
+                    battlestats.bump(self, key, n)
+            for role in seen:
+                battlestats.watch_role(self, role)
+        except Exception:
+            log.exception("戦闘手帳的计数失败：%s %s", counts, seen)
 
     def _battle_again(self, times):
         """重写的战斗续战：收回败北时记的账。"""

@@ -49,3 +49,7 @@ def test_battle_registration():
     assert N.record(stats)[:2] == [1, 1]
     assert N.best_rank(stats, 5) == [([[517], []], [["[0,0,0,0,0,0,0,0,0,0,0,0,0,0,5]"]])]
     assert N.best_rank(stats, 8) == [] and N.best_rank(stats, 3) and stats["arena_rank"] == 3
+
+
+def test_how_a_battle_opened_decides_what_is_counted():
+    assert [N.opening({"_combatState": n}) for n in (4, 0, 1, 2, 3)] == [{"common": 1}, {"common": 1}, {"breach": 1}, {"common": 1, "initiative": 1}, {"common": 1, "enemy_ambush": 1}]

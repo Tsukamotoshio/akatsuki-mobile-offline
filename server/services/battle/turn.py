@@ -4,6 +4,7 @@
 """
 import json
 import logging
+from collections import Counter
 
 from ..resume import spelling_info
 from . import ai
@@ -84,6 +85,8 @@ class Turn:
         self.before = {o: (u["attrs"], ST.flags(u), M.retreat(u)) for o, u in battle["units"].items()}      # 客户端现在的能力值和标志
         self.revived, self.delayed, self.floats = [], [], []       # 这一手扶起来的、推迟或提前的 Order；另外演的跳字 [(单位, attackees_info 的一项)]
         self.notes, self.fresh, self.given = [], [], []            # 这一手的状态池消息；这一手加上的状态，其中不是续期的
+        self.tally = Counter()                                     # 这个请求里发生了几次，给手帳和成就：scraft、arts、sbreak、counter、dispel（打断敌人咏唱）、ko（自己人倒下）、kill
+        self.seen = []                                             # 解析了哪些敌人（角色 id）
         self.slain = {}                                            # {倒下的 Order: 打倒他的人}
         self.expired = set()                                       # 这一手到期、收回的 (Order, 状态)
         self.combo = 0                                             # 这次触发的追加伤害打出了几下
@@ -174,6 +177,7 @@ class Turn:
         if ok:
             unit["spelling"] = None                                # 客户端这时会收掉它的法术区域
             T.interrupt(self.battle["line"], order)
+            self.tally["sbreak"] += self.battle.get("sbreak") != order         # 重复的只算一次
             self.battle["sbreak"] = order
         self.send(SBREAK, [int(ok)], [])
 
@@ -295,6 +299,9 @@ class Turn:
         shown, struck, extra = self._land(me, targets, skill, boost, edge, sure=Q.kind(skill) == Q.ITEM)
         if away := [u for u in targets if self._hostile(me, u) and not shown[str(u["order"])]["is_hit"]]:
             self._fire(me, Q.MISS, skill, away, extra=extra)
+        if ready and me["side"] == S.PLAYER:
+            self.tally["scraft"] += K.is_scraft(skill)
+            self.tally["arts"] += Q.kind(skill) == K.ART
         if ready:
             self._fire(me, Q.USE, skill, [u for u in targets if self._hostile(me, u) and shown[str(u["order"])]["is_hit"]], extra=extra)
         if not edge.get(M.FIRM):
@@ -372,6 +379,7 @@ class Turn:
                 last[str(order)] = last.get(str(order), []) + changes
             if able and me["hp"] > 0:
                 shown, _, own = self._land(foe, [me], skill, 1, self._edge(foe, skill), sure=True)
+                self.tally["counter"] += foe["side"] == S.PLAYER
                 scenes.append(self._scene(foe, skill, me["pos"], [me], shown, own, updates(), False))
         return scenes
 
@@ -475,7 +483,7 @@ class Turn:
             casting = unit["spelling"]
             out["status"] += self._attach(unit, add, me["order"])
             if casting and not unit["spelling"]:
-                out["cancel_spell"] = True
+                self._broken(me, unit, out)
         if unit["hp"] <= 0:
             self.slain.setdefault(unit["order"], me)
 
@@ -574,6 +582,8 @@ class Turn:
             case = add["case"]
             if case == E.OBSERVE:
                 out["show_mob_info"] = True
+                if foe["side"] == S.ENEMY:
+                    self.seen.append(foe["role"])
             elif case in E.DELAYS and not out.get("is_delay"):
                 self._delay(foe, out, skill, self._lands(add, foe))
             elif case == E.FIXED or not add["harmful"] or foe["hp"] <= 0 or not self._lands(add, foe):
@@ -587,7 +597,12 @@ class Turn:
             else:
                 out["status"] += self._attach(foe, add, me["order"])
         if casting and not foe["spelling"]:
-            out["cancel_spell"] = True
+            self._broken(me, foe, out)
+
+    def _broken(self, me, unit, out):
+        """me 打断了 unit 的咏唱。"""
+        out["cancel_spell"] = True
+        self.tally["dispel"] += (me["side"], unit["side"]) == (S.PLAYER, S.ENEMY)
 
     def _heal(self, me, ally, skill, edge):
         """回复、强化一个自己人。倒下的要有复活效果才起来，没有就不动。"""
@@ -752,7 +767,10 @@ class Turn:
             T.push(battle["line"], [order], late)
         battle["ko"] = battle.get("ko", False) or any(u["side"] == S.PLAYER and u["hp"] <= 0 for u in battle["units"].values())
         cut = [u["order"] for u in battle["units"].values() if u["hp"] <= 0 and u["spelling"]]
-        for caster in S.retarget(battle, S.bury(battle)):
+        down = S.bury(battle)
+        for order in down:
+            self.tally["ko" if battle["units"][order]["side"] == S.PLAYER else "kill"] += 1
+        for caster in S.retarget(battle, down):
             self.send(RETARGET, [caster["order"]], [dump(spelling_info(caster["spelling"]))])
         for order in cut:                                          # 倒下不会让客户端收掉法术区域，复活后会接着发动
             self.send(RETARGET, [order], [dump(None)])
