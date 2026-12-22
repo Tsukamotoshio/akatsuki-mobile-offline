@@ -9,6 +9,9 @@
 """
 import json
 import os
+import re
+
+from .battle.damage import ADF, DEF
 
 RULES_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules", "dungeon_battles.json")
 STAGES = os.path.join(os.path.dirname(RULES_PATH), "stage_battles.json")
@@ -31,6 +34,33 @@ def lineup(group, configured, placeholders):
         return [int(role) for role, n in entry["enemies"] for _ in range(int(n))], int(entry.get("lv") or 1)
     role = placeholders.get(str(group))
     return ([int(role)], 1) if role else ([], 0)
+
+
+def waves(design, group, uid, configured, placeholders, scene):
+    """连续战：这一组和接在后面的（mob_group._nextMobGroup）各一份 spec，没有下一战的就一份。"""
+    out = []
+    while group and (one := spec(design, group, "%s.%d" % (uid, len(out) + 1) if out else uid, configured, placeholders, scene)):
+        out.append(one)
+        group = (design.row("mob_group", group) or {}).get("_nextMobGroup")
+    return out
+
+
+def stage_rules(text):
+    """关卡说明里写的规则，并进 spec。"continue"：能不能续战；"pierce"：敌人从第几战起无视我方的护盾，0 不无视；"odds"：无视的概率；"only"：只有这个属性（1–7）打得动，0 没有这条；"tough"：耐物理还是魔法（RoleAttribute 的防御项），0 没有这条。"""
+    ignores = re.search(r"(第二試合|[2２]回目)?の?戦闘(?:中|にて).*(?:シールド状態|ダメージ無効系のバフ)を無視", text)
+    odds = re.search(r"(\d+)[%％]の確率で味方の防御または反射を無視", text)
+    only = re.search(r"(.)属性以外の属性に耐性", text)
+    tough = re.search(r"(物理|魔法)ダメージに耐性", text)
+    return {"continue": not re.search(r"BCで復活できません|BCによる復活機能は使用できません", text), "pierce": 2 if ignores and ignores[1] else int(bool(ignores or odds)),
+            "odds": int(odds[1]) if odds else 100, "only": "無地水火風時空幻".index(only[1]) if only else 0, "tough": {"物理": DEF, "魔法": ADF}[tough[1]] if tough else 0}
+
+
+def whole(waves):
+    """几战合成一份：旧实现记账、发奖励用，敌人是全部的。"""
+    if len(waves) == 1:
+        return waves[0]
+    lists = ("roles", "uids", "spds", "hps", "atk_list")
+    return {**waves[0], **{key: [x for one in waves for x in one[key]] for key in lists}}
 
 
 def spec(design, group, uid, configured, placeholders, scene):

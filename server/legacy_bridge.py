@@ -1350,10 +1350,11 @@ class LegacyConn(GS.Conn):
         if row["_type"] == 1:
             action = D.trigger(trigger) or {}
             group = int(action.get("_aBattleMobGroup") or 0) if trigger else int(row["_action"])
-            spec = DB.spec(self.design, group, "stage-%d" % row["_id"], DB.rules(DB.STAGES), {}, action.get("_aBattleScene") or B.BATTLE_SCENE_ID)
+            first, *later = DB.waves(self.design, group, "stage-%d" % row["_id"], DB.rules(DB.STAGES), {}, action.get("_aBattleScene") or B.BATTLE_SCENE_ID)
+            said = (self.design.row("text_jp", row["_newDesc"]) or {}).get("_text") or ""
             self.state["quickbattle_armed"] = True                          # 告诉 push_start_battle：这场是这一关自己的，别清 quickbattle
             try:
-                B.run_auto_battle(self, dict(spec, trigger_id=trigger, source="training"))
+                B.run_auto_battle(self, {**first, "next": later, "trigger_id": trigger, "source": "training", **DB.stage_rules(said)})
             finally:
                 self.state.pop("quickbattle_armed", None)
             return
@@ -1464,12 +1465,14 @@ class LegacyConn(GS.Conn):
         return bool(state.get("in_battle"))
 
     def _new_battle(self, spec):
-        """替重写的战斗开战：旧实现照旧记账、不推开场。返回我方名单、站位和上一场打完的状态（只有地城里才接着上一场）。"""
+        """替重写的战斗开战：旧实现照旧记账、不推开场。返回我方名单、每一战的站位和上一场打完的状态（只有地城里才接着上一场）。
+        连续战旧实现只记一场，敌人是几战合起来的，打完最后一战一起发奖励。"""
         import battle as B
         condition = LR.condition(self) if self.state.get("dungeon_instance") else {}        # 开战会清掉账本，先取
+        waves = [spec, *spec.get("next", ())]
         self.new_opening = True
         try:
-            B.run_auto_battle(self, spec)
+            B.run_auto_battle(self, DB.whole(waves))
         finally:
             self.new_opening = False
         # 旧实现推开场时顺带做的每场重置：补摘上一场没摘掉的状态图标，清咏唱、状态、讨伐计数的标记
@@ -1481,7 +1484,12 @@ class LegacyConn(GS.Conn):
         self.state[RS.VIEW] = {"attrs": {}, "status": {}}
         members = [(rid, B._unit_uid(self, order)) for order, rid in enumerate(B.battle_order_roles(self))]
         first = len(B.player_starter_roles(self))
-        return {"starters": members[:first], "bench": members[first:], "condition": condition, "place": B.deployment_map(self)}
+        booked, places = self.state["battle_mobs"], []
+        for one in waves:                                                   # 站位按这一战的敌人排
+            self.state["battle_mobs"] = one
+            places.append(B.deployment_map(self))
+        self.state["battle_mobs"] = booked
+        return {"starters": members[:first], "bench": members[first:], "condition": condition, "places": places}
 
     def _battle_item(self, cases):
         """重写的战斗里用了道具：9508「セラスの薬を使用」、3441「模範的メディック」的计数。cases：道具有哪些效果。"""

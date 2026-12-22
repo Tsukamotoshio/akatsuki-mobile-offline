@@ -604,8 +604,9 @@ def test_a_stage_battle_takes_its_lineup_from_the_stage_file(monkeypatch):
         monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(trigger=lambda tid: {"_aBattleMobGroup": 71, "_aBattleScene": 118} if tid else None))
     monkeypatch.setitem(sys.modules, "battle", types.SimpleNamespace(BATTLE_SCENE_ID=1, run_auto_battle=lambda conn, spec: ran.append((spec, conn.state.get("quickbattle_armed")))))
     monkeypatch.setattr(LB.DB, "rules", lambda path: {"70": {"enemies": [[5, 2]], "lv": 9}, "71": {"enemies": [[5, 1]], "lv": 3}} if path == LB.DB.STAGES else {})
-    TABLES["training_event"].update({41: row(41, _type=1, _action=70), 42: row(42, _type=1, _trigger=900, _action=0)})
-    TABLES["role"], TABLES["mob_group"] = {5: {"_spd": 10, "_hp": 30, "_commonAtk": 6}}, {70: {"_mobClass": 2, "_deployment": 3}, 71: {"_deployment": 0, "_combatState": 3}}
+    TABLES["training_event"].update({41: row(41, _type=1, _action=70, _newDesc=5), 42: row(42, _type=1, _trigger=900, _action=0, _newDesc=0)})
+    TABLES["text_jp"] = {5: {"_text": "※このバトルはBCで復活できません"}}
+    TABLES["role"], TABLES["mob_group"] = {5: {"_spd": 10, "_hp": 30, "_commonAtk": 6}}, {70: {"_mobClass": 2, "_deployment": 3, "_nextMobGroup": 71}, 71: {"_deployment": 0, "_combatState": 3}}
     conn = LB.LegacyConn.__new__(LB.LegacyConn)
     conn.state, conn.design = {}, D
     conn._training_run(41)
@@ -614,4 +615,5 @@ def test_a_stage_battle_takes_its_lineup_from_the_stage_file(monkeypatch):
     assert (plain["roles"], plain["uids"], plain["lv"], plain["group"], plain["cls"], plain["scene"]) == ([5, 5], ["stage-41", "stage-41-1"], 9, 70, 2, 1)
     assert plain["source"] == "training" and plain["trigger_id"] == 0 and armed and "quickbattle_armed" not in conn.state
     assert (triggered["group"], triggered["scene"], triggered["trigger_id"]) == (71, 118, 900)
+    assert [one["group"] for one in plain["next"]] == [71] and triggered["next"] == [] and (plain["continue"], triggered["continue"]) == (False, True)
     assert (plain["deployment"], triggered["deployment"]) == (3, 1)

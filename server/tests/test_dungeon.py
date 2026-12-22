@@ -16,6 +16,7 @@ from server.modules import dungeon as N                            # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import dungeon as DG                          # noqa: E402
 from server.services import dungeon_battle as DB                   # noqa: E402
+from server.services.battle import ground                          # noqa: E402
 from server.services import bag as B                               # noqa: E402
 from server.services import dungeon_loot as DL                     # noqa: E402
 from server.services import energy as EN                           # noqa: E402
@@ -397,3 +398,40 @@ def test_next_floor_replaces_the_anchor_chests(monkeypatch):
     assert len(s["dungeon_run"]["dynamic"]) == 2
     _, nxt = call(s, 2, (10400155, 4, 51, 41))
     assert json.loads(nxt.strs[0][0])["6"] == [] and s["dungeon_run"]["dynamic"] == []          # 头目层不刷
+
+
+def test_waves_follow_the_next_group_and_are_booked_as_one():
+    TABLES["mob_group"].update({901: {"_nextMobGroup": 902}, 902: {"_nextMobGroup": 0}})
+    lineups = {"901": {"enemies": [[100108, 1]], "lv": 3}, "902": {"enemies": [[100108, 2]], "lv": 5}}
+    first, second = DB.waves(D, 901, "s", lineups, {}, 7)
+    assert (first["uids"], first["lv"], second["uids"], second["lv"], second["group"]) == (["s"], 3, ["s.2", "s.2-1"], 5, 902)
+    both = DB.whole([first, second])
+    assert both["roles"] == [100108] * 3 and both["uids"] == ["s", "s.2", "s.2-1"] and (both["group"], both["lv"]) == (901, 3) and first["uids"] == ["s"]
+    assert DB.waves(D, 555, "s", lineups, {}, 7) == []
+
+
+@pytest.mark.parametrize("text, said", [
+    ("戦闘相手：クロエ", {}),
+    ("※このバトルはBCで復活できません", {"continue": False}),
+    ("※この戦闘はBCによる復活機能は使用できません。\n※第二試合の戦闘中は、敵はプレイヤーキャラクターが使用したシールド状態を無視します。", {"continue": False, "pierce": 2}),
+    ("※２回目の戦闘にて、敵は味方に所持してるダメージ無効系のバフを無視します。", {"pierce": 2}),
+    ("※2回目の戦闘にて、敵は味方に付与されているダメージ無効系のバフを無視します。", {"pierce": 2}),
+    ("※戦闘にて、敵は味方に所持してるダメージ無効系のバフを無視します。", {"pierce": 1}),
+    ("※風属性以外の属性に耐性があります", {"only": 4}),
+    ("敵は物理ダメージに耐性を持ち\n敵が攻撃する際に、50％の確率で味方の防御または反射を無視する！", {"pierce": 1, "odds": 50, "tough": 7}),
+    ("敵は魔法ダメージに耐性を持ち", {"tough": 9}),
+])
+def test_rules_written_in_the_stage_text(text, said):
+    assert DB.stage_rules(text) == {"continue": True, "pierce": 0, "odds": 100, "only": 0, "tough": 0, **said}
+
+
+SPOTS = [(7, 4), (9, 5), (11, 8), (5, 7), (3, 5), (13, 3)]
+
+
+@pytest.mark.parametrize("sizes", [(0, 0, 1), (0, 0, 1, 1), (1, 1), (1, 1, 1, 0, 0, 0), (0,) * 6])
+def test_enemies_do_not_stand_on_each_other(sizes):
+    ours = [(8, 10), (8, 7), (9, 9), (7, 8)]
+    out = ground.spread(SPOTS[:len(sizes)], sizes, ours)
+    cells = [c for at, size in zip(out, sizes) for c in ground.body(at, size)]
+    assert len(set(cells)) == len(cells) and not set(cells) & {*ours, *ground.CAMP} and all(0 <= v < ground.SIDE for c in cells for v in c)
+    assert out == SPOTS if not any(sizes) else out[sizes.index(1)] == (7, 4)              # 占 3×3 的站第一格

@@ -72,7 +72,7 @@ def condition(conn):
     import battle as B
     state = conn.state
     if fight := BS.running(state):
-        return {u["uid"]: {RS.HP: max(1, u["hp"]), RS.EP: u["ep"], RS.CP: u["cp"]} for u in BS.members(fight).values() if u["side"] == ST.PLAYER}
+        return BS.condition(fight)
     hps, eps, cps = state.get("role_hp") or [], _int_keys(state.get("role_ep")), _int_keys(state.get("cp"))
     out = {}
     if not hps:

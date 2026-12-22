@@ -287,7 +287,7 @@ class Client:
             if self.turns >= limit:
                 raise Hang("%d 回合还没打完" % limit)
         self.send(107)
-        if self.log[-1][:2] != ("S", END_REWARD):
+        if ("S", END_REWARD) != next(m[:2] for m in self.log[self.log.index(("C", 107, [])) + 1:]):      # 连续战的下一战跟在后面
             raise Hang("107 之后没有收到 209")
         return self.win
 

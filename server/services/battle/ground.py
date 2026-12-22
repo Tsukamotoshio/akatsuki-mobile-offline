@@ -4,12 +4,29 @@
 单位：state.unit；pos 是中心格，size 1 的占 3×3。
 """
 SIDE = 17                                                          # 战场 17×17
+CAMP = {(x, y) for x in range(5, 12) for y in range(10, 16)}       # 我方布阵的红圈，敌人不放在里面
 STEPS = [(x, y) for x in (-1, 0, 1) for y in (-1, 0, 1) if x or y]
 
 
 def body(pos, size):
     r = 1 if size else 0
     return {(pos[0] + x, pos[1] + y) for x in range(-r, r + 1) for y in range(-r, r + 1)}
+
+
+def spread(spots, sizes, ours):
+    """敌人的落点，每个敌人一个。spots：站位表给每个敌人的格子，第一格周围空出 3×3；sizes：占 3×3 格的不是 0；ours：我方的格子。
+    占 3×3 的先挑，从第一格挑起；其余的站自己那格。放不下的换别人不要的，再不行找最近的空处。"""
+    taken, out = {tuple(p) for p in ours}, list(spots)
+    field = [(x, y) for x in range(SIDE) for y in range(SIDE) if (x, y) not in CAMP]
+
+    def fits(pos, size):
+        return not body(pos, size) & taken and body(pos, size) <= set(field)
+
+    for i in sorted(range(len(spots)), key=lambda i: not sizes[i]):
+        near = sorted(field, key=lambda p: (_square(p, spots[i]), p[1], p[0]))
+        out[i] = next((p for p in [*([] if sizes[i] else [spots[i]]), *spots, *near] if fits(p, sizes[i])), spots[i])
+        taken |= body(out[i], sizes[i])
+    return out
 
 
 def _square(a, b):
