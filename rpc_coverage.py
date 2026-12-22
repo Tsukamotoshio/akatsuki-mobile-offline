@@ -25,7 +25,7 @@ def new_routes():
 
 def stub_routes():
     from server import rewrite
-    return set(rewrite.STUBS) | {(rewrite.R.S_BACKPACK, 115)}
+    return {(rewrite.R.S_BACKPACK, 115)}
 
 
 def legacy_modules():

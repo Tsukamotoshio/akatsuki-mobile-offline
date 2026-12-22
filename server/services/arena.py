@@ -28,7 +28,6 @@ from . import currency as CUR
 from . import rival
 from .battle import start as BS
 from .battle import state as S
-from .mail import full
 from .role_data import instances
 
 KEY = "arena"
@@ -88,15 +87,6 @@ def roll(s, mode, now):
     if st["day"] != now.isoformat():
         st.update(day=now.isoformat(), used=0)
     return st
-
-
-def post(s, st, ts):
-    """把欠的报酬寄出去，信箱满了的留着。返回寄了几封。"""
-    sent = 0
-    while st["owed"] and not full(s):
-        s.setdefault("mails", []).append({**st["owed"].pop(0), "ts": int(ts)})
-        sent += 1
-    return sent
 
 
 def rewards(mode, place, fights):

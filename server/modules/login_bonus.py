@@ -8,6 +8,7 @@
 from ..ids import C_LOGIN_BONUS, C_MAIL, S_LOGIN_BONUS
 from ..proto import MODULES
 from ..services import login_bonus as LB
+from ..services import mail
 
 M = MODULES["login_bonus"]
 SYNC, CHECKED, BEGINNER = 1, 17, 33
@@ -35,7 +36,7 @@ def register(router):
         ctx.put("mails", s["mails"])
         ctx.send(C_LOGIN_BONUS, u32=[[18], [0 if ok else 1, group]], u64=[[rid(rpc)]], strs=[[""]])
         if ok and len(s["mails"]) != before:                      # 新来了一封：红点（未读数）马上更新
-            ctx.send(C_MAIL, u32=[[4], [0, sum(1 for m in s["mails"] if not m.get("read"))]], u64=[[0]], strs=[[]])
+            ctx.send(C_MAIL, **mail.notice(s))
 
     @router.route(S_LOGIN_BONUS, BEGINNER)
     def beginner(ctx, rpc):

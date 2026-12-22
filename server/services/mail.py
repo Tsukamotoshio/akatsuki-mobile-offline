@@ -47,6 +47,20 @@ def unread(s):
     return sum(1 for m in s.get("mails") or [] if not m.get("read"))
 
 
+def notice(s):
+    """未读数变了要推的 C_MAIL 4。"""
+    return {"u32": [[4], [0, unread(s)]], "u64": [[0]], "strs": [[]]}
+
+
+def deliver(s, owed, ts):
+    """把欠着的邮件（没有 ts）寄出去，信箱满了的留在 owed。返回寄了几封。"""
+    sent = 0
+    while owed and not full(s):
+        s.setdefault("mails", []).append({**owed.pop(0), "ts": int(ts)})
+        sent += 1
+    return sent
+
+
 def _attachment(m, rewards):
     """邮件附件展开成 {"currency", "items", "roles"}（giftbox 用 rewards 展开；礼盒查不到当没有）。"""
     out = {"currency": {int(k): int(v) for k, v in (m.get("currencies") or {}).items() if int(v) > 0},

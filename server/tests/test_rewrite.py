@@ -9,17 +9,11 @@ import rpc_ids as R          # noqa: E402
 import titan as T            # noqa: E402
 
 
-def test_mobile_only_sync_requests_are_answered_by_the_bridge():
-    """手游独有模块的同步（旧实现不认识）由桥代答，请求不往旧实现转。"""
+def test_enchant_times_is_answered_by_the_bridge():
+    """附魔次数（旧实现不认识）由桥代答，请求不往旧实现转。"""
     sh = RW.Shared()
     up = RW.Upstream(lambda *_: None, sh)
-    head = T.f_varint(1, 3)
-    for (index, cmd), (c_index, kind, reply, ints, texts) in RW.STUBS.items():
-        req = head + T.encode_client_rpc(T.encode_rpc(index, uint32=[[cmd], []], uint64=[[7]]))
-        assert up.feed(RW.MSG_RPC, req) == []
-        [(_, body)] = sh.replies
-        sh.replies.clear()
-        rpc = T.parse_rpc(RW.split_body(body)[1][0])
-        u32, u64, s32, strs = T.rpc_buckets(rpc)
-        assert rpc["index"] == c_index and RW.cmd_of(u32, s32) == reply and strs[0] == list(texts)
-        assert (u64 == [[7]]) == (kind == "u")
+    assert up.feed(RW.MSG_RPC, T.f_varint(1, 3) + T.encode_client_rpc(T.encode_rpc(R.S_BACKPACK, uint32=[[115], []], uint64=[[7]]))) == []
+    [(_, body)] = sh.replies
+    rpc = T.parse_rpc(RW.split_body(body)[1][0])
+    assert rpc["index"] == R.C_BACKPACK and T.rpc_buckets(rpc)[:2] == ([[116], [0, 0]], [[7]])

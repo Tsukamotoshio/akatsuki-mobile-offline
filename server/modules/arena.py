@@ -50,7 +50,7 @@ class Hall:
         now = ctx.clock.now()
         self.ts, self.day = now.timestamp(), business_day(now)
         self.st = AR.roll(work, mode, self.day)
-        self.mailed = AR.post(work, self.st, self.ts)
+        self.mailed = mail.deliver(work, self.st["owed"], self.ts)
         self.known, self.sheet, self.crafts = rival.lines(self.design), Heroes(self.design), Crafts(self.design)
         self.plus, self.banned = AR.special(self.known, self.st, mode)
 
@@ -111,7 +111,7 @@ def register(router):
                     return hall.send("send_note", [e.note]) if e.note else hall.foes()
                 ctx.put_work(work)
                 if hall.mailed:
-                    ctx.send(C_MAIL, u32=[[4], [0, mail.unread(work)]], u64=[[0]], strs=[[]])
+                    ctx.send(C_MAIL, **mail.notice(work))
             handler.__qualname__ = "arena." + name
             return fn
         return wrap

@@ -69,7 +69,7 @@ def register(router):
         if not got:
             return [wait], [str(args[0])], ()
         if len(work.get("mails") or []) != len(ctx.session.get("mails") or []):       # 放不下寄了邮件：红点
-            ctx.send(C_MAIL, u32=[[4], [0, mail.unread(work)]], u64=[[0]], strs=[[]])
+            ctx.send(C_MAIL, **mail.notice(work))
         task, builder, owned = got["task"], RoleData(ctx.design), {uid: rid for _, uid, rid in instances(work)}
         levels = [(owned[uid], *gain_xp(ctx.design, builder, work, uid, owned[uid], got["exp"])) for uid in task["members"] if uid in owned]
         commit(ctx, work, ship)
