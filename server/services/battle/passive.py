@@ -1,6 +1,6 @@
 """常驻加成：主石英开场的、被动、指挥（Command）、羁绊、衣替ボーナス、装备附带的技能，敌人的 _addSkills。开战时一次给齐。纯函数。
 
-给谁写在技能的对象里（自己、全队、场上队友、敌方全体），给什么写在 _add1–12。只有「何时」没有「做什么」的那些（Basic 带事件，效果只在说明里）还没做；
+给谁写在技能的对象里（自己、全队、场上队友、敌方全体），给什么写在 _add1–12。有时机的（Basic 带事件）效果只在说明里，见 note.py，开战时加进各人的 "triggers"；
 オーブメント・M 的 LINE 效果也是那一类，它带着的几个被动先不给。
 指挥者倒下，指挥给的就没了；复活的人把没有回合、次数限制的拿回来。同一个状态只留强的一份（玩家实测：同名同级的不叠，不同级的叠）。
 """
@@ -62,10 +62,25 @@ def _takes(me, unit, add, rules, rng):
     return add["harmful"] and ST.lands(add, unit, rules, rng.random() * 100)
 
 
-def opening(battle, skill, rules, rng):
-    """开战。满血、满 EP 的跟着新上限满，没满的不变；行动顺序按加成后的 SPD 重排。"""
+def _distribute(battle, skill, triggers):
+    """有时机的效果交给技能管着的每个自己人。几个人带着同一个的，每人只留一份。src：指挥者们，都倒下就失效；不是指挥给的是 None。"""
+    for me in S.alive(battle):
+        for sid in me["passives"]:
+            aura = skill(sid)["_type"] == K.AURA
+            for u in [u for u in S.alive(battle, me["side"]) if K.allowed(me, u, skill(sid)["cast"])]:
+                have = {t.get("key"): t for t in u["triggers"]}
+                for t in triggers(sid):
+                    if t["key"] not in have:
+                        u["triggers"].append({**t, "src": [me["order"]] if aura else None})
+                    elif aura and have[t["key"]]["src"]:
+                        have[t["key"]]["src"].append(me["order"])
+
+
+def opening(battle, skill, rules, rng, triggers=lambda sid: ()):
+    """开战。triggers：被动 → 触发效果（note.read）。满血、满 EP 的跟着新上限满，没满的不变；行动顺序按加成后的 SPD 重排。"""
     for u in battle["units"].values():
         u["opening"] = [x for x in u["opening"] if rng.random() * 100 < x["chance"]]
+    _distribute(battle, skill, triggers)
     full = {(o, key): u[key] == u["attrs"][top] for o, u in battle["units"].items() for key, top in LIMITS}
     instant = []
     for me, unit, add, aura in _grants(battle, skill):

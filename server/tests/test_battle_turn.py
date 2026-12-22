@@ -19,6 +19,7 @@ from server.services.battle import damage as D                     # noqa: E402
 from server.services.battle import effect as E                     # noqa: E402
 from server.services.battle import ground as G                     # noqa: E402
 from server.services.battle import master as Q                     # noqa: E402
+from server.services.battle import trigger as TR                   # noqa: E402
 from server.services.battle import modifier as M                   # noqa: E402
 from server.services.battle import passive as P                    # noqa: E402
 from server.services.battle import skill as K                     # noqa: E402
@@ -86,10 +87,16 @@ class Design:
 
 CASES = sorted({*ST.ATTACHED, ST.INTERRUPT, *E.INSTANT})
 MASTERS = [None, *({"opening": [], "triggers": [trigger], "traits": {M.PHYSICAL: 30, M.DRAIN: 5, M.HEAL_ARTS: 10}} for trigger in (
-    {"when": Q.PINCH, "kind": 0, "below": 50, "times": 1, "to": Q.TEAM, "adds": [Q._add(512, 2, 2, 20), Q._add(ST.BASIC, 3, 1, 20), Q._add(E.GAIN_CP, 1, 30)]},
-    {"when": Q.EVADE, "kind": 0, "below": 100, "times": -1, "to": Q.ME, "adds": [Q._add(Q.CRITICAL_RATE, 0, 1, 40, cap=1)]},
-    {"when": Q.HIT, "kind": 0, "below": 70, "times": 1, "to": Q.FOE, "adds": [Q._add(E.DEATH, chance=50), Q._add(519, 3, 2, 20)]},
-    {"when": Q.KILL, "kind": 0, "below": 100, "times": -1, "to": Q.ME, "adds": [Q._add(E.GAIN_HP, 1, 30), Q._add(E.GAIN_EP, 1, 10)]}))]
+    TR.make(TR.PINCH, [(TR.TEAM, Q._add(512, 2, 2, 20)), (TR.TEAM, Q._add(ST.BASIC, 3, 1, 20)), (TR.TEAM, Q._add(E.GAIN_CP, 1, 30))], below=50, times=1),
+    TR.make(TR.EVADE, [(TR.ME, Q._add(Q.CRITICAL_RATE, 0, 1, 40, cap=1))]),
+    TR.make(TR.HIT, [(TR.FOE, Q._add(E.DEATH, chance=50)), (TR.FOE, Q._add(519, 3, 2, 20))], below=70, times=1),
+    TR.make(TR.KILL, [(TR.ME, Q._add(E.GAIN_HP, 1, 30)), (TR.ME, Q._add(E.GAIN_EP, 1, 10))]),
+    TR.make(TR.USE, [(TR.TEAM, Q._add(768, cap=1)), (TR.FOES, Q._add(ST.SLEEP, 2, chance=20)), (TR.FOE, Q._add(E.LOSE_CP, 1, 20))], chance=60, times=3),
+    TR.make(TR.HURT, [(TR.FOE, Q._add(ST.STUN, 1, chance=30)), (TR.MATES, Q._add(M.INVISIBLE, 2)), (TR.ME, Q._add(E.GAIN_HP, 2, 5))], guarded=True, times=3),
+    TR.make(TR.COUNTER, [(TR.ME, Q._add(524, 1, 1, 30)), (TR.FOE, Q._add(512, 1, 2, 10))]),
+    TR.make(TR.SAVED, [(TR.ME, Q._add(M.UNDYING, 2, cap=1)), (TR.FOES, Q._add(525, 2, 2, 30))], times=2),
+    TR.make(TR.FALL, [(TR.TEAM, Q._add(E.GAIN_HP, 2, 20)), (TR.FOES, Q._add(ST.POISON, 2))]),
+    TR.make(TR.END, [(TR.TEAM, Q._add(M.UNDYING, 2, cap=1)), (TR.FOES, Q._add(E.LOSE_HP, 2, 5)), (TR.TEAM, {**Q._add(516, 0, 2, 5), "stack": 3})], chance=50, times=3)))]
 LASTING = sorted(ST.ATTACHED - {*ST.AILMENTS, M.INVISIBLE}) + [E.GAIN_CP, E.LOSE_DELAY]      # 当被动和指挥给的
 
 
@@ -98,7 +105,7 @@ def fighter(side, rng, pos, order, turn, size=0):
     attrs = {1: 0, 2: rng.randint(60, 400), 3: 100, 4: 100, 6: rng.randint(30, 80), 7: rng.randint(10, 60), 8: rng.randint(30, 80), 9: rng.randint(10, 60), 10: rng.randint(5, 150), 11: rng.choice((1, 3, 5) if side == S.PLAYER else (0, 1, 3, 5)),
              12: rng.randint(0, 40), 13: rng.randint(0, 40), 14: rng.choice((1, 2, 5))}
     return S.unit(side, "u%d" % order, 1, 1, attrs, pos, element=rng.randint(0, 7), atk=rng.choice((NEAR, FAR)), size=size,
-                  skills=rng.sample((CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE), rng.randint(0, 7)) + [ADDING + CASES[(turn * 41 + order * 6 + i) % len(CASES)] for i in range(6)] + [ADDING + E.REVIVE] * (order == 1),
+                  skills=rng.sample((CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE), rng.randint(0, 7)) + [ADDING + CASES[(turn * 41 + order * 6 + i) % len(CASES)] for i in range(6)] + [ADDING + E.REVIVE] * (order % 2 == 1),
                   passives=[kind + LASTING[(turn * 7 + order * 5 + i) % len(LASTING)] for i, kind in enumerate((PASSIVE, PASSIVE, COMMAND))],
                   counter=COUNTER, master=MASTERS[(turn + order) % len(MASTERS)])
 

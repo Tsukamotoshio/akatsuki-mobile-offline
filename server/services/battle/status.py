@@ -230,11 +230,18 @@ def strength(params):
 
 
 def outranked(unit, add):
-    """同一个状态，身上的已经不比它弱：先看是不是不限回合，再看数值。"""
+    """同一个状态，身上的已经比它强：先看是不是不限回合，再看数值。一样强又过了回合、用过次数的，重新算。"""
     def rank(params):
         return params[0] == 0, strength(params)
 
-    return any(s["id"] == add["id"] and rank(s["params"]) >= rank(add["params"]) for s in unit["status"])
+    return any(s["id"] == add["id"] and (rank(s["params"]) > rank(add["params"]) or rank(s["params"]) == rank(add["params"]) and not s["tick"] and not s["used"]) for s in unit["status"])
+
+
+def stacked(unit, add):
+    """能叠几份的（add["stack"]）：在身上那份的基础上再加一份的附加项。"""
+    old = next((s["params"] for s in unit["status"] if s["id"] == add["id"]), None) if add.get("stack") else None
+    at = [3, 4] if add["case"] == M.BY_TYPE else [2 if add["case"] in CHANGES or add["case"] in SHIFTS else M.VALUE_AT.get(add["case"], 2)]
+    return add if not old else {**add, "params": [min(old[i] + v, v * add["stack"], key=abs) if i in at else v for i, v in enumerate(add["params"])]}
 
 
 def attach(unit, add, src=None, aura=False):

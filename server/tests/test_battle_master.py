@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from server.services.battle import damage as D                     # noqa: E402
 from server.services.battle import effect as E                     # noqa: E402
 from server.services.battle import master as Q                     # noqa: E402
+from server.services.battle import trigger as TR                   # noqa: E402
 from server.services.battle import modifier as M                   # noqa: E402
 from server.services.battle import passive as P                    # noqa: E402
 from server.services.battle import skill as K                      # noqa: E402
@@ -24,7 +25,7 @@ TITLES = {"core": "★ピンチ時に「STRアップ」", "kill": "★通常攻�
 def read(title, text):
     """(哪一类, 内容简写)。"""
     kind, found = Q._read(title, text)
-    adds = [(a["case"], *a["params"][:3], a["cap"], a["chance"]) for a in found.get("adds", ())] if kind != "traits" else found
+    adds = found if kind == "traits" else [(a["case"], *a["params"][:3], a["cap"], a["chance"]) for a in found.get("adds") or [x for _, x in found["gives"]]]
     return kind, adds
 
 
@@ -51,9 +52,9 @@ def test_sentences(title, text, kind, adds):
 
 def test_who_when_and_how_often():
     _, pinch = Q._read("★ピンチ時、味方全員に「HP回復」を発動", "味方全員のHPを11%回復\nHPが20%以下で発動（戦闘中1回まで）")
-    assert (pinch["when"], pinch["below"], pinch["times"], pinch["to"]) == (Q.PINCH, 20, 1, Q.TEAM)
-    kinds = [Q._read(title, "1体ごとにCP3回復")[1]["kind"] for title in (TITLES["kill"], "★攻撃アーツで敵に止めを刺すとEP回復", "★敵を倒した時にHP・EP回復")]
-    assert kinds == [Q.BLOWS, Q.ARTS, Q.ALL]
+    assert (pinch["when"], pinch["below"], pinch["times"], pinch["gives"][0][0]) == (TR.PINCH, 20, 1, TR.TEAM)
+    kinds = [Q._read(title, "1体ごとにCP3回復")[1]["kinds"] for title in (TITLES["kill"], "★攻撃アーツで敵に止めを刺すとEP回復", "★敵を倒した時にHP・EP回復")]
+    assert kinds == [[2, 0], [1], [0, 1, 2]]
     _, all_ = Q._read("★味方全体に50％の確率で被ダメージ吸収効果を与える", "被ダメージ20％吸収")
     assert (all_["chance"], all_["cast"]) == (50, K.SELF | K.TEAM)
     assert Q._read("★回復アイテムを使う時、一定確率で消費しない", "発生確率5%") is None and Q._read("★攻撃アーツで敵を倒した時確率でセピスを入手", "攻撃アーツで敵を倒した時に確率20％で") is None
@@ -75,7 +76,7 @@ def test_locked_abilities_do_nothing():
 
 def test_pinch_and_opening_boosts_use_different_statuses():
     opening = Q._read("★戦闘開始時に「STRアップ」", "3ターンの間、STR+30%")[1]["adds"][0]
-    pinch = Q._read(TITLES["core"], "CP10回復\n1ターンの間、STR+10%\nHP20%以下で発動（戦闘中1回まで）")[1]["adds"][0]
+    pinch = Q._read(TITLES["core"], "CP10回復\n1ターンの間、STR+10%\nHP20%以下で発動（戦闘中1回まで）")[1]["gives"][0][1]
     assert opening["case"] == pinch["case"] and opening["id"] != pinch["id"]
 
 

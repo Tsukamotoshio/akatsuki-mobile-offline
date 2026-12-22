@@ -1,6 +1,6 @@
 """技能：消耗、能选谁、范围里有谁、一个角色会哪些。纯函数。
 
-技能 = skill 表的一行，加上 load 补的 "on_map"（选格子还是选单位）、"select" / "cast"（能选谁 / 打到谁，下面的标志位）、"area"、"adds"（附加的状态和效果，见 status.adds）、"shift"（推迟几格，负数是提前）、"knock"（击退）。
+技能 = skill 表的一行，加上 load 补的 "on_map"（选格子还是选单位）、"select" / "cast"（能选谁 / 打到谁，下面的标志位）、"area"、"name"、"adds"（附加的状态和效果，见 status.adds）、"shift"（推迟几格，负数是提前）、"knock"（击退）。
 范围照客户端 SkillAreaData、MapCircleArea、MapRectangleArea：单位占的格子有一格在里面就算打到。
 """
 import functools
@@ -34,7 +34,8 @@ def load(design, sid):
     def flags(tid):
         return sum(1 << i for i, on in enumerate(design.row("role_target", tid)["_flags"]) if on)
 
-    return {**row, "on_map": target["_sMaps"], "select": flags(target["_select"]), "cast": flags(target["_cast"]), "area": target["_area"],
+    text = design.row("text_jp", row["_name"]) if row.get("_name") else None
+    return {**row, "name": text["_text"].strip() if text else "", "on_map": target["_sMaps"], "select": flags(target["_select"]), "cast": flags(target["_cast"]), "area": target["_area"],
             "adds": ST.adds(design, row), "shift": _shift(design, row), "knock": _knock(design, row)}
 
 

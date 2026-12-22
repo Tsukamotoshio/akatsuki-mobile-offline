@@ -1,7 +1,7 @@
 """主石英的两条能力。表里只有标题和说明文字（quartz._statusDescsOnTitle / Content，没解锁的说明是空的），这里按句式读成效果。纯函数。
 
 abilities 返回 {"opening": [{"chance", "cast", "adds", "_type"}]（开战给的，和被动一样由 passive.py 给）,
-  "triggers": [{"when", "kind"（哪些招式，见 modifier.KINDS）, "below"（自己 HP 在百分之几以下）, "times"（还能发动几次，-1 不限）, "to", "adds"}]（由 turn.py 触发）,
+  "triggers": [trigger.py 的触发]（由 turn.py 触发）,
   "traits": {名字: 百分比}（一直有、没有图标的）}。adds 的一项和 status.adds 的一样。
 """
 import functools
@@ -12,11 +12,10 @@ from . import effect as E
 from . import modifier as M
 from . import skill as K
 from . import status as ST
+from . import trigger as Q
 from .hero import PERCENT, POINT
 
-HIT, EVADE, KILL, PINCH = "hit", "evade", "kill", "pinch"          # when：打中、躲开、打倒、一手结束时血少
-ME, TEAM, FOE = "self", "team", "foe"                              # to
-ALL, ARTS, BLOWS = 0, 3, 4                                         # kind
+ALL, ARTS, BLOWS = 0, 3, 4                                         # → modifier.KINDS
 CRITICAL_RATE = 678
 GAINS = {"HP": E.GAIN_HP, "EP": E.GAIN_EP, "CP": E.GAIN_CP}
 STATS = {"MAXHP": 512, "STR": 516, "DEF": 518, "ATS": 520, "ADF": 522, "SPD": 524, "DEX": 528, "AGL": 530}
@@ -59,8 +58,8 @@ def _read(title, text):
     turns, below, times = number(r"(\d+)ターン"), number(r"HPが?(\d+)%以下"), number(r"戦闘中(\d+)回まで") or -1
     kind = BLOWS if "通常攻撃・クラフト" in title else ARTS if "アーツ" in title else ALL
 
-    def trigger(when, adds, to=ME):
-        return "triggers", {"when": when, "kind": kind, "below": below or 100, "times": times, "to": to, "adds": adds}
+    def trigger(when, adds, to=Q.ME):
+        return "triggers", Q.make(when, [(to, add) for add in adds], kinds=list(M.KINDS[kind]), power=when == Q.HIT, below=below or 100, times=times)
 
     def opening(adds, cast=K.SELF, chance=100):
         return "opening", {"_type": K.PASSIVE, "chance": chance, "cast": cast, "adds": adds}
@@ -69,15 +68,15 @@ def _read(title, text):
     if any(word in title for word in LATER):
         return None
     if "体ごとに" in text:
-        return trigger(KILL, _gains(text, 0))
+        return trigger(Q.KILL, _gains(text, 0))
     if "対象のDEF-" in text:
-        return trigger(HIT, [_add(519, turns, PERCENT, number(r"DEF-(\d+)%"))], FOE)
+        return trigger(Q.HIT, [_add(519, turns, PERCENT, number(r"DEF-(\d+)%"))], Q.FOE)
     if "即死" in text:
-        return trigger(HIT, [_add(E.DEATH, chance=number(r"(\d+)%の確率"))], FOE)
+        return trigger(Q.HIT, [_add(E.DEATH, chance=number(r"(\d+)%の確率"))], Q.FOE)
     if below:
-        return trigger(PINCH, [{**a, "id": PINCH_ICONS.get(a["case"], a["id"])} for a in _gains(text, turns)], TEAM if "味方全" in text else ME)
+        return trigger(Q.PINCH, [{**a, "id": PINCH_ICONS.get(a["case"], a["id"])} for a in _gains(text, turns)], Q.TEAM if "味方全" in text else Q.ME)
     if "回避成功時" in title:
-        return trigger(EVADE, [_add(CRITICAL_RATE, 0, POINT, number(r"\+(\d+)%"), cap=1)])
+        return trigger(Q.EVADE, [_add(CRITICAL_RATE, 0, POINT, number(r"\+(\d+)%"), cap=1)])
     if "睡眠" in title:
         return opening([_add(ST.SLEEP, SLEEP_TURNS, chance=number(r"(\d+)%"))], K.FOE)
     if "奇襲" in title:
