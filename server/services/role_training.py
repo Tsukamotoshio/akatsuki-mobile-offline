@@ -51,6 +51,16 @@ def unit(design, builder, s, uid, rid):
             "bonus": {int(a): int(p) for a, p in ((s.get("role_attr_bonus") or {}).get(uid) or {}).items()}}
 
 
+def gain_xp(design, builder, s, uid, rid, xp):
+    """角色实例得经验（战斗、遠征）。返回（旧等级, 新等级）。"""
+    me, levels = unit(design, builder, s, uid, rid), s.setdefault("role_lv", {})
+    lv, rest, _ = G.add_xp(design, design.row("role", rid)["_levelGroup"], me["level"], me["xp"], xp)
+    levels[uid] = {"lv": lv, "xp": rest}
+    if uid == base_uid(s, rid):
+        levels.pop(str(rid), None)                # 很老的存档按角色 id 记的那条，已经迁过来了
+    return me["level"], lv
+
+
 def train(design, s, target_uid, material_uids, behavior, crafts, rng):
     """做一次训练。behavior(uid, rid) → RoleBehavior 的 id（0 = 空闲）；crafts：旧实现的 craft_data（{组: {"crafts": [...]}}）。
     返回 {"uid", "id", "old_level", "level", "gained", "overflow", "cost", "consumed": [(uid, rid)], "crafts": [...],

@@ -16,6 +16,7 @@ from server.ids import C_AIRSHIP, C_BACKPACK, C_ROLE, S_AIRSHIP    # noqa: E402
 from server.modules import airship as N                            # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import airship as A                           # noqa: E402
+from server.services import airship_session as AX                  # noqa: E402
 from server.services import bag as B                               # noqa: E402
 from server.services import currency as CUR                        # noqa: E402
 from server.services.role_instances import capacity                # noqa: E402
@@ -361,7 +362,7 @@ def replies(out, index=C_AIRSHIP):
 
 @pytest.fixture(autouse=True)
 def crew(monkeypatch):
-    monkeypatch.setattr(N, "crew_of", lambda design, session: lambda uid: CREW.get(uid, {}))
+    monkeypatch.setattr(AX, "crew_of", lambda design, session: lambda uid: CREW.get(uid, {}))
 
 
 def test_replies():
@@ -424,7 +425,7 @@ def test_capacity_is_pushed_when_the_ship_changes_it():
 
 def test_battle_bonus():
     s = save()
-    assert N.battle_bonus(Design(), {}) == (0, 0)
+    assert AX.battle_bonus(Design(), {}) == (0, 0)
     call(s, "BuyCabin", 1, EX)
     call(s, "AddMultipleCrew", 1, strs=[AMY])
-    assert N.battle_bonus(Design(), s) == (6, 0)                   # 4 + 20 / 8
+    assert AX.battle_bonus(Design(), s) == (6, 0)                  # 4 + 20 / 8

@@ -1275,6 +1275,7 @@ class LegacyConn(GS.Conn):
             "disbanded": self._disbanded,
             "after_sync": self._push_star_plates,
             "airship_counts": self._airship_counts,
+            "expedition_done": self._expedition_done,
             "training_enter": self._training_enter,
             "training_tutorial": self._training_tutorial,
             "training_prepare": self._training_prepare,
@@ -1611,7 +1612,7 @@ class LegacyConn(GS.Conn):
         import battle as B
         import currency
         import quests as Q
-        from .modules.airship import battle_bonus
+        from .services.airship_session import battle_bonus
         from .services import battle_reward as BR
         from .services.battle import damage
         from .services.rewards import Rewards
@@ -1862,14 +1863,28 @@ class LegacyConn(GS.Conn):
             log.exception("飞行船的成就计数失败：%s", counts)
         Q.persist(self)
 
+    def _expedition_done(self, levels):
+        """遠征收取了：每日次数、升级的成就。levels：[(角色, 旧等级, 新等级)]。"""
+        import achv
+        import quests as Q
+        try:
+            achv.on_daily(self, "d_expedition")
+            for rid, old, new in levels:
+                if new > old:
+                    achv.on_role_levelup(self, rid, new - old, new)
+            achv.sync_progress(self)
+        except Exception:
+            log.exception("遠征的成就计数失败")
+        Q.persist(self)
+
     def _ship_changed(self):
         """旧代码让船员下船之后重算飞行船给的上限，变了就推背包容量和角色同步。"""
         import handlers as H
         from .ids import C_BACKPACK
-        from .modules.airship import limits
         from .net.frame import MSG_RPC
         from .net.rpc import Rpc, encode_rpcs
         from .services import bag
+        from .services.airship_session import limits
         bonus, before = limits(self.design, self.state), self.state.get("ship_bonus") or {}
         if not bonus or bonus == before:
             return

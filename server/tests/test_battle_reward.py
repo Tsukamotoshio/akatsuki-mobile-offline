@@ -84,7 +84,7 @@ def conn(monkeypatch):
     guild = {"exp_pct": 10.0, "sepith_chance": 1.0, "sepith_amount": 2}
     for name, fakes in {"battle": {"_guild_battle_bonus": lambda c: guild}, "currency": {"grant": lambda c, t, n: c.granted.update({t: n})}, "achv": {"on_role_levelup": lambda *a: None}, "quests": {"persist": lambda c: None}}.items():
         monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(**fakes))
-    monkeypatch.setattr("server.modules.airship.battle_bonus", lambda design, session: (0, 100))
+    monkeypatch.setattr("server.services.airship_session.battle_bonus", lambda design, session: (0, 100))
     monkeypatch.setattr("server.services.battle.damage.load", lambda: {"gift_chance": 100})
     return c
 

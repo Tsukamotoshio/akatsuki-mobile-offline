@@ -7,12 +7,11 @@ itemdrop 里和敌人组（mob_group）编号相同的池是给礼盒、容器�
   - ミラ：先发身上带 GIFT 的被动，按 rules/battle.json 的 gift_chance 开它参数里的礼盒（文本 200020656）。
 主石英没有经验：手游的 quartz._xpOnUpgrade 都是 0，升级不看它（PC 版才看）。
 """
-from . import role_growth as G
 from .battle import start as BS
 from .battle import state as S
 from .rewards import empty
-from .role_data import RoleData, base_uid
-from .role_training import unit
+from .role_data import RoleData
+from .role_training import gain_xp
 
 SEPITH = range(32, 39)
 GIFT = 1282                                                        # StatusCase：参数第 2 个是礼盒
@@ -45,17 +44,9 @@ def earned(design, rewards, battle, chance, rng):
 
 def level_up(design, s, battle, exp):
     """我方全员加经验。返回 [(Order, uid, 角色, 旧等级, 新等级)]。"""
-    builder, levels, out = RoleData(design), s.setdefault("role_lv", {}), []
-    for order, u in sorted(BS.members(battle).items()):
-        if u["side"] != S.PLAYER:
-            continue
-        me = unit(design, builder, s, u["uid"], u["role"])
-        lv, xp, _ = G.add_xp(design, design.row("role", u["role"])["_levelGroup"], me["level"], me["xp"], exp)
-        levels[u["uid"]] = {"lv": lv, "xp": xp}
-        if u["uid"] == base_uid(s, u["role"]):
-            levels.pop(str(u["role"]), None)                       # 很老的存档按角色 id 记的那条，已经迁过来了
-        out.append((order, u["uid"], u["role"], me["level"], lv))
-    return out
+    builder = RoleData(design)
+    return [(order, u["uid"], u["role"], *gain_xp(design, builder, s, u["uid"], u["role"], exp))
+            for order, u in sorted(BS.members(battle).items()) if u["side"] == S.PLAYER]
 
 
 def result_json(exp, currency, levels):

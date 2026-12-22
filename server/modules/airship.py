@@ -7,55 +7,20 @@ AddCabinTime 576 [舱位] → 38 [结果, 舱位, 剩余秒]：客户端不看�
 
 命令号和错误码：proto.MODULES["airship"]（从客户端枚举生成）。
 """
-import json
 import logging
 
-from ..ids import C_AIRSHIP, C_BACKPACK, C_ROLE, S_AIRSHIP
+from ..ids import C_AIRSHIP, S_AIRSHIP
 from ..proto import MODULES
 from ..services import airship as AS
-from ..services import bag as B
-from ..services import currency as CUR
-from ..services import kizuna
-from ..services.battle.hero import Heroes
-from ..services.role_data import RoleData, instances
+from ..services.airship_session import commit, dumps, limits, push_behavior, ship_of
 
 M = MODULES["airship"]
 SAVE_KEYS = (AS.BONUS_KEY,)
-CHANGE_BEHAVIOR = 564
-TEAM = (2, 3)                                                      # RoleBehavior：先发、替补
-SCORE = {"hp": 2, "str": 6, "def": 7, "ats": 8, "adf": 9, "spd": 10}
 log = logging.getLogger(__name__)
-
-
-def dumps(data):
-    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-
-
-def crew_of(design, session):
-    """fn(uid) → 船员加成取的属性。"""
-    builder, sheet, by_uid = RoleData(design), Heroes(design), {uid: rid for _, uid, rid in instances(session)}
-
-    def crew(uid):
-        row = design.row("role", by_uid.get(uid))
-        if not row:
-            return {}
-        data = {"luck": 0, **builder.build(session, by_uid[uid], uid, by_uid), "rarity": row["_rarity"]}
-        attrs = sheet.sheet(data, ((session.get("star_plates") or {}).get(uid) or {}).get("attr_sum_list")).attrs
-        return AS.crew_params(data, attrs, kizuna.score({key: int(attrs[a]) for key, a in SCORE.items()}))
-    return crew
-
-
-def ship_of(ctx, s):
-    return AS.Ship(ctx.design, s, crew_of(ctx.design, ctx.session), ctx.clock.now().timestamp(), lambda uid, rid: ctx.legacy["behavior"](uid, rid) in TEAM)
 
 
 def subscribe(events):
     events.on("login", refresh)
-
-
-def limits(design, session):
-    """现在的上限加成（存档键 ship_bonus）；没有飞行船数据是 None。"""
-    return AS.Ship(design, session, crew_of(design, session), 0).limits() if session.get(AS.KEY) else None
 
 
 def refresh(ctx):
@@ -63,14 +28,6 @@ def refresh(ctx):
     bonus = limits(ctx.design, ctx.session)
     if bonus:
         ctx.put(AS.BONUS_KEY, bonus)
-
-
-def battle_bonus(design, session):
-    """战斗结算的加成（百分点）：（经验, セピス）。"""
-    if not session.get(AS.KEY):
-        return 0, 0
-    ship = AS.Ship(design, session, crew_of(design, session), 0)
-    return ship.total(AS.BATTLE_EXP), ship.total(AS.SEPITH)
 
 
 def register(router):
@@ -93,43 +50,16 @@ def register(router):
                     ship = ship_of(ctx, ctx.work(AS.KEYS, read=AS.READ))
                     ints, strs = on_fail(ship, args) if on_fail else ([0, *args], [])
                     return ctx.send(C_AIRSHIP, u32=[[down], ints], strs=[strs])
-                save(ctx, work, ship)
+                commit(ctx, work, ship)
                 ctx.send(C_AIRSHIP, u32=[[down], ints], strs=[strs])
                 if name == "SkipProduct":                          # 22 成功了客户端什么都不做，等收取的应答关 Loading、显示产出
                     ctx.send(C_AIRSHIP, u32=[[M.down["HarvestProduct"]], [1, *args[:2]]], strs=[strs])
-                pids = {uid: pid for pid, uid, _ in instances(ctx.session)}
-                for uid in crew:
-                    if uid not in pids:
-                        continue
-                    doing = AS.work_of(ship.st, uid)
-                    ctx.send(C_ROLE, u32=[[CHANGE_BEHAVIOR], [pids[uid]]], strs=[[dumps({"id": doing, "is_real": bool(doing)})]])
+                push_behavior(ctx, ship, crew)
                 if name not in ("Sync", "Check", "CheckProductDone"):
                     log.info("飞行船 %s %s → %s", name, args, ints)
             handler.__qualname__ = "airship." + name
             return fn
         return wrap
-
-    def save(ctx, work, ship):
-        if ship.st == (ctx.session.get(AS.KEY) or AS.new()) and not (ship.changes or ship.updates or ship.counts):     # 同步、询问
-            return
-        work[AS.KEY] = ship.st
-        before = ctx.session.get(AS.BONUS_KEY) or {}
-        work[AS.BONUS_KEY] = ship.limits()
-        ctx.put_work(work)
-        equipped = B.equipped_slots(work.get("orbments"))
-        if ship.changes:
-            u32, u64, strs = B.change_rpcs(work, ship.changes, equipped)
-            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
-        elif work[AS.BONUS_KEY] != before:
-            u32, u64, strs = B.info_rpc(work, equipped)
-            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
-        if work[AS.BONUS_KEY]["crew"] != before.get("crew", 0):    # 抽卡按钮按客户端记的角色栏上限拦，上限只随角色同步下发
-            ctx.defer(lambda: ctx.legacy["roles_sync"](None))
-        for update in ship.updates:
-            index, u32, s32, strs = CUR.update_rpc(update)
-            ctx.send(index, u32=u32, s32=s32, strs=strs)
-        if ship.counts:
-            ctx.defer(lambda: ctx.legacy["airship_counts"](ship.counts) or [])
 
     def crew_at(ship, slot):
         return ship.cabin(slot)["crew"]

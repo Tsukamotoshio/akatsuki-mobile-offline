@@ -45,6 +45,7 @@ CURRENCY_RECIPES = (12, 14)
 COOKING_ORIGINS, COOKING_RECIPES = (310, 380, 820), (1, 15)        # 「調理室で料理を作る」
 DONE_TOLERANCE = 3                                                 # 客户端的倒计时可能比服务器快几秒
 MAX_TIME_DOWN = 90
+CREW_LUCK, CREW_SCORE = 15, 16                                     # crewmod._para
 LEVEL, QUEST = 3, 2                                                # upgrade._condition
 ATTRIBUTES = {4: 2, 5: 4, 6: 6, 7: 7, 8: 8, 9: 9, 10: 10, 11: 12, 12: 13, 13: 11, 14: 14}       # crewmod._para → RoleAttribute
 
@@ -74,7 +75,7 @@ def busy(st, slot):
 
 def crew_params(data, attrs, score):
     """船员加成取的属性 {_para: 值}（GetRoleParaValue）。data：RoleData；attrs：最终能力值；score：战斗评价。"""
-    return {1: data["level"], 3: data["rarity"], **{para: attrs[a] for para, a in ATTRIBUTES.items()}, 15: data["luck"], 16: score}
+    return {1: data["level"], 3: data["rarity"], **{para: attrs[a] for para, a in ATTRIBUTES.items()}, CREW_LUCK: data["luck"], CREW_SCORE: score}
 
 
 def _formula(kind, a, b, c, d):
@@ -134,7 +135,7 @@ class Ship:
         for iid, n in need.items():
             self.changes += B.take(self.s, iid, n, equipped)[1]
 
-    def _give(self, curr, items):
+    def give(self, curr, items):
         """发货币和物品（{id: 数}）；物品放不下就都不发。"""
         equipped = B.equipped_slots(self.s.get("orbments"))
         if not bag_fits(self.design, self.s, items, equipped):
@@ -144,7 +145,7 @@ class Ship:
         for iid, n in sorted(items.items()):
             self.changes += B.grant(self.s, B.Rules(self.design), iid, n, False, None, equipped)
 
-    def _count(self, key, n=1):
+    def count(self, key, n=1):
         self.counts[key] = self.counts.get(key, 0) + n
 
     def _level(self, need):
@@ -162,15 +163,19 @@ class Ship:
             total = {1: total + n, 2: total * n, 3: n}.get(how, 0)
         return total
 
+    def member(self, uid):
+        """crew_params（算过的留着）。"""
+        if uid not in self._params:
+            self._params[uid] = self._crew(uid)
+        return self._params[uid]
+
     def _crew_value(self, cab, mod, j):
         row = self.design.row("crewmod", mod)
         if not row or not row["_enable_mod"][j]:
             return 0
         total = 0
         for uid in cab["crew"]:
-            if uid not in self._params:
-                self._params[uid] = self._crew(uid)
-            a, c = (self._params[uid].get(row[k][j], 0) for k in ("_para1", "_para2"))
+            a, c = (self.member(uid).get(row[k][j], 0) for k in ("_para1", "_para2"))
             total += _formula(row["_crewModifier"][j], a, row["_alt1"][j], c, row["_alt2"][j])
         return total
 
@@ -285,7 +290,7 @@ class Ship:
     def sell(self, place):
         """只能卖仓库里的（客户端只从仓库删），按现在这一级的 _sale_price 给钱。"""
         curr, items = self._cost(self._row(self.cabin(place, "storage"))["_sale_price"])
-        self._give(dict(curr), dict(items))
+        self.give(dict(curr), dict(items))
         del self.st["storage"][str(place)]
 
     def upgrade_cabin(self, slot):
@@ -296,7 +301,7 @@ class Ship:
             raise Refused("已经是最高级")
         self.pay(self._cost(row["_upgrade_price"]))
         cab.update(cabin_id=better["_id"], level=better["_cabin_rank"])
-        self._count("cum_cabin_remodel")
+        self.count("cum_cabin_remodel")
         return cab
 
     def unlock_tech(self, slot, tid):
@@ -309,7 +314,7 @@ class Ship:
             raise Refused("舱室等级不够 %s" % tech["_techRank"])
         self.pay(self._cost(tech["_techPrice"]))
         cab["tech"].append(tid)
-        self._count("cum_cabin_facility")
+        self.count("cum_cabin_facility")
 
     # ---- 船员 ----
     def set_crew(self, slot, uids):
@@ -397,12 +402,12 @@ class Ship:
         for _, iid, n in results:
             got[iid] = got.get(iid, 0) + n
         money = recipe["_recipe_type"] in CURRENCY_RECIPES
-        self._give(got if money else {}, {} if money else got)
-        self._count("cum_cabin_make")
+        self.give(got if money else {}, {} if money else got)
+        self.count("cum_cabin_make")
         if cab["origin_id"] in COOKING_ORIGINS and recipe["_recipe_type"] in COOKING_RECIPES:
-            self._count("cum_cooking")
+            self.count("cum_cooking")
         if money and got.get(MIRA):
-            self._count("cum_airship_income", got[MIRA])
+            self.count("cum_airship_income", got[MIRA])
         return results
 
     def harvest(self, slot, line):
