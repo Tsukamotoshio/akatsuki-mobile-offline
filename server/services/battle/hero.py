@@ -34,13 +34,13 @@ class Sheet:
     """一张能力值表：在基础值上逐项加（RoleData.AddAttribute）。"""
 
     def __init__(self, start):
-        self._base, self.attrs = start, dict(start)
+        self.base, self.attrs = start, dict(start)
 
     def add(self, attr, kind, amount):
         if attr not in self.attrs and attr not in DEFAULTS:
             return
         old = self.attrs.get(attr, DEFAULTS.get(attr))
-        gain = f32(mul(self._base.get(attr, DEFAULTS.get(attr)), amount) / 100) if kind == PERCENT else amount
+        gain = f32(mul(self.base.get(attr, DEFAULTS.get(attr)), amount) / 100) if kind == PERCENT else amount
         new = add(old, gain)
         new = max(MINIMUM.get(attr, 0), math.ceil(new) if amount > 0 else math.floor(new))
         self.attrs[attr] = new
@@ -105,8 +105,8 @@ class Heroes:
     def _kizuna_percent(self, score):
         return max((r for r in self._kizuna if r[0] <= score), default=(0, 0))[1]
 
-    def attrs(self, data, plate=None):
-        """data：RoleData.build 的结果；plate：这只的 attr_sum_list。返回 {RoleAttribute: 值}，没有的属性用 damage.DEFAULTS。"""
+    def sheet(self, data, plate=None):
+        """data：RoleData.build 的结果；plate：这只的 attr_sum_list。返回 Sheet：attrs 和 base 都是 {RoleAttribute: 值}，没有的属性用 damage.DEFAULTS。"""
         role = self._design.row("role", data["id"])
         group = self._design.row("level", role["_levelGroup"])
         start = base(role, data["level"], group["_lvMin"] if group else 1, self._design.row("element_effect", role["_elementEffect"]))
@@ -135,4 +135,4 @@ class Heroes:
             percent = add(percent, self._kizuna_percent(score))
         for attr in KIZUNA_ATTRS:
             sheet.add(attr, PERCENT, percent)
-        return sheet.attrs
+        return sheet

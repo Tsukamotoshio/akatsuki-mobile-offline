@@ -15,12 +15,14 @@ import math
 START_BATTLE, END_BATTLE, ATTACK, RETREAT, SPELL, MOVE, WAIT, END_REWARD, START_TURN, CONTINUE = 201, 202, 203, 204, 205, 206, 207, 209, 211, 212
 SBREAK = 210
 RETARGET, SINGLE_RETREAT, OPENING, CHANGE, ATTR_UPDATE, POLLING, END_TURN = 215, 217, 218, 222, 224, 225, 226
+FLAGS, APPEND, REMOVE, TICK = 213, 513, 514, 515                    # 后三个是状态模块的
 OPENS_ACTION = (ATTACK, RETREAT, SPELL, MOVE, WAIT)                # 这几个只开一手，等 226 才进命令队列
 ACTIONS = (ATTACK, SPELL, MOVE, WAIT, SINGLE_RETREAT)              # AI 状态认的行动
 SILENT = (RETREAT, SPELL, MOVE, WAIT)                              # 只演 225 的 strs[1]
 SPD_ATTR = 10
 MAX_SPD = 130
 INIT_TARRY = MOVE_TARRY = 20
+FLOATING = 100000                                                  # 没有动作的跳字技能，不用预载（旧实现一直在用）
 RUSH = 21                                                          # at_bonus._case：连续行动
 PLAYER, ENEMY = "player", "enemy"
 
@@ -39,6 +41,7 @@ class Unit:
         self.order, self.side, self.hp, self.spd = order, side, hp, spd
         self.dead = False
         self.spelling = None                                       # RoleData.spellingInfo
+        self.flags = {}
         self.area = None                                           # 正在咏唱：{"skill", "point" 或 "target"}
 
 
@@ -57,6 +60,7 @@ class Client:
         self.sbreak = None                                         # 210 的回答
         self.segments, self.left = [], 0
         self.resyncs, self.turns, self.log = [], 0, []
+        self.pools, self.icons = {}, {}                            # 状态池 {uid: {状态: 剩下的数}}；演出过的图标 {Order: 同样}
 
     # ---- 收发 ----
     def send(self, cmd, ints=(), strs=()):
@@ -105,8 +109,31 @@ class Client:
             self._unit(ints[0]).spelling = self._spelling(strs[0])
         elif cmd == ATTR_UPDATE and ints[1] == SPD_ATTR:
             self._unit(ints[0]).spd = int(ints[2])
+        elif cmd == FLAGS:
+            flags = json.loads(strs[0])
+            if set(flags) != {str(i) for i in range(1, 14)}:
+                raise Hang("RoleStatusFlag 缺键")
+            self._unit(ints[0]).flags = flags
+        elif cmd == APPEND:
+            data = json.loads(strs[0])
+            self.pools.setdefault(data["uid"], {}).setdefault(data["status"]["id"], self._left(data["status"]))      # 已经有的不会替换
+        elif cmd == REMOVE:
+            self.pools.get(strs[0], {}).pop(ints[0], None)
+        elif cmd == TICK and ints[0] in self.pools.get(strs[0], {}):
+            self.pools[strs[0]][ints[0]] -= 1
         elif cmd in (CONTINUE, CHANGE):
             raise NotImplementedError("客户端模型还没有 %d" % cmd)
+
+    @staticmethod
+    def _left(status):
+        return status["case_params"][0] - status["tick_counter"]
+
+    def _icons(self, order, changes):
+        icons = self.icons.setdefault(int(order), {})
+        for change in changes:
+            icons.pop(change["status"]["id"], None)
+            if change["status_change"] != 2:
+                icons[change["status"]["id"]] = self._left(change["status"])
 
     def _segment(self, text):
         if not self.left:
@@ -305,7 +332,7 @@ class Client:
         return skill
 
     def _loaded(self, order, sid):
-        if self.known and sid not in self.known(int(order)):
+        if self.known and sid != FLOATING and sid not in self.known(int(order)):
             raise Hang("Order %s 没有预载技能 %s" % (order, sid))
 
     def _apply(self, info):
@@ -314,12 +341,15 @@ class Client:
                 self._unit(order).hp = change.get("hp", self._unit(order).hp)
         for order, attackee in info["attackees_info"].items():
             unit = self._unit(order)
+            self._icons(order, attackee.get("status") or ())
             if attackee.get("cancel_spell"):
                 unit.area = None
             if unit.dead and unit.hp > 0:
                 raise NotImplementedError("客户端模型还没有复活")
             if unit.hp <= 0:
                 unit.dead = True
+        for order, changes in info["extra_status"].items():
+            self._icons(order, changes)
 
     def _begin_spell(self, unit, info):
         skill = self.skill(info["skill_id"])

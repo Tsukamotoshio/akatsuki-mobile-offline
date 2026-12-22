@@ -1,9 +1,12 @@
 """技能：消耗、能选谁、范围里有谁、一个角色会哪些。纯函数。
 
-技能 = skill 表的一行，加上 load 补的 "on_map"（选格子还是选单位）、"select" / "cast"（能选谁 / 打到谁，下面的标志位）、"area"。
+技能 = skill 表的一行，加上 load 补的 "on_map"（选格子还是选单位）、"select" / "cast"（能选谁 / 打到谁，下面的标志位）、"area"、"adds"（附加的状态，见 status.adds）。
 范围照客户端 SkillAreaData、MapCircleArea、MapRectangleArea：单位占的格子有一格在里面就算打到。
 """
+import functools
+
 from . import state as S
+from . import status as ST
 from .ground import body
 
 SELF, SELF_FALLEN, TEAM, TEAM_FALLEN, FOE = 1, 2, 4, 8, 64         # SkillTarget
@@ -18,14 +21,17 @@ LINES = {**{a: a - 8 for a in range(9, 15)}, 15: 12, 16: 17}       # EnArea → 
 ELEMENTS = ("earth", "water", "fire", "wind", "time", "space", "mirage")
 
 
+@functools.lru_cache(maxsize=4096)
 def load(design, sid):
+    """返回的是缓存本身，只读。"""
     row = design.row("skill", sid)
     target = design.row("skill_target", row["_skillTarget"])
 
     def flags(tid):
         return sum(1 << i for i, on in enumerate(design.row("role_target", tid)["_flags"]) if on)
 
-    return {**row, "on_map": target["_sMaps"], "select": flags(target["_select"]), "cast": flags(target["_cast"]), "area": target["_area"]}
+    return {**row, "on_map": target["_sMaps"], "select": flags(target["_select"]), "cast": flags(target["_cast"]), "area": target["_area"],
+            "adds": ST.adds(design, row)}
 
 
 def is_scraft(skill):
@@ -42,9 +48,9 @@ def cost(unit, skill):
 
 
 def usable(unit, skill):
-    """付得起。S クラフト要 CP 100（文本 4020）；花 HP 的不能把自己花倒。"""
+    """没被封、付得起。S クラフト要 CP 100（文本 4020）；花 HP 的不能把自己花倒。"""
     key, amount = cost(unit, skill)
-    return (not is_scraft(skill) or unit["cp"] >= S_CRAFT_CP) and (not key or unit[key] >= amount + (key == "hp"))
+    return not ST.banned(unit, skill["_type"] == ART) and (not is_scraft(skill) or unit["cp"] >= S_CRAFT_CP) and (not key or unit[key] >= amount + (key == "hp"))
 
 
 def allowed(me, unit, flags):

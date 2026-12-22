@@ -8,6 +8,7 @@ from ..role_data import instances
 from . import mob
 from . import skill as K
 from . import state as S
+from . import status as ST
 from . import timeline as T
 from .turn import BONUS_SLOTS, NO_BONUS, bonus, point, updates
 
@@ -22,9 +23,9 @@ def heroes(design, builder, sheet, session, members, condition, cp, place, first
     for order, (rid, uid) in enumerate(members, first):
         data = builder.build(session, rid, uid, by_uid)
         row, now = design.row("role", rid), condition.get(uid) or {}
-        attrs = sheet.attrs(data, ((session.get("star_plates") or {}).get(uid) or {}).get("attr_sum_list"))
-        unit = S.unit(S.PLAYER, uid, rid, data["level"], attrs, _cell(place, order), cp=now.get(CP, cp), element=row["_element"], size=row["_size"], atk=row["_commonAtk"],
-                      skills=K.known(design, row, data["quartz"], crafts, book))
+        numbers = sheet.sheet(data, ((session.get("star_plates") or {}).get(uid) or {}).get("attr_sum_list"))
+        unit = S.unit(S.PLAYER, uid, rid, data["level"], numbers.attrs, _cell(place, order), cp=now.get(CP, cp), element=row["_element"], size=row["_size"], atk=row["_commonAtk"],
+                      skills=K.known(design, row, data["quartz"], crafts, book), bare=numbers.base, resist=ST.resistance(design, row))
         S.change(unit, hp=now.get(HP, unit["hp"]) - unit["hp"], ep=now.get(EP, unit["ep"]) - unit["ep"])
         out.append(unit)
     return out
@@ -35,7 +36,8 @@ def mobs(design, roles, uids, lv, place, first):
     for order, (rid, uid) in enumerate(zip(roles, uids), first):
         row = design.row("role", rid)
         attrs = mob.attrs(row, lv, design.row("element_effect", row["_elementEffect"]))
-        out.append(S.unit(S.ENEMY, uid, rid, lv, attrs, _cell(place, order), element=row["_element"], size=row["_size"], atk=row["_commonAtk"], skills=K.of_mob(design, row)))
+        out.append(S.unit(S.ENEMY, uid, rid, lv, attrs, _cell(place, order), element=row["_element"], size=row["_size"], atk=row["_commonAtk"], skills=K.of_mob(design, row),
+                          resist=ST.resistance(design, row)))
     return out
 
 

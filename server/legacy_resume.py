@@ -1,5 +1,6 @@
 """断线续玩里要读旧战斗账本的部分（规则见 services/resume）：什么时候存、存进会话、拼 214 的单位和 BattleInput。
 战斗重写之后，这里只剩存取，单位由新的战斗模块给。"""
+import json
 import logging
 
 from .ids import C_BATTLE, C_STATUS, S_BATTLE
@@ -8,6 +9,7 @@ from .services import dungeon as DG
 from .services import resume as RS
 from .services.battle import start as BS
 from .services.battle import state as ST
+from .services.battle import status as STATUS
 
 log = logging.getLogger(__name__)
 START_TURN = 109
@@ -117,14 +119,16 @@ def units(conn):
 
 
 def fight_units(conn, fight):
-    """重写的战斗（services/battle）的单位。能力值客户端按表算，这里只给现值。"""
+    """重写的战斗（services/battle）的单位。能力值客户端按表算，这里只给现值和被状态改了的。"""
     import player_data as PD
     out, there = [], {u["order"] for u in ST.on_field(fight)}               # 倒下的敌人给了上场就又站在原地
     for order, u in sorted(BS.members(fight).items()):
         ours = u["side"] == ST.PLAYER
         base = PD.battle_role_def(conn, u["role"], u["uid"]) if ours else {"id": u["role"], "uid": u["uid"], "level": u["lv"], "attribute": RS.MOB_DEFAULTS}
+        changed = {str(a): v for a, v in u["attrs"].items() if v != u["raw"].get(a)}
+        base = {**base, "attribute": {**(base.get("attribute") or {}), **changed}}
         out.append(RS.unit(conn.state, order, base, RS.PLAYER if ours else RS.ENEMY, order in there, u["hp"], ep=u["ep"], cp=u["cp"],
-                           max_hp=u["attrs"][ST.MAX_HP], max_ep=u["attrs"][ST.MAX_EP], spelling=u["spelling"]))
+                           max_hp=u["attrs"][ST.MAX_HP], max_ep=u["attrs"][ST.MAX_EP], spelling=u["spelling"], flags=STATUS.flags(u)))
     return out
 
 
@@ -153,10 +157,13 @@ def battle_messages(conn):
     state = conn.state
     fight = state.get(BS.FIGHT)
     if fight:
+        pools = {u["uid"]: [STATUS.shown(s) for s in u["status"]] for u in fight["units"].values() if u["status"]}
+        statuses = json.dumps({"pools": pools}, separators=(",", ":"))
         strings = RS.resume_strings(fight_units(conn, fight), BS.battle_input(fight), 0, 0, fight["sbreak"] is not None)
     else:
+        statuses = RS.status_json(state)
         strings = RS.resume_strings(units(conn), battle_input(conn), B._raid_score(conn) or 0, state.get("battle_continue_times") or 0)
     log.info("续战：敌人 %s", B._battle_mobs(conn)["roles"])
-    pool = [(C_STATUS, [[SYNC_REPLY], []], [], [[text]]) for text in ("1", RS.status_json(state))]
+    pool = [(C_STATUS, [[SYNC_REPLY], []], [], [[text]]) for text in ("1", statuses)]
     return [*pool, (C_BATTLE, [[SHOW_LOADING], []], [[1]], [[]]),
             (C_BATTLE, [[RS.RESUME], []], [[]], [RS.PIECES]), (C_BATTLE, [[RS.RESUME], []], [[]], [strings])]

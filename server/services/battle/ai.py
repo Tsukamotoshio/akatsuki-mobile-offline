@@ -5,12 +5,13 @@
   2. CP 够就放 S クラフト；会打人的 S クラフト、离得不远了（ai_save 起）就攒着，不用花 CP 的；
   3. 我方：打得着的招式和目标里，单位时间打掉的血最多的；敌人：ai_skill% 的机会随机用一招，否则普攻，目标在打得着的里随机，范围招式打人最多的地方；
   4. 什么都打不着，往最近的敌人走。
-还没有效果的招式（威力 0，附加状态在 W3）不选。
+没有威力、只附加状态的：对方还没中的才用；加给自己人的还不会用。
 """
 from . import damage as D
 from . import ground as G
 from . import skill as K
 from . import state as S
+from . import status as ST
 
 RNG = 14
 
@@ -42,11 +43,13 @@ def plans(me, units, skill, steps, rules):
 
 
 def _worth(me, unit, skill, rules):
-    if not skill["_power"] or unit["hp"] <= 0:
+    if unit["hp"] <= 0:
         return 0
+    if not skill["_power"]:
+        return int(unit["side"] != me["side"] and any(a["case"] in ST.HARMFUL and a["case"] != ST.INTERRUPT and not any(s["id"] == a["id"] for s in unit["status"]) for a in skill["adds"]))
     if unit["side"] == me["side"]:
         return min(unit["attrs"][S.MAX_HP] - unit["hp"], D.heal(me, skill, rules))
-    return min(unit["hp"], D.damage(me, unit, skill, rules)) * D.hit_rate(me, unit, skill, rules) / 100
+    return min(unit["hp"], D.damage(me, unit, skill, rules)) * ST.hit_rate(me, unit, skill, rules) / 100
 
 
 def choose(me, units, skills, normal, steps, rules, rng):
@@ -65,7 +68,7 @@ def choose(me, units, skills, normal, steps, rules, rng):
         return max(finishers, key=lambda p: p["value"])
     saving = me["cp"] >= rules["ai_save"] and any(K.is_scraft(s) and s["cast"] & K.FOE and s["_power"] for s in skills)
     others = options(s for s in attacks if not K.is_scraft(s) and not (saving and s["_expend"] == K.CP and K.cost(me, s)[1]))
-    basic = options([normal])
+    basic = options([normal] if K.usable(me, normal) else [])
     if me["side"] == S.PLAYER:
         return max((p for found in others + basic for p in found), key=lambda p: p["value"] / max(1, p["skill"]["_delay"] + p["skill"]["_spellDelay"]), default=None)
     found = rng.choice(others) if others and (not basic or rng.random() * 100 < rules["ai_skill"]) else basic[0] if basic else []

@@ -48,7 +48,7 @@ def data(**extra):
 
 
 def attrs(d=None, plate=None, **extra):
-    return H.Heroes(d or Design()).attrs(data(**extra), plate)
+    return H.Heroes(d or Design()).sheet(data(**extra), plate).attrs
 
 
 def worn(iid, lv=1, extra=None):
