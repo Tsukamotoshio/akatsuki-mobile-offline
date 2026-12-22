@@ -1,0 +1,83 @@
+"""一场战斗的状态：单位、咏唱、胜负。纯函数，状态是普通字典。
+
+battle：{"units": {Order: 单位}, "line": 行动顺序（timeline.py）}
+单位：{"order", "side"（player / enemy）, "uid", "role", "lv", "attrs"（RoleAttribute → 值）, "hp", "ep", "cp", "pos": [x, y], "spelling"（咏唱中：{"skill", "point" 或 "target", "ally", "fallen"}，否则 None；
+  ally：对自己人用，fallen：能选倒下的单位，如复活魔法）}
+Order：我方先发从 0 起，替补只占号不进场，敌人接在替补后面。
+"""
+from . import timeline as T
+
+PLAYER, ENEMY = "player", "enemy"
+MAX_HP, MAX_EP, SPD = 2, 4, 10                                     # RoleAttribute
+MAX_CP = 200
+
+
+def unit(side, uid, role, lv, attrs, pos, hp=None, ep=None, cp=0):
+    return {"side": side, "uid": uid, "role": role, "lv": lv, "attrs": dict(attrs), "pos": list(pos), "spelling": None,
+            "hp": attrs[MAX_HP] if hp is None else hp, "ep": attrs[MAX_EP] if ep is None else ep, "cp": cp}
+
+
+def create(starters, bench, enemies):
+    """starters / enemies：单位列表；bench：替补人数。"""
+    units = {order: {**u, "order": order} for order, u in [*enumerate(starters), *enumerate(enemies, len(starters) + bench)]}
+    return {"units": units, "line": T.start({order: u["attrs"][SPD] for order, u in units.items() if u["hp"] > 0})}
+
+
+def current(battle):
+    return battle["units"][battle["line"][0][0]]
+
+
+def alive(battle, side=None):
+    return [u for u in battle["units"].values() if u["hp"] > 0 and side in (None, u["side"])]
+
+
+def foes(battle, unit):
+    return [u for u in alive(battle) if u["side"] != unit["side"]]
+
+
+def distance(a, b):
+    return ((a["pos"][0] - b["pos"][0]) ** 2 + (a["pos"][1] - b["pos"][1]) ** 2) ** 0.5
+
+
+def nearest(unit, units):
+    """离得最近的一个，同距离取 Order 小的；没有返回 None。"""
+    return min(units, key=lambda u: (distance(unit, u), u["order"]), default=None)
+
+
+def winner(battle):
+    """敌人全倒 → player；先发全倒 → enemy（替补不能上场）；都还在 → None。同时全倒算我方赢。"""
+    return PLAYER if not alive(battle, ENEMY) else None if alive(battle, PLAYER) else ENEMY
+
+
+def change(unit, hp=0, ep=0, cp=0):
+    """加减资源，返回实际变化 {"hp", "ep", "cp"}。"""
+    before = {k: unit[k] for k in ("hp", "ep", "cp")}
+    limits = {"hp": unit["attrs"][MAX_HP], "ep": unit["attrs"][MAX_EP], "cp": MAX_CP}
+    for key, amount in (("hp", hp), ("ep", ep), ("cp", cp)):
+        unit[key] = max(0, min(limits[key], unit[key] + amount))
+    return {k: unit[k] - v for k, v in before.items()}
+
+
+def bury(battle):
+    """一手结束：把 HP 归零的单位移出行动顺序、收掉它们的咏唱，队首延迟归零。返回这次倒下的 Order。"""
+    down = [order for order, _ in battle["line"] if battle["units"][order]["hp"] <= 0]
+    for order in down:
+        T.remove(battle["line"], order)
+        battle["units"][order]["spelling"] = None
+    T.rebase(battle["line"])
+    return down
+
+
+def retarget(battle, down):
+    """咏唱目标在这一手倒下（down：bury 的返回值）：对敌人的改成离施法者最近的存活敌人，对自己人的改成施法者自己（原版规则）。返回改了的施法者。
+    要在这一手的 226 之前调用，客户端演出倒下时就按新目标挪法术区域。"""
+    changed = []
+    for caster in alive(battle):
+        spelling = caster["spelling"]
+        if not spelling or spelling.get("target") not in down or spelling.get("fallen"):
+            continue
+        target = caster if spelling["ally"] else nearest(caster, foes(battle, caster))
+        if target:                                                 # 敌人全倒时战斗已经结束，不用改
+            spelling["target"] = target["order"]
+            changed.append(caster)
+    return changed

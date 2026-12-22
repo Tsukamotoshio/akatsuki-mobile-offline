@@ -1,0 +1,15 @@
+{
+  "_说明": [
+    "战斗数值的系数（services/battle/damage 读）。原版在服务器上算，客户端里没有公式；出处写在各项的 note 里。",
+    "wiki = PC 版攻略 wiki 的玩家实测；自定 = 查不到依据，按说明文字或能力值量级定的，可以改。"
+  ],
+  "attack": {"value": 2.5, "note": "wiki 検証調査メモ：（攻击值×5 − 防御值×2.5）÷2 × 威力。攻击值是 STR 或 ATS（技能的 _atkType）"},
+  "defense": {"value": 1.25, "note": "同上，防御值是 DEF 或 ADF（技能的 _defType）"},
+  "spread": {"value": 0.0667, "note": "wiki：随机 ±6~7%（基本伤害 ÷15）"},
+  "critical": {"value": 1.5, "note": "wiki：暴击 +50%"},
+  "critical_value": {"value": 0.5, "note": "自定：1 点クリティカル値加多少百分点暴击率。wiki 只说装备的クリティカル率和クリティカル値都影响暴击率，没有比例；石英给 20 起，按 0.5 是 10% 起"},
+  "advantage": {"value": 1.34, "note": "wiki：属性有利 +34%。哪个克哪个在游戏内文本 4114"},
+  "disadvantage": {"value": 0.66, "note": "wiki：属性不利 −34%"},
+  "heal": {"value": 1.0, "note": "自定：回复量 = STR 或 ATS × 威力，不减防御、不浮动"},
+  "hit": {"value": 1.0, "note": "自定：命中率 = 100% + 命中值 − 回避值 + 技能的 _hit，这里是 1 点命中值差多少百分比。wiki 只说由命中值和回避值决定；DEX、AGL 的增减上限是 50、30，像是百分点"}
+}

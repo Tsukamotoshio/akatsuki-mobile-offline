@@ -1,0 +1,356 @@
+"""战斗客户端模型（只给测试用）：照手游客户端的状态机收发消息，收到会让客户端停住的东西就抛 Hang。
+
+规则来自 docs/mobile/07 第 9 节「W0 结论」。画面、寻路、数值不管，只管：
+  - 每个状态等哪种命令、命令队列和等待是否一一对应；
+  - 演出数据里客户端直接解引用的字段；
+  - 自己算的时间轴，和服务器给的对不上时记进 resyncs（客户端会整条重建，不会停）；
+  - 咏唱的法术区域：目标离场后发动会停；
+  - 胜负：202 要在这一手的 226 之前到。
+服务器是一个函数 server(cmd, ints, strs) → [(cmd, ints, strs), …]。
+"""
+import json
+import math
+
+# 服务器 → 客户端
+START_BATTLE, END_BATTLE, ATTACK, RETREAT, SPELL, MOVE, WAIT, END_REWARD, START_TURN, CONTINUE = 201, 202, 203, 204, 205, 206, 207, 209, 211, 212
+RETARGET, SINGLE_RETREAT, OPENING, CHANGE, ATTR_UPDATE, POLLING, END_TURN = 215, 217, 218, 222, 224, 225, 226
+OPENS_ACTION = (ATTACK, RETREAT, SPELL, MOVE, WAIT)                # 这几个只开一手，等 226 才进命令队列
+ACTIONS = (ATTACK, SPELL, MOVE, WAIT, SINGLE_RETREAT)              # AI 状态认的行动
+SILENT = (RETREAT, SPELL, MOVE, WAIT)                              # 只演 225 的 strs[1]
+SPD_ATTR = 10
+MAX_SPD = 130
+INIT_TARRY = MOVE_TARRY = 20
+RUSH = 21                                                          # at_bonus._case：连续行动
+PLAYER, ENEMY = "player", "enemy"
+
+
+class Hang(AssertionError):
+    """客户端会停在这里不再发消息。"""
+
+
+def delay_of(tarry, spd):
+    spd = max(0, min(MAX_SPD, int(spd)))
+    return math.floor(round(tarry * 100 / spd, 4)) if tarry and spd else 0
+
+
+class Unit:
+    def __init__(self, order, side, hp, spd):
+        self.order, self.side, self.hp, self.spd = order, side, hp, spd
+        self.dead = False
+        self.spelling = None                                       # RoleData.spellingInfo
+        self.area = None                                           # 正在咏唱：{"skill", "point" 或 "target"}
+
+
+class Client:
+    """team：[(hp, spd)]，先发在前；bench：替补人数（占 Order，不进场）。
+    mob(role, lv) → (hp, spd)；skill(id) → {"delay", "spell_delay", "affected", "select_map"}，没有返回 None；bonus_case(id) → at_bonus._case。"""
+
+    def __init__(self, server, team, bench, mob, skill, bonus_case=lambda i: 0):
+        self.server, self.team, self.bench, self.mob, self.skill, self.bonus_case = server, team, bench, mob, skill, bonus_case
+        self.units, self.line = {}, []                             # line：[[单位, 延迟]]，按行动先后
+        self.cmds, self.pending = [], None                         # 命令队列；正在拼的一手
+        self.finished, self.win = False, None
+        self.previous_bonus, self.bonuses, self.sync = None, [], {}
+        self.segments, self.left = [], 0
+        self.resyncs, self.turns, self.log = [], 0, []
+
+    # ---- 收发 ----
+    def send(self, cmd, ints=(), strs=()):
+        self.log.append(("C", cmd, list(ints)))
+        for got in self.server(cmd, list(ints), list(strs)):
+            self.receive(*got)
+
+    def receive(self, cmd, ints, strs):
+        self.log.append(("S", cmd, list(ints)))
+        if cmd == START_BATTLE:
+            self._segment(strs[0])
+        elif cmd == END_BATTLE:
+            self.win = bool(strs[0]) and json.loads(strs[0])
+            self.finished = True
+            if self.win:                                           # 赢了才读奖励和收尾演出
+                json.loads(strs[1]), json.loads(strs[2])
+        elif cmd in OPENS_ACTION:
+            self.pending = {"cmd": cmd, "attacks": [], "ticks": [], "ints": ints}
+            if cmd == SPELL:
+                self.pending["spelling"] = self._unit(ints[0]).spelling = self._spelling(strs[0])
+        elif cmd == POLLING:
+            if self.pending is not None:
+                self.pending["attacks"] += json.loads(strs[0])
+                self.pending["ticks"] += json.loads(strs[1])
+        elif cmd == END_TURN:
+            if self.pending is None:
+                raise Hang("226 前面没有 203–207，客户端丢弃这条")
+            self.sync = json.loads(strs[0])["timeline_infos"]
+            self._next_bonus(json.loads(strs[1]))
+            self.cmds.append({**self.pending, "finished": self.finished})
+            self.pending = None
+        elif cmd == START_TURN:
+            self.previous_bonus = None
+            self.cmds.append({"cmd": cmd, "attacks": json.loads(strs[0]), "ticks": []})
+        elif cmd == OPENING:
+            self.sync = json.loads(strs[0])["timeline_infos"]
+            self.cmds.append({**(self.pending or {"attacks": [], "ticks": []}), "cmd": cmd})
+            self.pending = None
+        elif cmd == SINGLE_RETREAT:
+            self.sync = json.loads(strs[0])["timeline_infos"]
+            self._next_bonus(json.loads(strs[1]))
+            self.cmds.append({"cmd": cmd, "attacks": [], "ticks": [], "finished": self.finished})
+        elif cmd == RETARGET:
+            self._unit(ints[0]).spelling = self._spelling(strs[0])
+        elif cmd == ATTR_UPDATE and ints[1] == SPD_ATTR:
+            self._unit(ints[0]).spd = int(ints[2])
+        elif cmd in (CONTINUE, CHANGE):
+            raise NotImplementedError("客户端模型还没有 %d" % cmd)
+
+    def _segment(self, text):
+        if not self.left:
+            self.segments, self.left = [], int(text)
+            return
+        self.segments.append(text)
+        self.left -= 1
+        if not self.left:
+            self._start(json.loads("".join(self.segments)))
+
+    @staticmethod
+    def _spelling(text):
+        info = json.loads(text)
+        if info and info.get("target_battle_order"):               # OnDeserialized：非 0 才减 1，0 就当 Order 0
+            info["target_battle_order"] -= 1
+        return info
+
+    def _next_bonus(self, bonus):
+        self.previous_bonus = self.bonuses.pop(0)
+        self.bonuses.append(bonus)
+
+    def _unit(self, order):
+        if int(order) not in self.units:
+            raise Hang("没有 Order %s 的单位" % order)
+        return self.units[int(order)]
+
+    # ---- 开战 ----
+    def _start(self, battle):
+        first = len(self.team) + self.bench
+        for order, (hp, spd) in enumerate(self.team):
+            self.units[order] = Unit(order, PLAYER, hp, spd)
+        for i, role in enumerate(battle["mob_ids"] or ()):
+            self.units[first + i] = Unit(first + i, ENEMY, *self.mob(role, battle["mob_lv"]))
+        self.bonuses = list(battle["at_bonus"])
+        if not self.bonuses:
+            raise Hang("at_bonus 是空的，战斗界面建不起来")
+        places = [battle["map_deployment"].get(str(o)) for o in self.units]
+        if None in places:
+            raise Hang("map_deployment 缺单位")
+        self.sync = battle["timeline"]["timeline_infos"]
+        self._rebuild()
+        if len(self.line) != len(self.units):
+            raise Hang("开场时间轴缺单位")
+
+    def open(self):
+        """117 → 201，114 → 开场演出。"""
+        self.send(117)
+        if not self.units:
+            raise Hang("117 之后没有收到 201")
+        self.send(114)
+        self._perform(self._wait(OPENING, START_TURN))
+
+    # ---- 一回合 ----
+    def turn(self, auto=0, choose=None):
+        """走一回合；choose(client, unit) 给手动操作：("attack", [目标 Order], 技能, (x, y)) / ("spell", 技能, (x, y)) / ("move", (x, y)) / ("wait",)。"""
+        self.turns += 1
+        self.send(109, [auto])
+        self._perform(self._wait(START_TURN))
+        unit = self.first
+        if unit.area is not None:
+            cmd = self._cast(unit)
+        elif unit.side == ENEMY or auto or choose is None:
+            self.send(111, [auto])
+            cmd = self._wait(*ACTIONS)
+        else:
+            cmd = self._manual(unit, choose(self, unit))
+        self._perform(cmd)
+        self._settle(unit, cmd)
+        self.send(115, [], [json.dumps([[self.units[o].hp if o in self.units else 0 for o in range(max(self.units) + 1)]])])
+        if self.cmds:
+            raise Hang("多发了一条 %d，会错位到下一次演出" % self.cmds[0]["cmd"])
+        if not cmd.get("finished"):
+            for side in (PLAYER, ENEMY):
+                if not self.alive(side):
+                    raise Hang("%s 全倒了，226 之前没有收到 202" % side)
+        return not cmd.get("finished")
+
+    def fight(self, auto=0, choose=None, limit=2000):
+        """打到结束，返回胜负。"""
+        self.open()
+        while self.turn(auto, choose):
+            if self.turns >= limit:
+                raise Hang("%d 回合还没打完" % limit)
+        self.send(107)
+        if self.log[-1][:2] != ("S", END_REWARD):
+            raise Hang("107 之后没有收到 209")
+        return self.win
+
+    @property
+    def first(self):
+        if not self.line:
+            raise Hang("时间轴是空的")
+        return self.line[0][0]
+
+    def alive(self, side):
+        return [u for u in self.units.values() if u.side == side and not u.dead]
+
+    def _wait(self, *kinds):
+        if not self.cmds:
+            raise Hang("在等 %s，什么都没收到" % (kinds,))
+        cmd = self.cmds.pop(0)
+        if cmd["cmd"] not in kinds:
+            raise Hang("在等 %s，收到 %d" % (kinds, cmd["cmd"]))
+        return cmd
+
+    def _manual(self, unit, action):
+        kind, *args = action
+        if kind == "attack":
+            targets, skill, point = args
+            self._send_attack(unit, targets, skill, point)
+            return self._wait(ATTACK)
+        if kind == "spell":
+            skill, point = args
+            self.send(103, [unit.order + 1, skill], [self._point(point)])
+            return self._wait(SPELL)
+        if kind == "move":
+            self.send(104, [unit.order + 1, *args[0]])
+            return self._wait(MOVE)
+        self.send(105)
+        return self._wait(WAIT)
+
+    @staticmethod
+    def _point(point):
+        return json.dumps({"x": point[0], "y": point[1]})
+
+    def _send_attack(self, unit, targets, skill, point):
+        self.send(101, [], [json.dumps([unit.order + 1]), json.dumps([t + 1 for t in targets]), json.dumps(skill), self._point(point)])
+
+    def _cast(self, unit):
+        """咏唱发动：目标从法术区域取。区域只认锚点单位，圈里其他单位不算。"""
+        area = unit.area
+        target = area.get("target")
+        if target is not None and self._unit(target).dead:
+            if self._unit(target).side == unit.side:
+                raise NotImplementedError("客户端模型还没有对倒下的队友咏唱（复活）")
+            raise Hang("Order %d 咏唱的目标 Order %d 已经离场" % (unit.order, target))
+        self._send_attack(unit, [] if target is None else [target], area["skill"], area.get("point") or (0, 0))
+        unit.area = None
+        return self._wait(ATTACK)
+
+    # ---- 演出 ----
+    def _tarry(self, tarry):
+        bonus = self.previous_bonus or self.bonuses[0]
+        return 0 if self.bonus_case(bonus["id"]) == RUSH else tarry
+
+    def _perform(self, cmd):
+        """命令里的演出逐条执行（时间轴先于伤害）。"""
+        kind = cmd["cmd"]
+        if cmd["attacks"] and kind in SILENT:
+            raise Hang("%d 不演 225 的 strs[0]，里面的伤害客户端看不到" % kind)
+        if kind == SPELL:
+            self._begin_spell(self.first, cmd["spelling"])
+        elif kind in (MOVE, WAIT):
+            self._advance(self._tarry(MOVE_TARRY))
+        for info in cmd["attacks"]:
+            skill = self._check(info)
+            if kind == ATTACK:
+                hit = [int(o) for o, a in info["attackees_info"].items() if a.get("is_delay")] if skill["affected"] else []
+                if info.get("is_main_skill"):
+                    self._advance(self._tarry(skill["delay"]), hit, skill["affected"])
+                elif hit:
+                    self._shift(hit, skill["affected"])
+            self._apply(info)
+        for info in cmd["ticks"]:
+            self._check(info)
+            self._apply(info)
+
+    def _check(self, info):
+        if not info.get("caster"):
+            raise Hang("演出没有 caster")
+        self._unit(info["caster"][0])
+        for order in list(info["attackees_info"]) + list(info["extra_status"]):
+            self._unit(order)
+        for key in ("cost_update", "roles_data_update"):
+            if any((info.get(key) or {}).get(part) is None for part in ("role_update", "role_update_by_status")):
+                raise Hang("演出的 %s 是空的" % key)
+        skill = self.skill(info["skill"])
+        if skill is None:
+            raise Hang("技能 %s 不存在" % info["skill"])
+        return skill
+
+    def _apply(self, info):
+        for key in ("cost_update", "roles_data_update"):
+            for order, change in info[key]["role_update"].items():
+                self._unit(order).hp = change.get("hp", self._unit(order).hp)
+        for order, attackee in info["attackees_info"].items():
+            unit = self._unit(order)
+            if attackee.get("cancel_spell"):
+                unit.area = None
+            if unit.dead and unit.hp > 0:
+                raise NotImplementedError("客户端模型还没有复活")
+            if unit.hp <= 0:
+                unit.dead = True
+
+    def _begin_spell(self, unit, info):
+        skill = self.skill(info["skill_id"])
+        if skill is None:
+            raise Hang("技能 %s 不存在" % info["skill_id"])
+        point, target = info.get("target_point"), info.get("target_battle_order")
+        if skill["select_map"] and not point:
+            raise Hang("技能 %s 选格子，SpellingInfo 没给 target_point" % info["skill_id"])
+        if not skill["select_map"] and point:
+            raise Hang("技能 %s 选单位，SpellingInfo 给了 target_point" % info["skill_id"])
+        unit.area = {"skill": info["skill_id"], "point": (point["x"], point["y"])} if point else {"skill": info["skill_id"], "target": self._unit(target).order}
+        self._advance(self._tarry(skill["spell_delay"]))
+
+    def _settle(self, unit, cmd):
+        """DeathPerform + DeathCheck：换法术区域的目标、移除倒下的单位、和服务器的时间轴对账。"""
+        if cmd["cmd"] == SINGLE_RETREAT:
+            unit.dead = True
+        for u in self.units.values():
+            if u.area is not None:
+                if u.spelling is None:
+                    u.area = None
+                elif not u.spelling.get("target_point"):
+                    u.area["target"] = self._unit(u.spelling["target_battle_order"]).order
+        self.line = [x for x in self.line if not x[0].dead]
+        if not self.line:
+            return
+        self._rebase()
+        mine = {str(u.order): (i + 1, d) for i, (u, d) in enumerate(self.line)}
+        theirs = {o: (t["id"], t["delay"]) for o, t in self.sync.items() if int(o) in self.units}
+        if mine != theirs:
+            self.resyncs.append((self.turns, mine, theirs))
+            self._rebuild()
+
+    # ---- 时间轴 ----
+    def _rebuild(self):
+        rows = sorted((t["delay"], t["id"], int(o)) for o, t in self.sync.items() if int(o) in self.units)
+        self.line = [[self.units[o], d] for d, _, o in rows if not self.units[o].dead]
+
+    def _rebase(self):
+        base = self.line[0][1]
+        for x in self.line:
+            x[1] -= base
+
+    def _advance(self, tarry, affected=(), shift=0):
+        """队首行动完：加上这一手的延迟，被推迟 / 提前的单位和它一起排到同延迟的最后。"""
+        head = self.line[0]
+        self._requeue({**{o: shift for o in affected}, head[0].order: delay_of(tarry, head[0].spd) + (shift if head[0].order in affected else 0)}, last=head[0].order)
+        self._rebase()
+
+    def _shift(self, orders, shift):
+        for o in orders:
+            if all(u.order != o for u, _ in self.line):
+                raise Hang("推迟 Order %d，它不在时间轴里" % o)
+        self._requeue({o: shift for o in orders})
+
+    def _requeue(self, changes, last=None):
+        stay = [x for x in self.line if x[0].order not in changes]
+        moved = [[u, max(0, d + int(changes[u.order]))] for u, d in self.line if u.order in changes]
+        moved.sort(key=lambda x: x[0].order == last)
+        self.line = sorted(stay + moved, key=lambda x: x[1])       # 稳定排序：同延迟时动过的在后
