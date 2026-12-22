@@ -236,6 +236,8 @@ def install_rewards():
     RW.roll_itemdrop_into = lambda gid, out, depth=0: r.roll(int(gid), out, depth)
     RW.open_giftbox_into = lambda gid, out: r.open_giftbox(int(gid), out)
     RW.resolve_group = lambda gid, force=None: r.resolve(int(gid), force)
+    old_reward = RW.battle_reward
+    RW.battle_reward = lambda conn: conn._battle_reward() if hasattr(conn, "fought") else old_reward(conn)
     # 旧 grant_result 发角色只改内存不落盘（货币、物品各自落盘），旧代码 12 处调用之后也不一定存：
     # 停服前没有别的落盘，角色就丢了，换角色的东西（容器、邮件、任务）却已经扣掉（2026-11-09 实机：鉴定出的 5 只みっしぃ丢了）
     import quests as Q
@@ -1612,6 +1614,7 @@ class LegacyConn(GS.Conn):
             self.state["dungeon_ko"] = 1                            # 评价看；旧战斗在 115 里记
         if self.state.get(CONQUERING):
             self._conquering_settle(battle)
+        self.fought = battle                                        # 结算（_battle_reward）看它
         end = []
 
         def push(index, uint32=None, uint64=None, sint32=None, strings=None):
@@ -1624,8 +1627,41 @@ class LegacyConn(GS.Conn):
         try:
             B.push_end_battle(self, win)
         finally:
-            del self.push                            # 回到类上的 push
+            del self.push, self.fought               # 回到类上的 push
         return end[0]
+
+    def _battle_reward(self):
+        """重写的战斗打赢了：发经验、货币（services/battle_reward），返回 202 的 Reward。公会、飞行船的加成还是旧实现算的。"""
+        import copy
+        import random
+        import achv
+        import airship_bonus
+        import battle as B
+        import currency
+        import quests as Q
+        from .services import battle_reward as BR
+        from .services.battle import damage
+        from .services.rewards import Rewards
+        design, battle, state = self.design, self.fought, self.state
+        guild = B._guild_battle_bonus(self)
+        lucky = sum(random.random() < guild["sepith_chance"] for wave in battle["waves"] for _ in wave["roles"])      # 公会セピス技術：每个敌人掷一次
+        battle["sepith"] = battle.get("sepith", 0) + lucky * guild["sepith_amount"]
+        exp, money = BR.earned(design, Rewards(design.table("giftbox"), design.table("itemdrop")), battle, damage.load()["gift_chance"], random)
+        exp, sepith = airship_bonus.apply_battle_bonus(self, int(exp * (1 + guild["exp_pct"] / 100)), {t: n for t, n in money.items() if t in BR.SEPITH})
+        money.update(sepith)
+        work = {**state, "role_lv": copy.deepcopy(state.get("role_lv") or {})}
+        levels = BR.level_up(design, work, battle, exp)
+        out = BR.result_json(exp, money, levels)
+        state["role_lv"] = work["role_lv"]
+        state["battle_levelups"] = sum(new - old for *_, old, new in levels)      # 旧实现在 209 之后按它重推角色同步
+        for t, n in money.items():
+            currency.grant(self, t, n)                             # 连同地城「獲得物」和ミラ的成就
+        for _, _, rid, old, new in levels:
+            if new > old:
+                achv.on_role_levelup(self, rid, new - old, new)
+        Q.persist(self)
+        log.info("战斗奖励：经验 %d，货币 %s，升级 %s", exp, money, [(rid, old, new) for _, _, rid, old, new in levels if new > old])
+        return out
 
     def _tower_battle(self, tower, quest, party, spec):
         """无限之塔开战（新模块已经扣了钥匙、回了 4097）：先接这一层的任务（客户端要先认识它，打赢后的完成推送才不会被丢；已完成的不重接），

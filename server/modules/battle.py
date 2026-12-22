@@ -100,7 +100,7 @@ def follow(ctx, battle):
     ours = [(u["role"], u["uid"]) for _, u in sorted(battle["units"].items()) if u["side"] == state.PLAYER]
     side = {"starters": ours, "bench": [(u["role"], u["uid"]) for u in battle["bench"]], "condition": start.condition(battle)}
     after = prepare(ctx, battle["waves"], battle["places"], battle["info"]["now_wave"], side)
-    ctx.put(FIGHT, {**after, "ko": battle.get("ko", False), "waiting": True})
+    ctx.put(FIGHT, {**after, "ko": battle.get("ko", False), "sepith": battle.get("sepith", 0), "waiting": True})
 
 
 def subscribe(events):

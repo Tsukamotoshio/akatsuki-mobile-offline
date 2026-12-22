@@ -57,7 +57,16 @@ def test_who_when_and_how_often():
     assert kinds == [[2, 0], [1], [0, 1, 2]]
     _, all_ = Q._read("★味方全体に50％の確率で被ダメージ吸収効果を与える", "被ダメージ20％吸収")
     assert (all_["chance"], all_["cast"]) == (50, K.SELF | K.TEAM)
-    assert Q._read("★攻撃アーツで敵を倒した時確率でセピスを入手", "攻撃アーツで敵を倒した時に確率20％で") is None
+    _, sepith = Q._read("★攻撃アーツで敵を倒した時確率でセピスを入手", "攻撃アーツで敵を倒した時に確率20％で\n敵の落とすセピスが属性毎に6個ずつ増える")
+    assert (sepith["when"], sepith["kinds"], sepith["chance"], sepith["gives"][0][1]["params"][0]) == (TR.KILL, [1], 20, 6)
+
+
+def test_a_kill_can_leave_sepith_behind():
+    b = battle([unit(S.PLAYER, (0, 0))], [unit(S.ENEMY, (1, 0), hp=1), unit(S.ENEMY, (9, 9))])
+    b["units"][0]["triggers"] = [Q._read("★敵を倒した時確率でセピスを入手", "敵を倒した時に確率100%で敵の落とすセピスが、属性毎に 4 個増える。")[1]]
+    t, _ = turn(b)
+    t.attack([1], B.NEAR, (1, 0))
+    assert b["units"][1]["hp"] == 0 and b["sepith"] == 4
 
 
 def test_item_quartz():

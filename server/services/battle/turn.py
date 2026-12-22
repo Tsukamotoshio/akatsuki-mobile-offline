@@ -458,6 +458,8 @@ class Turn:
             self.combo = max(self.combo, self._extra(me, unit, add, out))
         elif add["case"] == E.STRIKE_CP:
             differ(out, cp=S.change(unit, cp=self.rules["cp"] * self.combo)["cp"])
+        elif add["case"] == E.SEPITH:
+            self.battle["sepith"] = self.battle.get("sepith", 0) + add["params"][0]
         elif add["case"] == E.RENEW:
             out["status"] += self._fresh(unit, ST.renew(unit, add["of"], add["params"][0]))
         elif add["case"] == E.DISPEL:

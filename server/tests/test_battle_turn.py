@@ -102,7 +102,7 @@ class Design:
         return {"_flags": [bool(self.FLAGS[rid] >> i & 1) for i in range(9)]}
 
 
-CASES = sorted({*ST.ATTACHED, ST.INTERRUPT, *E.INSTANT} - {E.EXTRA, E.STRIKE_CP, E.RENEW, E.DISPEL})
+CASES = sorted({*ST.ATTACHED, ST.INTERRUPT, *E.INSTANT} - {E.EXTRA, E.STRIKE_CP, E.RENEW, E.DISPEL, E.SEPITH})
 MASTERS = [None, *({"opening": [], "triggers": [trigger], "traits": {M.PHYSICAL: 30, M.DRAIN: 5, M.HEAL_ARTS: 10}} for trigger in (
     TR.make(TR.WHILE, [(TR.TEAM, Q._add(512, 2, 2, 20)), (TR.TEAM, Q._add(ST.BASIC, 3, 1, 20)), (TR.TEAM, Q._add(E.GAIN_CP, 1, 30))], need=[["hp", True, "以下", 50]], times=1),
     TR.make(TR.EVADE, [(TR.ME, Q._add(Q.CRITICAL_RATE, 0, 1, 40, cap=1))]),
@@ -906,12 +906,12 @@ def test_the_session_opens_the_battle_with_what_the_source_and_the_enemy_group_s
     fight = state[module.FIGHT]
     assert (fight["info"]["now_wave"], fight["info"]["max_wave"], fight["info"]["has_next"], fight["info"]["continue"]) == (1, 2, True, False)
     assert {u["side"] for u in fight["units"].values() if any(t.get("key") == "rule-0-0" for t in u["triggers"])} == {S.PLAYER}
-    fight["again"] = 2
+    fight["again"], fight["sepith"] = 2, 4
     ctx = Ctx(None, state, design=Table(), legacy={"craft_data": dict})
     module.follow(ctx, fight)
     fight = ctx.state(module.FIGHT)
     assert (fight["info"]["now_wave"], fight["info"]["has_next"], fight["info"]["continue"], fight["info"]["mob_group_id"]) == (2, False, False, 2)
-    assert hard == [(0, 30), (50, 30)] and fight["waiting"] and fight["ai_skill"] == 100 and "again" not in fight                    # 第二战起无视护盾；续战次数重新数
+    assert hard == [(0, 30), (50, 30)] and fight["waiting"] and fight["ai_skill"] == 100 and fight["sepith"] == 4 and "again" not in fight                    # 第二战起无视护盾；续战次数重新数
     monkeypatch.setattr(BS, "heroes", None)
     state.clear()
     sent[1:] = []

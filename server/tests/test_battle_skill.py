@@ -54,7 +54,7 @@ def shown(sent):
 
 
 def test_rules_file_is_complete():
-    assert D.load().keys() == {*B.RULES, "at_bonus"}
+    assert D.load().keys() == {*B.RULES, "at_bonus", "gift_chance"}
 
 
 # ---- 消耗 ----

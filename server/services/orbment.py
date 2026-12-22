@@ -9,8 +9,8 @@
     （紧挨中心的第一个槽不受限）；费用 cost[_slotCostsOnUnlock[槽 − 1]]，开了是 1 级。
   - 强化槽：槽开着、没到最高等级；费用 cost[_slotCostsOnUpgrade[槽 − 1] 的第（现等级）项]（逗号分隔，一级一项）。
     最高等级 = 升级费用的项数 + 1；每级加的 EP 在 _slotEpsOnUpgrade，项数比费用少时以 EP 为准（超过了客户端算 EP 会越界）。
-  - 石英升级：quartz._costOnUpgrade 和 _rankOnUpgrade（下一级的物品 id）都要有；核心回路还要经验（物品 attr.xp，
-    战斗得，旧实现在管）≥ _xpOnUpgrade。同一格换成下一级，槽号不变。
+  - 石英升级：quartz._costOnUpgrade 和 _rankOnUpgrade（下一级的物品 id）都要有；核心回路还要经验（物品 attr.xp）
+    ≥ _xpOnUpgrade，手游的表里都是 0，等于不要。同一格换成下一级，槽号不变。
 石英是物品（item._class 6 普通、7 核心回路），石英行 = quartz[item._param1]。
 
 存档（沿用旧实现，按角色实例 uid）：orbments[uid] = {"ranks": {槽: 等级}（只记改过的，其余是表里的默认），
