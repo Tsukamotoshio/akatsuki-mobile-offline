@@ -270,7 +270,7 @@ def update_message(design, s, uids, source=NORMAL, extra=None):
 
 def _work_copy(ctx, keys):
     """这次请求要改的存档键的副本（会话里有的才拷）。不走 ctx.state：它的工作副本出错时也会被提交，这里要成功了才 ctx.put。"""
-    return ctx.work(keys, read=("conquering",))
+    return ctx.work(keys, read=("conquering", "arena"))
 
 
 def register(router):

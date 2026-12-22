@@ -25,14 +25,14 @@ from datetime import date
 
 from . import bag as B
 from . import currency as CUR
-from . import kizuna
+from . import rival
 from .battle import start as BS
 from .battle import state as S
 from .mail import bag_fits
 from .role_data import instances
 
 KEY = "conquering"
-STAGES, TEAMS, TRIES, FRONT, TEAM_SIZE, MIN_RARITY = 9, 3, 3, 4, 8, 4
+STAGES, TEAMS, TRIES, FRONT, TEAM_SIZE = 9, 3, 3, 4, 8
 MAX_CREDIT = RESETS_A_DAY = 5
 BATTLE_TYPE, MOB_GROUP, SCENE = 5, 1, 1                              # BattleType.Conquering（PC 版是 3）
 GIFT, BIG_GIFT = 104601, 104602                                      # 每三关一次大的，和 wiki 一致
@@ -43,7 +43,6 @@ POWER = [0.4 + 0.075 * i for i in range(STAGES)]
 RESET_KEYS = (KEY, "currencies")
 CLAIM_KEYS = (KEY, "currencies", "items", "item_slot_next")
 CLAIM_READ = ("orbments", "backpack_buys", "ship_bonus")
-ATTRS = {"hp": 2, "str": 6, "def": 7, "ats": 8, "adf": 9, "spd": 10}
 
 
 class Refused(Exception):
@@ -72,71 +71,19 @@ def living(st, team):
 
 
 # ---- 敌人 ----
-def _score(sheet, kit):
-    attrs = sheet.sheet(kit["role"], kit["plate"]).attrs
-    return kizuna.score({key: int(attrs[a]) for key, a in ATTRS.items()})
-
-
-def team_score(scores):
-    """客户端显示的一队战力：最高的一个，加上别人的十分之一。"""
-    return max(scores) + (sum(scores) - max(scores)) // 10
-
-
-def _lines(design):
-    """能当敌人的角色：{(角色组, 装扮): [从 ★4 起的各阶]}。"""
-    levels, out = design.table("level"), {}
-    for rid, row in sorted(design.table("role").items()):
-        if row["_craftGroup"] and row["_avatarId"] and not row["_nonRegular"] and row["_rarity"] >= MIN_RARITY and row["_levelGroup"] in levels:
-            out.setdefault((row["_roleGroup"], row["_avatarId"]), []).append(rid)
-    return {key: sorted(rids, key=lambda r: (design.row("role", r)["_rarity"], levels[design.row("role", r)["_levelGroup"]]["_lvMin"], r)) for key, rids in out.items()}
-
-
-def _enemy(design, crafts, rid, lv, uid, model, rate):
-    """rid 这个角色 lv 级，装备等级、导力器、クオーツ照 model（自己的一个角色的 RoleData）的 rate 倍。"""
-    row = design.row("role", rid)
-    data = {"id": rid, "uid": uid, "level": lv, "equipment": [row["_weapon"], row["_armor"], 0], "equipment_lv": [int(n * rate) for n in model.get("equipment_lv", (0, 0, 0))],
-            "orbment": [int(n * rate) for n in model.get("orbment", (0,) * 7)], "locked": False, "faction": 0, "avatar": {str(row["_avatarId"]): 0},
-            "quartz": [iid if i <= 6 * rate else 0 for i, iid in enumerate(model.get("quartz", (0,) * 7))]}
-    group = row["_craftGroup"]
-    return {"role": data, "plate": None, "lines": [], "book": {str(group): {"craft_group": group, "crafts": crafts.taught(group)}}}
-
-
-def _fit(design, sheet, crafts, rids, uid, model, target, rate):
-    """这个角色的哪一阶、哪一级最接近 target：先找满级够得着的最低一阶，再在里面找等级。"""
-    def make(rid, lv):
-        kit = _enemy(design, crafts, rid, lv, uid, model, rate)
-        return _score(sheet, kit), kit
-
-    def bounds(rid):
-        group = design.row("level", design.row("role", rid)["_levelGroup"])
-        return group["_lvMin"], group["_lvMax"]
-
-    rid = next((r for r in rids if make(r, bounds(r)[1])[0] >= target), rids[-1])
-    low, high = bounds(rid)
-    while low < high:
-        middle = (low + high) // 2
-        low, high = (low, middle) if make(rid, middle)[0] >= target else (middle + 1, high)
-    return make(rid, low)
-
-
 def enemies(design, sheet, crafts, own, rng):
     """九关的敌人。own：自己最强的 TOP 人的 kit。"""
-    scored = [(_score(sheet, kit), kit["role"]) for kit in own] or [(0, {})]
-    base, lines, out = sum(score for score, _ in scored) / len(scored), _lines(design), []
-    groups = sorted({group for group, _ in lines})
+    scored = [(rival.score(sheet, kit), kit["role"]) for kit in own] or [(0, {})]
+    known, out = rival.lines(design), []
     for stage, power in enumerate(POWER, 1):
-        team = []
-        for i, group in enumerate(rng.sample(groups, min(FRONT, len(groups))), 1):
-            line = lines[rng.choice(sorted(key for key in lines if key[0] == group))]
-            rids = [r for r in line if design.row("role", r)["_rarity"] <= MIN_RARITY + (stage - 1) // 3] or line[:1]
-            team.append(_fit(design, sheet, crafts, rids, "conquering-%d-%d" % (stage, i), rng.choice(scored)[1], base * power, power))
-        out.append({"score": team_score([score for score, _ in team]), "gift_box": BIG_GIFT if stage % 3 == 0 else GIFT, "kits": [kit for _, kit in team]})
+        team = rival.team(design, sheet, crafts, known, scored, power, rival.MIN_RARITY + (stage - 1) // 3, "conquering-%d" % stage, rng)
+        out.append({"score": rival.team_score([score for score, _ in team]), "gift_box": BIG_GIFT if stage % 3 == 0 else GIFT, "kits": [kit for _, kit in team]})
     return out
 
 
 def eligible(design, s):
     """能编进队伍的 {uid: 角色}。"""
-    return {uid: rid for _, uid, rid in instances(s) if (design.row("role", rid) or {}).get("_rarity", 0) >= MIN_RARITY}
+    return {uid: rid for _, uid, rid in instances(s) if (design.row("role", rid) or {}).get("_rarity", 0) >= rival.MIN_RARITY}
 
 
 def fill(design, sheet, crafts, builder, book, s, st, rng=random):
@@ -146,7 +93,7 @@ def fill(design, sheet, crafts, builder, book, s, st, rng=random):
     lv = {uid: builder.level(s, design.row("role", rid), rid, uid) for uid, rid in eligible(design, s).items()}
     strong = sorted(eligible(design, s).items(), key=lambda m: (-design.row("role", m[1])["_rarity"], -lv[m[0]], m[0]))[:2 * TOP]
     kits = BS.kits(design, builder, s, [(rid, uid) for uid, rid in strong], crafts, book)
-    st["enemies"] = enemies(design, sheet, crafts, sorted(kits, key=lambda kit: -_score(sheet, kit))[:TOP], rng)
+    st["enemies"] = enemies(design, sheet, crafts, sorted(kits, key=lambda kit: -rival.score(sheet, kit))[:TOP], rng)
 
 
 # ---- 操作 ----
@@ -176,7 +123,7 @@ def sortie(st, stage, team):
     kits = [st["kits"][uid] for uid in living(st, team)]
     foes = st["enemies"][stage - 1]["kits"]
     spec = {"roles": [kit["role"]["id"] for kit in foes], "uids": [kit["role"]["uid"] for kit in foes], "group": MOB_GROUP, "lv": 1, "cls": 0, "scene": SCENE, "trigger_id": 0, "source": KEY, "type": BATTLE_TYPE, "continue": False,
-            "kits": foes, "harden": [RESIST, WITHER], "stage": stage, "team": team}
+            "kits": foes, "unarm": True, "harden": [RESIST, WITHER], "stage": stage, "team": team}
     members = [(kit["role"]["id"], kit["role"]["uid"]) for kit in kits]
     now = {uid: {BS.HP: v["hp"], BS.EP: v["ep"], BS.CP: v["cp"]} for uid, v in st["status"].items()}
     return spec, {"starters": members[:FRONT], "bench": members[FRONT:], "condition": now, "kits": kits}

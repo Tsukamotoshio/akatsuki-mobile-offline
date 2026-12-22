@@ -1,5 +1,5 @@
 """試練の道（讨伐）：同步、编成、出击、领奖、リセット。规则和协议见 services/conquering。
-战斗归重写的战斗，桥排站位、收尾（legacy_bridge.install_conquering，provider conquering_battle）。
+战斗归重写的战斗，桥排站位、收尾（legacy_bridge.install_kit_battles，provider kit_battle）。
 
 步骤：本地 docs/mobile/07-进度与实施手册.md 的 W4c-5。命令号和错误码：proto.MODULES["conquering"]（从客户端枚举生成）。
 """
@@ -113,7 +113,7 @@ def register(router):
         ctx.send(C_CONQUERING, u32=[[D["BattleStart"]], [0, stage]], u64=[_request(rpc)], strs=[[]])
 
         def run():
-            ctx.legacy["conquering_battle"](spec, side)
+            ctx.legacy["kit_battle"](spec, side)
             return []
         ctx.defer(run)
         return None, None

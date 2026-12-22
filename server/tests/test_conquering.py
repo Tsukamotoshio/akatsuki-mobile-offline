@@ -16,6 +16,7 @@ from server.ids import C_BACKPACK, C_CONQUERING, C_CURRENCY, S_CONQUERING   # no
 from server.modules import conquering as N                         # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import conquering as CQ                       # noqa: E402
+from server.services import rival                                  # noqa: E402
 from server.services.battle import effect as E                     # noqa: E402
 from server.services.battle import skill as K                      # noqa: E402
 from server.services.battle import start as BS                     # noqa: E402
@@ -75,7 +76,7 @@ def game(monkeypatch):
     N.register(router)
 
     def send(name, *args, texts=(), at=NOW):
-        ctx = Ctx(FixedClock(at), s, design=Design(), legacy={"craft_data": dict, "conquering_battle": lambda spec, side: opened.append((spec, side))})
+        ctx = Ctx(FixedClock(at), s, design=Design(), legacy={"craft_data": dict, "kit_battle": lambda spec, side: opened.append((spec, side))})
         return router.dispatch(ctx, Rpc.make(S_CONQUERING, u32=[[N.M.up[name]], list(args)], u64=[[77]], strs=[list(texts)]))
     return send, s, opened
 
@@ -213,15 +214,15 @@ def test_enemies_get_stronger_and_stay_near_the_target(monkeypatch):
             hp = 100 * data["level"] + 10 * sum(data["equipment_lv"])
             return types.SimpleNamespace(attrs={2: hp, 6: 0, 7: 0, 8: 0, 9: 0, 10: 50})
     own = [{"role": {"id": 105, "uid": "u", "level": 38, "equipment_lv": [10, 10, 0], "orbment": [0, 4, 4, 4, 4, 4, 4], "quartz": [9] * 7}, "plate": None}]
-    base = CQ._score(Sheet(), own[0])
+    base = rival.score(Sheet(), own[0])
     foes = CQ.enemies(Design(), Sheet(), types.SimpleNamespace(taught=lambda g: [g]), own, random.Random(5))
     assert [len(e["kits"]) for e in foes] == [4] * 9 and [e["gift_box"] for e in foes] == [CQ.GIFT, CQ.GIFT, CQ.BIG_GIFT] * 3
     assert all(a["score"] < b["score"] for a, b in zip(foes, foes[1:]))
     for power, e in zip(CQ.POWER, foes):
         assert len({TABLES["role"][k["role"]["id"]]["_roleGroup"] for k in e["kits"]}) == 4
         for k in e["kits"]:
-            top = TABLES["level"][TABLES["role"][k["role"]["id"]]["_levelGroup"]]["_lvMax"]
-            assert k["role"]["level"] == top or abs(CQ._score(Sheet(), k) - base * power) <= 110
+            ends = TABLES["level"][TABLES["role"][k["role"]["id"]]["_levelGroup"]].values()
+            assert k["role"]["level"] in ends or abs(rival.score(Sheet(), k) - base * power) <= 110
     assert foes[0]["kits"][0]["role"]["quartz"].count(9) == 3 and foes[8]["kits"][0]["role"]["quartz"].count(9) == 7
     assert CQ.enemies(Design(), Sheet(), types.SimpleNamespace(taught=lambda g: [g]), [], random.Random(5))[0]["kits"][0]["role"]["level"] == 1
 
@@ -269,10 +270,10 @@ def conn(monkeypatch):
     """旧连接的替身：正在打試練の道第 2 关；settled：记了的关卡。"""
     from server import legacy_bridge as LB
     c = LB.LegacyConn.__new__(LB.LegacyConn)
-    fight = {**battle([unit(S.PLAYER, (5, 5))], [unit(S.ENEMY, (6, 5))]), "bench": [], "waves": [{"source": "conquering", "stage": 2, "team": 1}]}
-    c.state = {LB.CONQUERING: True, "in_battle": True, "battle_mobs": {"party": {}}, BS.FIGHT: fight}
+    fight = {**battle([unit(S.PLAYER, (5, 5))], [unit(S.ENEMY, (6, 5))]), "bench": [], "waves": [{"source": "conquering", "kits": [], "stage": 2, "team": 1}]}
+    c.state = {LB.KIT_BATTLE: CQ.KEY, "in_battle": True, "battle_mobs": {"party": {}}, BS.FIGHT: fight}
     c.settled = []
-    monkeypatch.setattr(LB.LegacyConn, "_conquering_settle", lambda self, b: self.settled.append(b["waves"][0]["stage"]))
+    monkeypatch.setattr(LB.LegacyConn, "_kit_settle", lambda self, b: self.settled.append(b["waves"][0]["stage"]))
     return c
 
 
@@ -287,7 +288,7 @@ def test_a_fight_that_cannot_be_resumed_is_settled_and_leaves_nothing(conn, monk
     from server import legacy_bridge as LB
     monkeypatch.setattr(LB.LR, "battle_messages", lambda c: 1 / 0)
     assert conn._resume_battle() == [] and conn.settled == [2]
-    assert not {LB.CONQUERING, "in_battle", "battle_mobs", BS.FIGHT} & set(conn.state)
+    assert not {LB.KIT_BATTLE, "in_battle", "battle_mobs", BS.FIGHT} & set(conn.state)
 
 
 def test_a_request_without_its_arguments_is_answered(game):

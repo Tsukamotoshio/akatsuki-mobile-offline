@@ -30,7 +30,7 @@ from .trigger import COMPLETED
 
 KEY, BONUS_KEY = "airship", "ship_bonus"
 KEYS = (KEY, BONUS_KEY, "currencies", "items", "item_slot_next")
-READ = ("quests", "player_lv", "orbments", "backpack_buys", "conquering", "deploy_uids", "team_sub_uids",
+READ = ("quests", "player_lv", "orbments", "backpack_buys", "conquering", "arena", "deploy_uids", "team_sub_uids",
         "roles_owned", "role_dupes", "role_base_gone", "role_uid_override")
 BC, MIRA = 1, 16
 GATES = {1: 9, 2: 14, 3: 18}                                       # 船型 → 舱位数（AirshipDefine）

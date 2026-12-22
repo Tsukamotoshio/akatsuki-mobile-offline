@@ -85,7 +85,7 @@ def mobs(design, roles, uids, lv, place, first, pierce=0, only=0, tough=0, hp=0)
 
 
 def unarm(design, battle):
-    """アクセサリー「土壇場マペット」不能用（文本 2432）：装备给的「戦闘不能回避」去掉，角色自己的不动。常驻加成之前调。"""
+    """アクセサリー「土壇場マペット」不能用（文本 2432、305484）：装备给的「戦闘不能回避」去掉，角色自己的不动。常驻加成之前调。"""
     gear = {row[k] for row in design.table("equipment").values() for k in ("_add1", "_add2", "_add3") if row[k]}
     for unit in members(battle).values():
         unit["passives"] = [sid for sid in unit["passives"] if sid not in gear or all(add["case"] != M.UNDYING for add in K.load(design, sid)["adds"])]

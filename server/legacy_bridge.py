@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import game_server as GS                                              # noqa: E402
 from . import legacy_resume as LR                                     # noqa: E402
 from . import rewrite as RW                                           # noqa: E402
-from .ids import C_BATTLE                                   # noqa: E402
+from .ids import C_ARENA, C_BATTLE, C_CONQUERING            # noqa: E402
 from .services.craft import apply_extra                               # noqa: E402
 from .services import dungeon as DG                                   # noqa: E402
 from .services import dungeon_battle as DB                             # noqa: E402
@@ -108,7 +108,7 @@ def start(design, skip_tutorials=False):
     install_retreat()
     install_endless_tower(design)
     install_challenge(design)
-    install_conquering()
+    install_kit_battles()
     install_leveling(design)
     install_gacha(design)
     install_backpack(design)
@@ -1010,7 +1010,7 @@ def install_endless_tower(design):
     B.reward_json = reward_json
 
 
-CONQUERING = "conquering_battle"                  # 正在打試練の道（旧实现也认这个标记，打完调 conquering.on_battle_end）
+KIT_BATTLE = "conquering_battle"                  # 正在打試練の道 / 武術大会：值是 spec 的 source。旧实现认这个标记，打完调 conquering.on_battle_end
 RAID_HPS = "raid_hps"                             # 这一场レイドバトル敌方各只的开场血量
 
 
@@ -1085,32 +1085,22 @@ def install_challenge(design):
     LC._st = lambda conn: {"total": CH.guild_score(CH.roll(conn.state.get(CH.KEY), business_day(clock.now()))["guild_damage"])}
 
 
-def install_conquering():
-    """試練の道的战斗由新模块开（modules/conquering → LegacyConn._conquering_battle）、只归重写的战斗；旧代码里改三处：
-    - 打完的收尾（conquering.on_battle_end）：推 20 和完整同步，记账在分出胜负时已经做了（_conquering_settle）。
+def install_kit_battles():
+    """試練の道、武術大会的战斗由新模块开（LegacyConn._kit_battle）、只归重写的战斗；旧代码里改三处：
+    - 打完的收尾（conquering.on_battle_end）：推各自的结束消息，记账在分出胜负时已经做了（_kit_settle）。
     - 没有经验和掉落：奖励是 null，客户端不出结算画面。
     - 中途断掉的一场留下的标记，下一场别的战斗开场时清掉。"""
     import battle as B
     import conquering as LC
-    from .ids import C_CONQUERING
-    from .modules import conquering as MC
-    from .services import conquering as CQ
     reward, push_start = B.reward_json, B.push_start_battle
 
-    def on_battle_end(conn):
-        conn.state.pop(CONQUERING, None)
-        st = conn.state[CQ.KEY]
-        messages = [([[MC.D["BattleEnd"]], [0, st["stage"]]], [[0]], [[]]), *MC.sync_messages(st)]
-        for u32, u64, strs in messages:
-            conn.push(C_CONQUERING, uint32=u32, uint64=u64, strings=strs)
-
     def push_start_battle(conn):
-        if (conn.state.get("battle_mobs") or {}).get("source") != CQ.KEY:
-            conn.state.pop(CONQUERING, None)
+        if conn.state.get(KIT_BATTLE) != (conn.state.get("battle_mobs") or {}).get("source"):
+            conn.state.pop(KIT_BATTLE, None)
         return push_start(conn)
 
-    LC.on_battle_end = on_battle_end
-    B.reward_json = lambda conn, win: None if conn.state.get(CONQUERING) else reward(conn, win)
+    LC.on_battle_end = lambda conn: conn._kit_end(conn.state.pop(KIT_BATTLE))
+    B.reward_json = lambda conn, win: None if conn.state.get(KIT_BATTLE) else reward(conn, win)
     B.push_start_battle = push_start_battle
 
 
@@ -1269,7 +1259,7 @@ class LegacyConn(GS.Conn):
             "tower_battle": self._tower_battle,
             "tower_challenged": lambda: self._achv(("on_daily", TOWER_DAILY_KEY),),
             "raid_battle": self._raid_battle,
-            "conquering_battle": self._conquering_battle,
+            "kit_battle": self._kit_battle,
             "dungeon_cleared": self._dungeon_cleared,
             "advanced": self._advanced,
             "disbanded": self._disbanded,
@@ -1308,17 +1298,17 @@ class LegacyConn(GS.Conn):
             return LR.battle_messages(self)
         except Exception:
             log.exception("续战拼不出来，放弃这一场")
-            if self.state.pop(CONQUERING, None):
-                self._conquering_settle(self.state[BS.FIGHT])
+            if self.state.pop(KIT_BATTLE, None):
+                self._kit_settle(self.state[BS.FIGHT])
             self._drop_battle()
             LR.drop(self)
             return []
 
     def _resume_drop(self, run):
-        """放弃：这一场 / 这一局不算，地城的照离开地城收尾；試練の道的算撤退。"""
+        """放弃：这一场 / 这一局不算，地城的照离开地城收尾；試練の道、武術大会的算撤退。"""
         fight = RS.thaw(self.state[RS.KEY]).get(BS.FIGHT) if self.state.get(RS.KEY) else None
-        if fight and fight["waves"][0].get("source") == "conquering":
-            self._conquering_settle(fight)
+        if fight and "kits" in fight["waves"][0]:
+            self._kit_settle(fight)
         LR.drop(self)
         if run:
             self._dungeon_mirror(None)
@@ -1499,12 +1489,19 @@ class LegacyConn(GS.Conn):
         return bool(state.get("in_battle"))
 
     def _open(self, spec, side=None):
-        if not self.opener(spec, self._new_battle(spec, side)):       # 没开成：别留在「战斗中」，不然以后都开不了战
+        """返回开成没有。没开成：别留在「战斗中」，不然以后都开不了战。"""
+        try:
+            opened = self.opener(spec, self._new_battle(spec, side))
+        except Exception:
+            log.exception("开战出错")
+            opened = False
+        if not opened:
             self._drop_battle()
+        return opened
 
     def _drop_battle(self):
         """这一场不打了，开战时留的标记都去掉。"""
-        for key in ("in_battle", "battle_mobs", "quickbattle", "story_battle_trigger", "story_battle_in_dungeon", CONQUERING, BS.FIGHT):
+        for key in ("in_battle", "battle_mobs", "quickbattle", "story_battle_trigger", "story_battle_in_dungeon", KIT_BATTLE, BS.FIGHT):
             self.state.pop(key, None)
 
     def _new_battle(self, spec, side=None):
@@ -1586,8 +1583,8 @@ class LegacyConn(GS.Conn):
             self.state[FLED] = True
         if battle.get("ko") and self.state.get("dungeon_instance"):
             self.state["dungeon_ko"] = 1                            # 评价看
-        if self.state.get(CONQUERING):
-            self._conquering_settle(battle)
+        if self.state.get(KIT_BATTLE):
+            self._kit_settle(battle)
         self.fought = battle                                        # 结算（_battle_reward）看它
         end = []
 
@@ -1653,21 +1650,73 @@ class LegacyConn(GS.Conn):
         self.state.update({"battle_type": 2, "challenge_battle": True, RAID_HPS: list(spec["hps"])})
         B.run_auto_battle(self, spec)
 
-    def _conquering_battle(self, spec, side):
-        """試練の道开战（新模块已经查过、冻结好编成）。旧实现记账时按 "party" 排人数和站位。"""
+    def _kit_battle(self, spec, side):
+        """試練の道、武術大会开战（新模块已经查过、备好双方）。旧实现记账时按 "party" 排人数和站位。
+        武術大会开成了才扣次数或者 BC，马上存一份，这时断线也能接着打；没开成的推结束消息，客户端才离得开 VS 画面。"""
+        import quests as Q
+        from .services import arena as AR
+        from .services import currency as CUR
         spec["party"] = {"starters": [rid for rid, _ in side["starters"]], "subs": [rid for rid, _ in side["bench"]], "slots": []}
-        self.state.update({"battle_mobs": spec, CONQUERING: True})
-        self._open(spec, side)
+        self.state.update({"battle_mobs": spec, KIT_BATTLE: spec["source"]})
+        opened = self._open(spec, side)
+        if spec["source"] == AR.KEY:
+            st = self.state[AR.KEY]["modes"][str(spec["mode"])]
+            if opened:
+                self.snapshot = True
+                for update in AR.charge(self.design, self.state, st, spec):
+                    index, u32, s32, strs = CUR.update_rpc(update)
+                    self.push(index, uint32=u32, sint32=s32, strings=strs)
+                Q.persist(self)
+            else:
+                self.arena_done = spec["mode"], AR.settle(st, {**spec, "fight": 0}, None)
+                self._kit_end(AR.KEY)
 
-    def _conquering_settle(self, battle):
-        """試練の道打完、撤退、中途放弃：分出胜负就记，不等客户端点完。"""
+    def _kit_settle(self, battle):
+        """試練の道、武術大会打完、撤退、中途放弃：分出胜负就记，不等客户端点完。"""
         import quests as Q
         from .core.clock import SystemClock, business_day
         from .services import conquering as CQ
-        st = CQ.roll(self.state.get(CQ.KEY), business_day(SystemClock().now()))
-        CQ.settle(st, battle, ST.winner(battle))
-        self.state[CQ.KEY] = st
+        spec, won, day = battle["waves"][0], ST.winner(battle), business_day(SystemClock().now())
+        if spec["source"] == CQ.KEY:
+            st = CQ.roll(self.state.get(CQ.KEY), day)
+            CQ.settle(st, battle, won)
+            self.state[CQ.KEY] = st
+        else:
+            self._arena_settle(spec, won, day)
         Q.persist(self)
+
+    def _arena_settle(self, spec, won, day):
+        """武術大会：分数、AP、成就和戦闘手帳；结束时要推的留给 _kit_end。"""
+        import battlestats
+        import energy
+        from .ids import C_MONSTER_BOOK
+        from .modules import monster_book as MB
+        from .services import arena as AR
+        st = AR.roll(self.state, spec["mode"], day)
+        self.arena_done = spec["mode"], AR.settle(st, spec, won)
+        if not spec["fight"]:                                       # 练习、跨了周的
+            return
+        if won:
+            energy.set_energy(self, 1, energy.get(self, 1) + 1)
+        for key in ("arena", *(["arena_wins"] if won == ST.PLAYER else [])):
+            battlestats.bump(self, key, 1)
+        if st["joined"]:                                            # 打到一半跨了周的不看
+            for u32, strs in MB.best_rank(battlestats.stats(self), AR.rank(st["score"], AR.passed(st, day)) + 1):
+                self.push(C_MONSTER_BOOK, uint32=u32, strings=strs)
+        self._achv(("on_daily", "d_tournament"), ("bump", "cum_tournament"))
+
+    def _kit_end(self, source):
+        """玩家点完了，客户端回面板之前要的消息。"""
+        from .modules import arena as MA
+        from .modules import conquering as MC
+        from .services import conquering as CQ
+        if source == CQ.KEY:
+            st = self.state[CQ.KEY]
+            for u32, u64, strs in [([[MC.D["BattleEnd"]], [0, st["stage"]]], [[0]], [[]]), *MC.sync_messages(st)]:
+                self.push(C_CONQUERING, uint32=u32, uint64=u64, strings=strs)
+        else:
+            for u32, s32, strs in MA.result_messages(*self.arena_done):
+                self.push(C_ARENA, uint32=u32, sint32=s32, strings=strs)
 
     def _dungeon_cleared(self, exp, instance, section, first):
         """地城通关之后（新模块已经提交了评价、次数、首次 S 的奖励）旧实现管的，照旧实现通关时的顺序：分队经验和等级推送、

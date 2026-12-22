@@ -7,15 +7,9 @@ feed(消息类型, 包体) 返回要发出去的 [(消息类型, 包体)]：可�
 一条消息里有多个 RPC 时拆成每条一个 RPC 逐个处理（客户端、服务器都按 RPC 逐个处理，拆开不影响语义）。
 
 已处理的差异（依据见 docs/findings/06-jp-mobile.md 和 docs/MVP开发计划.md 的 J4b 记录）：
-  - 竞技场（C_ARENA）：手游 Invoke 是 (uint, uint, List<int>, List<string>)，PC 少第二个 uint，
-    这个 uint 是竞技场模式（ArenaMode：0 Normal、1 Ban；登录时两种各同步一次）。PC 对一个请求可能连推
-    好几条应答，所以每转发一个竞技场请求就紧跟一条带特殊 id 的心跳当"围栏"：服务器按顺序处理请求，
-    围栏的心跳应答一到，前一个请求的应答就全发完了。围栏之前的竞技场应答都填这个请求的模式，围栏应答吞掉。
-    784 sync_reply 手游要字符串 ≥7 个（PC 发 4 个），补空串
   - 手游独有、PC 服务器不认识的请求由桥代答（Shared.replies）：S_BACKPACK 115 EnchantTimesReq → 116；
     手游独有模块的同步见 STUBS
 """
-import collections
 import json
 import os
 import sys
@@ -25,8 +19,6 @@ import titan as T          # noqa: E402
 import rpc_ids as R        # noqa: E402
 
 MSG_RPC = T.MSG_RPC
-FENCE_BASE = 0x7E57_0000_0000_0000      # 围栏心跳的请求 id（远大于客户端自己的递增 id）
-HEARTBEAT_REQ, HEARTBEAT_REPLY = 16, 17
 
 
 # 手游独有模块的 RPC 哈希（上行 = 手游→服，下行 = 服→手游；PC 的 rpc_ids.py 里没有）。
@@ -96,9 +88,6 @@ class Shared:
     """一条连接上、上下行共享的状态。"""
 
     def __init__(self):
-        # 竞技场：[(模式, 围栏 id)]，队头是服务器正在应答的那个请求
-        self.arena = collections.deque()
-        self.next_fence = FENCE_BASE
         # 桥自己回给手游的消息（手游独有、PC 服务器不认识的请求），由 legacy_bridge.py 发出
         self.replies = []
 
@@ -124,25 +113,7 @@ class Downstream(Rewriter):
     """服 → 手游。"""
 
     def one(self, mtype, head, raw):
-        rpc = T.parse_rpc(raw)
-        u32, u64, s32, strs = T.rpc_buckets(rpc)
-        cmd = cmd_of(u32, s32)
-        index = rpc["index"]
-        keep = [(mtype, rpc_body(head, raw))]
-        if index == R.C_SESSION and cmd == HEARTBEAT_REPLY and u64 and u64[0] and u64[0][0] >= FENCE_BASE:
-            arena = self.shared.arena
-            if arena and arena[0][1] == u64[0][0]:
-                arena.popleft()
-            return []                                   # 围栏应答不给手游
-        if index == R.C_ARENA and len(u32) == 1:
-            arena = self.shared.arena
-            mode = arena[0][0] if arena else 0
-            if cmd == 784 and strs:
-                # 手游 SyncArenaDataReply 要 sint32 和字符串都 ≥7 个，否则直接返回、同步永远不完成；
-                # PC 只发 4 个字符串，后面几个手游先判空再用，补空串
-                strs[0] = strs[0] + [""] * (7 - len(strs[0]))
-            return [(mtype, encode(index, u32 + [[mode]], u64, s32, strs, head))]
-        return keep
+        return [(mtype, rpc_body(head, raw))]
 
 
 class Upstream(Rewriter):
@@ -175,10 +146,4 @@ class Upstream(Rewriter):
             self.shared.replies.append((MSG_RPC, msg))
             self.log("代答 %d/%d → %d/%d" % (index, cmd, c_index, reply))
             return []
-        if index == R.S_ARENA:
-            mode = u32[1][0] if len(u32) > 1 and u32[1] else 0
-            fence = self.shared.next_fence
-            self.shared.next_fence += 1
-            self.shared.arena.append((mode, fence))
-            return keep + [(mtype, encode(R.S_SESSION, [[HEARTBEAT_REQ]], [[fence]], None, None, head))]
         return keep

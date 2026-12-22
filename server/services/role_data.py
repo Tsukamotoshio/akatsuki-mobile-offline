@@ -64,8 +64,8 @@ def instances(state):
 
 
 def in_teams(state):
-    """在编成里的实例 uid：主编成（複製体占着的 behavior 看不出来）、試練の道。不能当素材、解雇。"""
-    trial = ((state.get("conquering") or {}).get("teams") or {}).values()
+    """在编成里的实例 uid：主编成（複製体占着的 behavior 看不出来）、試練の道、武術大会。不能当素材、解雇。"""
+    trial = [*((state.get("conquering") or {}).get("teams") or {}).values(), *(mode["team"] for mode in ((state.get("arena") or {}).get("modes") or {}).values())]
     return {*(state.get("deploy_uids") or ()), *(state.get("team_sub_uids") or ()), *(uid for team in trial for uid in team)}
 
 

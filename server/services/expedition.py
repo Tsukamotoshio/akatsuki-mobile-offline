@@ -18,7 +18,7 @@
 """
 from . import airship as AS
 from .airship import Refused
-from .conquering import team_score
+from .rival import team_score
 from .mail import full
 from .training_event import cleared
 

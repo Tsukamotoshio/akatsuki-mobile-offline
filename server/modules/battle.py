@@ -83,7 +83,7 @@ def prepare(ctx, waves, places, n, side):
     battle["info"]["retreat_rate"] = rules["retreat"]
     battle["pool"] = bonus.pool(design, rules)
     battle["bonus"] = [bonus.roll(battle["pool"], _rng) for _ in battle["bonus"]]
-    if "harden" in spec:
+    if spec.get("unarm"):
         start.unarm(design, battle)
     passive.opening(battle, lambda sid: K.load(design, sid), rules, _rng, lambda sid: note.read(design, sid),
                     first=passive.FIRST.get(battle["info"]["combat_state"]))
