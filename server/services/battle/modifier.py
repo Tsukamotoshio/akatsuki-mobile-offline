@@ -33,8 +33,8 @@ VALUE_AT = {**dict.fromkeys((*ELEMENT_DEALT, *ELEMENT_TAKEN, *HEALED, *ANY_TARRY
 
 PHYSICAL, MAGIC, HEAL_ARTS, ARTS_CRITICAL, DRAIN = "physical", "magic", "heal_arts", "arts_critical", "drain"      # unit["traits"]：随机伤害率的上限、回复アーツ、アーツ的暴击率、普攻和战技吸血
 CRAFT, ART, ATTACK = 0, 1, 2                                       # skill._type
-PIERCING, IGNORE, FIRM = "pierce", "ignore", "firm"                # 触发效果给这一次出手的特性：贯穿 "cases" 里的护盾、无视 [%] 的减伤、不击退
-PERKS = (PIERCING, IGNORE, FIRM)
+PIERCING, IGNORE, FIRM, FEWER = "pierce", "ignore", "firm", "fewer"      # 触发效果给这一次出手的特性：贯穿 "cases" 里的护盾、无视 [%] 的减伤、不击退、连击少打 [几下]
+PERKS = (PIERCING, IGNORE, FIRM, FEWER)
 KINDS = {0: (CRAFT, ART, ATTACK), 1: (ATTACK,), 2: (CRAFT,), 3: (ART,), 4: (ATTACK, CRAFT), 5: (ATTACK, ART), 6: (CRAFT, ART)}      # 参数里的招式种类
 ELEMENTS = range(8)
 TARRY, CAST = 100, 200                                             # 延迟率的两种：出手后、咏唱；加上客户端的键

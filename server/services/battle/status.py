@@ -1,9 +1,10 @@
 """状态：技能附加了什么、中不中、能力值怎么变、不能做什么、回合怎么数。纯函数。
 
-单位身上的状态 = {"id"（status 表）, "case"（StatusCase）, "params"（6 个数，头一个是回合数，0 不限）, "tick"（过了几回合）, "used" / "cap"（用了几次、能用几次，0 不限）, "bound"（跟着哪个状态一起没，0 没有）, "blocks"（挡住哪些 [[状态, StatusCase, 有効率]]，0 是不限）, "src"（谁加的 Order）, "aura"（指挥给的）}，放在 unit["status"]。
+单位身上的状态 = {"id"（status 表）, "case"（StatusCase）, "params"（6 个数，头一个是回合数，0 不限）, "tick"（过了几回合）, "used" / "cap"（用了几次、能用几次，0 不限）, "bound"（跟着哪个状态一起没，0 没有）, "blocks"（挡住哪些 [[状态, StatusCase, 有効率]]，0 是不限）, "src"（谁加的 Order）, "aura"（指挥给的）, "holds"（它带着的触发效果）}，放在 unit["status"]。
 能力值：unit["raw"] 是没有状态时的，unit["bare"] 是没算装备的（百分比按它算），unit["attrs"] 是算进状态后的，状态一变就重算。
 做了能力值增减、AILMENTS 里的异常和它们的解除、modifier.py 里的；当场结算的效果（effect.INSTANT）也从 adds 列出，由 turn.py 结算；别的 StatusCase 不附加。
 """
+import copy
 import functools
 import logging
 import math
@@ -262,9 +263,9 @@ def attach(unit, add, src=None, aura=False):
             any(row[k] for k in ("_statusId", "_statusCase")) and row["_statusId"] in (0, s["id"]) and row["_statusCase"] in (0, s["case"]) for row in add["without"])
 
     out = remove(unit, replaced)
-    if add["case"] == BASIC and not add["blocks"] and add["id"] != REGEN:                 # 只解除，自己不留下
+    if add["case"] == BASIC and not add["blocks"] and "holds" not in add and add["id"] != REGEN:                 # 只解除，自己不留下
         return out
-    status = {"id": add["id"], "case": add["case"], "params": add["params"], "tick": 0, "used": 0, "cap": add["cap"], "bound": add["bound"], "blocks": add["blocks"], "src": src, "aura": aura}
+    status = {"id": add["id"], "case": add["case"], "params": add["params"], "tick": 0, "used": 0, "cap": add["cap"], "bound": add["bound"], "blocks": add["blocks"], "src": src, "aura": aura, **({"holds": copy.deepcopy(add["holds"])} if "holds" in add else {})}
     unit["status"].append(status)
     refresh(unit)
     return [*out, (ADDED, status)]
@@ -273,10 +274,24 @@ def attach(unit, add, src=None, aura=False):
 def remove(unit, which=lambda s: True):
     gone = [s for s in unit["status"] if which(s)]
     if gone:
-        gone += [s for s in unit["status"] if s["bound"] and any(s["bound"] == g["id"] for g in gone) and not any(s is g for g in gone)]
+        while more := [s for s in unit["status"] if s["bound"] and any(s["bound"] == g["id"] for g in gone) and not any(s is g for g in gone)]:      # 护盾带着载体，载体带着数值
+            gone += more
         unit["status"] = [s for s in unit["status"] if not any(s is g for g in gone)]
         refresh(unit)
     return [(REMOVED, s) for s in gone]
+
+
+def renew(unit, sid, turns):
+    """这个状态和跟着它的，从头再算 turns 回合；剩下的不比这少就不动。"""
+    if any(s["id"] == sid and s["params"][0] - s["tick"] >= turns for s in unit["status"]):
+        return []
+    kept = sorted((s for s in unit["status"] if sid in (s["id"], s["bound"])), key=lambda s: s["id"] != sid)
+    out = []
+    for s in kept:
+        out += attach(unit, {**s, "params": [turns, *s["params"][1:]], "without": [], "cures": []}, s["src"], s["aura"])
+        if "holds" in s and out[-1][0] == ADDED:
+            out[-1][1]["holds"] = s["holds"]                       # 还是那几个触发，剩几次接着算
+    return out
 
 
 def use(unit, status):

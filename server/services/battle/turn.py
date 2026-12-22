@@ -86,7 +86,7 @@ class Turn:
         self.battle, self.skill, self.rules, self.rng, self.send, self.settle = battle, skill, rules, rng, send, settle
         self.before = {o: (u["attrs"], ST.flags(u)) for o, u in battle["units"].items()}      # 客户端现在的能力值和标志
         self.revived, self.delayed, self.floats = [], [], []       # 这一手扶起来的、推迟或提前的 Order；另外演的跳字 [(单位, attackees_info 的一项)]
-        self.notes, self.fresh = [], []                            # 这一手的状态池消息；这一手加上的状态
+        self.notes, self.fresh, self.given = [], [], []            # 这一手的状态池消息；这一手加上的状态，其中不是续期的
         self.expired = set()                                       # 这一手到期、收回的 (Order, 状态)
         self.combo = 0                                             # 这次触发的追加伤害打出了几下
         self.saved = set()                                         # 这一手靠「戦闘不能回避」撑住的
@@ -247,7 +247,7 @@ class Turn:
 
     def _land(self, me, targets, skill, boost, edge, sure=False):
         """对每个目标生效，再算施放者自己的收获和触发效果。返回 (attackees_info, 打掉血的人, {Order: 另外的状态变化})。"""
-        before = set(self.saved)
+        before, held = set(self.saved), {u["order"]: Q.of(u) for u in targets}      # 这一下才挂上去的，不算在挨打之前就有
         shown = {str(u["order"]): self._hit(me, u, skill, boost, edge, sure) if self._hostile(me, u) else self._heal(me, u, skill) for u in targets}
         hit = [u for u in targets if self._hostile(me, u) and shown[str(u["order"])]["is_hit"]]
         struck = [u for u in hit if not shown[str(u["order"])].get("is_guard")]
@@ -268,9 +268,9 @@ class Turn:
             if foe["hp"] <= 0:
                 self._fire(me, Q.KILL, skill, extra=extra)
             elif skill["_power"] and foe["side"] != me["side"]:    # 混乱时自己人打的不算
-                self._fire(foe, Q.HURT, foes=[me], extra=extra, guarded=foe not in struck)
+                self._fire(foe, Q.HURT, foes=[me], extra=extra, guarded=foe not in struck, among=held[foe["order"]])
             if foe["order"] in self.saved - before:
-                self._fire(foe, Q.SAVED, skill, [me], extra=extra)
+                self._fire(foe, Q.SAVED, skill, [me], extra=extra, among=held[foe["order"]])
         if me["order"] in self.saved - before:                     # 被反射打到撑住的
             self._fire(me, Q.SAVED, extra=extra)
         return shown, struck, extra
@@ -294,11 +294,11 @@ class Turn:
                 scenes.append(self._scene(foe, skill, me["pos"], [me], shown, own, updates(), False))
         return scenes
 
-    def _fire(self, me, when, skill=None, foes=(), shown=None, extra=None, blocked=(), guarded=False):
-        """me 的触发效果（trigger.py）。skill：这一手的招式；foes：打中的人，挨打、躲开时是打过来的人；blocked：用护盾挡住了的。发动几次按出手算，不按人数。
+    def _fire(self, me, when, skill=None, foes=(), shown=None, extra=None, blocked=(), guarded=False, among=None):
+        """me 的触发效果（trigger.py）。skill：这一手的招式；foes：打中的人，挨打、躲开时是打过来的人；blocked：用护盾挡住了的；among：只看这些触发，不给就是身上所有的。发动几次按出手算，不按人数。
         给 foes 的记进 shown（主演出的 attackees_info），别的状态变化记进 extra（{Order: 变化}），数字另外演跳字；没有演出可放的（不给 extra）都演跳字。"""
         units, floats = self.battle["units"], {}
-        for t in self._due(me, when, skill, guarded or bool(blocked) and not foes):
+        for t in self._due(me, when, skill, guarded or bool(blocked) and not foes, among):
             reach, done = [*foes, *(blocked if t["guarded"] else ())], False
             unlucky = {o for o in units if self.rng.random() * 100 >= t["each"]}
             t["on"], self.combo = when == Q.WHILE, 0
@@ -316,13 +316,14 @@ class Turn:
             t["times"] -= done and t["times"] > 0
         self.floats += [(units[o], out) for o, out in floats.items() if any(v for k, v in out.items() if k != "is_hit")]      # 满血回复那样没变化的不演
 
-    def _due(self, me, when, skill=None, guarded=False):
-        """me 现在发动的触发效果。WHILE 的满足了一次，要等条件断过才再算。"""
+    def _due(self, me, when, skill=None, guarded=False, among=None):
+        """me 现在发动的触发效果。WHILE 的满足了一次，要等条件断过才再算。先列好再一个个发动：前面的刚给的状态不算；轮到时状态已经没了的不发动。"""
         now = {**me, **self.begun[me["order"]]}
-        for t in me["triggers"]:
-            if Q.ready(me, t, when, skill, guarded) and not t["on"] and Q.meets(now, t["settled"]) and not (t.get("src") and all(self.battle["units"][o]["hp"] <= 0 for o in t["src"])):
-                if self.rng.random() * 100 < t["chance"]:
-                    yield t
+        new = [t for s in self.given for t in s.get("holds", ()) if t["late"]]
+        for t in [t for t in (Q.of(me) if among is None else among) if Q.ready(me, t, when, skill, guarded) and not t["on"] and Q.meets(now, t["settled"])
+                  and not (t.get("src") and all(self.battle["units"][o]["hp"] <= 0 for o in t["src"])) and not any(t is x for x in new)]:
+            if self.rng.random() * 100 < t["chance"] and any(t is x for x in Q.of(me)):
+                yield t
 
     def _reached(self, me, to, add, foes):
         """触发效果的一项给到谁。复活的给倒下了、已经离开行动顺序的自己人。"""
@@ -335,7 +336,7 @@ class Turn:
     def _lapse(self):
         """条件不满足了的 WHILE：下次可以再给，说好收回的收回；还满足、却被限时的顶替或解除掉的补上，有次数的不补。"""
         for me in self.battle["units"].values():
-            for t in me["triggers"]:
+            for t in Q.of(me):
                 if t["on"] and not Q.ready(me, t, Q.WHILE):
                     t["on"] = False
                     for unit in self.battle["units"].values() if t["lapse"] else ():
@@ -344,7 +345,7 @@ class Turn:
                             self.expired |= {(unit["order"], s["id"]) for _, s in gone}
                             self.floats.append((unit, {"is_hit": True, "status": self._note(unit, gone)}))
                 elif t["on"] and t["lapse"]:
-                    for unit, add in [(u, add) for to, add in t["gives"] if add["case"] in ST.ATTACHED and not add["cap"] for u in Q.targets(self.battle, me, to)]:
+                    for unit, add in [(u, add) for to, add in t["gives"] if (add["case"] in ST.ATTACHED or "holds" in add) and not add["cap"] for u in Q.targets(self.battle, me, to)]:
                         if not any(s["id"] == add["id"] for s in unit["status"]) and self._lands(add, unit):
                             out = {"is_hit": True, "status": []}
                             self._give(me, unit, add, out)
@@ -360,6 +361,10 @@ class Turn:
             self.combo = max(self.combo, self._extra(me, unit, add, out))
         elif add["case"] == E.STRIKE_CP:
             differ(out, cp=S.change(unit, cp=self.rules["cp"] * self.combo)["cp"])
+        elif add["case"] == E.RENEW:
+            out["status"] += self._fresh(unit, ST.renew(unit, add["of"], add["params"][0]))
+        elif add["case"] == E.DISPEL:
+            out["status"] += self._note(unit, ST.remove(unit, lambda s: s["id"] == add["of"]))
         elif add["case"] == E.REVIVE:
             self._raise(unit, add, out)
             differ(out, **E.revive(unit, add))
@@ -379,6 +384,7 @@ class Turn:
         skill = self.skill(me["atk"])
         skill = {**skill, "_power": skill["_power"] * percent / 100, "_element": element or skill["_element"]}
         magic = attr not in (0, D.STR, D.DEF, D.AGL) or not attr and M.is_magic(skill)
+        hits = max(0, hits - sum(less["params"][0] for t in self._due(me, Q.COMBO) for _, less in t["gives"]))
         for n in range(hits):
             if foe["hp"] <= 0 or M.shield(foe, magic):
                 return n
@@ -490,7 +496,7 @@ class Turn:
             if add["case"] in E.RESOURCES:
                 differ(out, **E.resource(ally, add, spare=True))
             elif add["case"] in E.DELAYS and not out.get("is_delay"):
-                self._delay(ally, out, skill, True)
+                self._delay(ally, out, skill, self.rng.random() * 100 < ST.passes(ally, add))
             elif add["case"] not in E.INSTANT and (add["harmful"] or self._lands(add, ally)):
                 out["status"] += self._attach(ally, add, me["order"])
         return out
@@ -535,6 +541,10 @@ class Turn:
     def _attach(self, unit, add, src):
         """回合数是负的贯穿只管那一招，不留在身上。"""
         changes = ST.attach(unit, add, src) if add["case"] != M.PIERCE or add["params"][0] >= 0 else []
+        self.given += [s for what, s in changes if what == ST.ADDED]
+        return self._fresh(unit, changes)
+
+    def _fresh(self, unit, changes):
         self.fresh += [s for what, s in changes if what == ST.ADDED]
         return self._note(unit, changes)
 
@@ -584,10 +594,12 @@ class Turn:
         battle = self.battle
         battle["ready"], battle["sbreak"] = False, None
         me, won = S.current(battle), S.winner(battle)
+        if not won and me["hp"] > 0:
+            self._fire(me, Q.END, among=Q.held(me))                # 身上的状态带着的在过回合之前：最后一回合的也算
         ticks = [floating(u, out) for u, out in self.floats] + ([] if won or me["hp"] <= 0 else self._tick(me))      # 跳字带着现值，最后才拼
         self.floats = []
         if not won:
-            self._fire(me, Q.END)
+            self._fire(me, Q.END, among=me["triggers"])
             self._lapse()
             for u in battle["units"].values():
                 self._fire(u, Q.WHILE)

@@ -101,11 +101,11 @@ class Design:
         return self.rows.get(table)
 
     def table(self, name):
-        return {i: {"_iconId": int(case not in NO_ICON), "_case": case, "_event": 0, "_excludingGroupId": 0} for i, case in enumerate(CASES, 1)} if name == "status" else {}
+        return {i: {"_iconId": int(case not in NO_ICON), "_case": case, "_event": 0, "_excludingGroupId": 0} for i, case in enumerate(CASES, 1)} if name == "status" else {5: self.rows["skill"]}
 
 
 NO_ICON = (695, 513, 515)
-CASES = [c for c in sorted(ST.ATTACHED) for _ in range(3)] + [ST.BASIC, E.REVIVE]
+CASES = [c for c in sorted(ST.ATTACHED) for _ in range(3)] + [ST.BASIC] * 5 + [E.REVIVE]
 
 
 def given(text):
@@ -204,11 +204,11 @@ def test_a_battle_can_be_won_by_what_happens_at_the_end():
 
 
 def test_what_belongs_to_a_timed_status_is_not_ours():
-    """「X」/3ターン 后面的 A. B. 是 X 的内容：数值跟着给，带时机的不做；不能变成自己一直有的。"""
+    """「X」/3ターン 后面的 A. B. 是 X 的内容：数值跟着给，带时机的由载体带着；不能变成自己一直有的。"""
     text = "8.クラフトを使用する時、戦場の敵全体に次の効果「鬼謀」/3ターンを付与する。\nA.被ダメージ+20%\nB.行動終了時、自身のCP-30"
     item, = N.items(text)
     (when, _, effects), = N.parse(item)[0]
-    assert (when, [(x["to"], x["case"], x["params"][0]) for x in effects]) == (Q.USE, [(Q.FOES, 707, 3)])
+    assert (when, [(x["to"], x["case"], x["params"][0]) for x in effects]) == (Q.USE, [(Q.FOES, 707, 3), (Q.FOES, "carrier", 3)])
     assert N.items("補助クラフト（Passive）：敵全体\n戦闘開始時、「エアー」/1ターンを付与\n・行動終了時、CP-10")[0].count("\n") == 2
     assert len(N.items("A.行動終了時、CP+10\nB.行動終了時、HP+5%")) == 2
 
@@ -372,7 +372,7 @@ def test_a_shield_the_table_already_pierces():
 
 
 def test_a_death_under_an_unread_letter_does_not_reach_our_side():
-    text = "6.クラフトを使用する時、戦場の味方全体が次の効果「時の領域」1回/3ターンを獲得する。\nA.攻撃クラフトを使用する時、対象の敵に次の効果「X」を付与する。\n・戦闘不能回避効果を解除\n・100%の確率で即死\nB.STR+10%"
+    text = "6.クラフトを使用する時、戦場の味方全体が次の効果「時の領域」1回/3ターンを獲得する。\nA.攻撃クラフトを使用する時、対象の敵に不思議な効果を付与する。\n・戦闘不能回避効果を解除\n・100%の確率で即死\nB.STR+10%"
     (_, _, effects), = N.parse(N.items(text)[0])[0]
     assert [x["case"] for x in effects] == [768, 516]
     assert N.parse("1.クラフトを使用する時、戦場の味方全体が次の効果を得る。\n・即死")[0] == []
@@ -431,3 +431,212 @@ def test_no_cp_for_extra_hits_that_never_came():
 def test_the_number_in_the_remark():
     when, limits, _ = N.parse("1.毎ターンの行動終了時にCPが50未満の場合、CP+20\n※行動終了時にCPが70以上から70未満になった場合は付与されません")[0][0]
     assert (when, limits["need"], limits["settled"]) == (Q.END, [["cp", False, "未満", 50]], [["cp", False, "未満", 70]])
+
+
+# ---- 有名字的状态 ----
+
+FURY = "1.クラフトを使用する時、戦場の味方全体に次の効果「狂気」/3ターンを付与する。\n・STR+10%\n・行動終了時、CP+7\n・「狂気」を発動中にクラフトを使用すると、「狂気」/2ターンを得る。"
+
+
+def test_a_named_status_carries_its_own_triggers():
+    b = fire(FURY)
+    me = b["units"][0]
+    carrier, strong = me["status"]
+    assert (carrier["case"], carrier["params"][0], strong["case"], strong["bound"]) == (ST.BASIC, 3, 516, carrier["id"])
+    me["status"] = json.loads(json.dumps(me["status"]))             # 续战
+    cp = me["cp"]
+    me["triggers"] = []
+    for s in me["status"]:
+        s["tick"] = 2
+    again(b)                                                       # 发动中再用战技：从头算 2 回合
+    assert [(s["params"][0], s["tick"]) for s in me["status"]] == [(2, 0), (2, 0)]
+    plain = fight(miss=False, cp=0)
+    plain["units"][0]["cp"] = cp
+    strike(plain)
+    assert me["cp"] == plain["units"][0]["cp"] + 7
+    ST.remove(me, lambda s: s["case"] == ST.BASIC)
+    assert me["status"] == []
+
+
+def test_a_named_status_on_a_foe_that_shakes_it_off():
+    b = fire("1.クラフトを使用して敵にダメージを与えると、「凍え」/3ターンを付与する。\n・SPD-10%\n・行動終了時、CP-10\n・被ダメージ時、「凍え」を解除する")
+    foe = b["units"][1]
+    assert [s["case"] for s in foe["status"]] == [ST.BASIC, 525]   # 挂上它的那一下不算
+    again(b)
+    assert foe["status"] == []
+
+
+def test_only_the_name_is_written():
+    """内容写在同一个技能的另一条里。"""
+    text = "1.戦闘開始時、次の効果「羅刹」/3ターンを獲得する。\n・STR+10%\n・行動終了時、CP+5\n2.アーツを使用する時、「羅刹」/2ターンを獲得する。"
+    start, use = given(text)
+    assert (start["when"], [a["case"] for _, a in start["gives"]]) == (Q.START, [ST.BASIC])      # 数值表里已经给了
+    assert (use["when"], [(a["case"], a["params"][0], len(a.get("holds", ()))) for _, a in use["gives"]]) == (Q.USE, [(ST.BASIC, 2, 1), (516, 2, 0)])
+
+
+def test_the_opening_gives_the_carrier():
+    me = unit(S.PLAYER, (0, 0))
+    me["passives"] = [1]
+    b = battle([me], [unit(S.ENEMY, (9, 9))])
+    P.opening(b, {1: {"_type": K.PASSIVE, "cast": K.SELF, "adds": []}}.get, B.RULES, random.Random(0), lambda sid: given("1.戦闘開始時、次の効果「羅刹」/3ターンを獲得する。\n・行動終了時、CP+5"))
+    assert [(s["case"], s["params"][0]) for s in b["units"][0]["status"]] == [(ST.BASIC, 3)]
+
+
+@pytest.mark.parametrize("text, expect", [
+    ("1.アーツを使用する時、敵全体に「水属性有効率+20%」/3ターンを付与する。", (Q.FOES, 542 + 2, (3, 1, 20))),
+    ("1.行動終了時、戦場の敵全体にCP獲得無効/1ターン", (Q.FOES, "ban", (1,))),
+    ("1.アーツを使用する時、敵のCP回復手段を無効/2ターン", (Q.FOE, "ban", (2,)))])
+def test_rates_and_bans(text, expect):
+    (_, _, (effect,)), = N.parse(text)[0]
+    assert (effect["to"], effect["case"], effect["params"]) == expect
+
+
+def test_no_cp_while_banned():
+    b = fire("1.クラフトを使用する時、敵全体にCP獲得無効/3ターン", cp=0)
+    assert b["units"][1]["status"] and b["units"][1]["cp"] > 0     # 挨打在前
+    b["units"][1]["cp"] = 0
+    again(b)
+    assert b["units"][1]["cp"] == 0
+
+
+def test_fewer_extra_hits():
+    text = "1.クラフトを使用して敵にダメージを与えると、敵に連撃ダメージを3回発生させる。（連撃ダメージは、DEF×10%の固定ダメージを与える）"
+    def loss(fewer):
+        b = fight(miss=False)
+        b["units"][0]["triggers"] = given(text) + [Q.make(Q.COMBO, [(Q.ME, N._plain(M.FEWER, (fewer,)))])] * bool(fewer)
+        strike(b)
+        return b["units"][1]["attrs"][S.MAX_HP] - b["units"][1]["hp"]
+    one = (loss(0) - loss(3)) / 3
+    assert one > 0 and loss(2) == loss(3) + one
+    trigger, = given("1.クラフトを使用して敵にダメージを与えると、敵に「X」/2ターンを付与する。\n・連撃効果または多段アーツダメージ効果を持つキャラクターは連撃・多段攻撃回数が2回減少する。")
+    (to, carrier), = trigger["gives"]
+    assert to == Q.FOE and carrier["holds"][0]["when"] == Q.COMBO and carrier["holds"][0]["gives"][0][1]["params"][0] == 2
+
+
+def test_two_timings_in_one_sentence():
+    found, _ = N.parse("6.通常攻撃/クラフト使用時/被ダメージ時/攻撃回避時、次の効果「心眼」/2ターンを得る。\n・AGL+10%")
+    assert [when for when, _, _ in found] == [Q.USE, Q.HURT, Q.EVADE]
+
+
+def test_a_list_that_belongs_to_the_line_above():
+    """「・」下面的「-」是另一个状态的内容，各是各的。"""
+    trigger, = given("1.クラフトを使用する時、次の効果「羅刹」/2ターンを獲得する。\n・「羅刹」発動中にクラフトを使用すると、次の効果「黄金」/1ターンを獲得する。\n　-アーツを使用する時、CP+5\n　-攻撃クラフトダメージ+100%")
+    (_, carrier), = trigger["gives"]
+    inner, = carrier["holds"]
+    assert inner["during"] == carrier["id"]
+    assert [(to, a["case"], a["params"][0], len(a.get("holds", ()))) for to, a in inner["gives"]] == [(Q.ME, ST.BASIC, 1, 1), (Q.ME, M.BY_TYPE, 1, 0)]
+
+
+@pytest.mark.parametrize("line, expect", [
+    ("攻撃クラフト/アーツを使用時、敵に与えるダメージが50%上昇", [(Q.ME, M.BY_TYPE, [1, 0, 6, 50, 50, 0])]),
+    ("水属性攻撃アーツを使用する時、アーツダメージ+60%", [])])
+def test_a_bonus_for_some_moves_is_not_piled_up(line, expect):
+    found = given("1.戦闘開始時、次の効果「狂撃」/1ターンを発動する。\n・" + line)
+    assert [(to, a["case"], a["params"]) for t in found for to, a in t["gives"]] == expect
+
+
+def test_the_enemy_of_the_one_who_cast_it():
+    trigger, = given("1.行動終了時、戦場の敵全体に次の効果「逢魔時」/4ターンを付与する。\n・行動終了時、戦場の敵全体がCP-15")
+    (to, carrier), = trigger["gives"]
+    assert (to, [x[0] for x in carrier["holds"][0]["gives"]]) == (Q.FOES, [Q.TEAM])
+
+
+def test_several_names_at_once():
+    text = "1.「メガトン」が命中した時、敵に次の効果「α」/2ターンを付与する。\n・行動終了時、CP-5\n2.「スレッジ」が命中した時、敵に次の効果「β」/2ターンを付与する。\n・行動終了時、CP-10\n3.「ギガント」が命中した時、敵に次の効果「α」、「β」/2ターンを付与する。\n※状態異常として解除が可能です。"
+    found = given(text)
+    lost = [a["holds"][0]["gives"][0][1]["params"][1] for t in found for _, a in t["gives"]]
+    assert lost == [5, 10, 5, 10] and [a["id"] for t in found for _, a in t["gives"]][:2] == [a["id"] for t in found for _, a in t["gives"]][2:]
+
+
+def open_with(text, cast=K.SELF):
+    me, foe = unit(S.PLAYER, (0, 0)), unit(S.ENEMY, (1, 0))
+    me["passives"] = [1]
+    b = battle([me], [foe])
+    P.opening(b, {1: {"_type": K.PASSIVE, "cast": cast, "adds": []}}.get, B.RULES, random.Random(0), lambda sid: given(text))
+    return b["units"]
+
+
+def test_an_opening_status_meant_for_the_foes():
+    """没写「敵」，表里却是给敌人的。"""
+    ours, theirs = open_with("1.戦闘開始時、次の効果「劣等」/2ターンを付与する。\n・行動終了時、CP-5", K.FOE).values()
+    assert ours["status"] == [] and [s["case"] for s in theirs["status"]] == [ST.BASIC]
+
+
+@pytest.mark.parametrize("text", ["1.戦闘開始時、「羅刹」/2ターンを解除/無効\n2.アーツを使用する時、次の効果「羅刹」/2ターンを獲得する。\n・行動終了時、CP+5",
+                                  "1.戦闘開始時、戦闘不能回避1回を得る。この戦闘不能回避を発動した時、次の効果「羅刹」/2ターンを獲得する。\n・行動終了時、CP+5"])
+def test_not_given_at_the_start(text):
+    assert Q.START not in [t["when"] for t in given(text)] and given(text)
+
+
+def test_everything_goes_with_the_shield():
+    me = unit(S.PLAYER, (0, 0))
+    for sid, case, bound in ((1, 768, 0), (2, ST.BASIC, 1), (3, 516, 2)):
+        ST.attach(me, {**N._plain(case, (0, 2, 10)), "id": sid, "bound": bound, "cap": case == 768, "holds": []})
+    assert len(me["status"]) == 3
+    ST.use(me, me["status"][0])
+    assert me["status"] == []
+
+
+def ending(turns, remark=""):
+    """带着「行動終了時、CP+7」的状态，几手之后一共得到多少 CP。"""
+    b = fight(miss=False, cp=0)
+    me = b["units"][0]
+    me["triggers"] = [dict(t, src=None, times=1) for t in given("1.クラフトを使用する時、次の効果「羅刹」/%dターンを獲得する。\n・行動終了時、CP+7%s" % (turns, remark))]
+    plain = fight(miss=False, cp=0)
+    for n in range(4):
+        (again if n else strike)(b)
+        (again if n else strike)(plain)
+    return me["cp"] - plain["units"][0]["cp"]
+
+
+def test_the_last_turn_counts():
+    assert ending(1) == 14 and ending(2) == 21                     # 得到的那一手也算
+    assert ending(2, "\n※「羅刹」を付与したターンはCP+7の効果を得られません") == 14
+
+
+def test_one_step_at_a_time():
+    b = fire("1.被ダメージ時、次の効果「甲」/3ターンを獲得する。\n・行動終了時、CP+1\n2.「甲」を発動中に被ダメージ時、次の効果「乙」/3ターンを獲得する。\n・行動終了時、CP+1", hurt=True)
+    foe = b["units"][1]
+    assert len(foe["status"]) == 1
+    again(b)
+    assert len(foe["status"]) == 2
+
+
+def test_the_old_one_does_not_shorten_the_new_one():
+    """剩下的比说好的多，不会变少。"""
+    b = fire("1.クラフトを使用する時、次の効果「氷」/3ターンを獲得する。\n・「氷」を発動中にクラフトを使用すると、「氷」/2ターンを獲得する。")
+    again(b)
+    assert [s["params"][0] for s in b["units"][0]["status"]] == [3]
+
+
+def test_a_condition_inside_a_status_ends_with_it():
+    trigger, = given("1.アーツを使用する時、次の効果「闘気」/2ターンを獲得する。\n・HPが50%以上の時、STR+30%")
+    (_, carrier), = trigger["gives"]
+    (_, strong), = carrier["holds"][0]["gives"]
+    assert (carrier["holds"][0]["when"], strong["bound"]) == (Q.WHILE, carrier["id"])
+
+
+def test_several_names_dispelled_together():
+    found = given("1.アーツを使用する時、次の効果「甲」、「乙」/2ターンを獲得する。\n2.「甲」/2ターンを獲得する。\n3.攻撃クラフトを使用して敵にダメージを与えると、敵の「甲」、「乙」を解除する。\n4.被ダメージ時、「甲」/1ターンを獲得する")
+    assert [a["case"] for t in found if t["when"] == Q.HIT for _, a in t["gives"]].count(E.DISPEL) == 2
+
+
+def test_a_bonus_for_some_moves_goes_where_the_status_goes():
+    trigger, = given("1.行動終了時、敵全体に次の効果「呪」/2ターンを付与する。\n・アーツを使用する時、ダメージ-30%")
+    assert [(to, a["case"]) for to, a in trigger["gives"]] == [(Q.FOES, M.BY_TYPE)]
+
+
+@pytest.mark.parametrize("one, two", ["12", "AB"])
+def test_contents_numbered_under_an_unnumbered_line(one, two):
+    trigger, = given("行動終了時、次の効果「アピール」/1ターンを獲得する。\n%s.STR+10%%\n%s.アーツを使用する時、CP+20" % (one, two))
+    assert [(a["case"], len(a.get("holds", ()))) for _, a in trigger["gives"]] == [(ST.BASIC, 1), (516, 0)]
+
+
+def test_the_other_line_break():
+    text = "1.クラフトを使用する時、次の効果「羅刹」/2ターンを獲得する。\n・STR+10%\n・行動終了時、CP+5\n※重複しません。"
+    assert N.items(text.replace("\n", "\r\n")) == N.items(text)
+
+
+def test_a_cure_is_not_the_ailment():
+    trigger, = given("1.クラフトを使用すると、次の効果「盾」/1ターンを発動する。\n・STR+10%\n・「状態異常：炎傷」と「劫炎状態」を解除")
+    assert [(to, a["case"]) for to, a in trigger["gives"]] == [(Q.ME, 516)]

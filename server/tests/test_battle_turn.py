@@ -85,7 +85,7 @@ class Design:
         return {"_flags": [bool(self.FLAGS[rid] >> i & 1) for i in range(9)]}
 
 
-CASES = sorted({*ST.ATTACHED, ST.INTERRUPT, *E.INSTANT} - {E.EXTRA, E.STRIKE_CP})
+CASES = sorted({*ST.ATTACHED, ST.INTERRUPT, *E.INSTANT} - {E.EXTRA, E.STRIKE_CP, E.RENEW, E.DISPEL})
 MASTERS = [None, *({"opening": [], "triggers": [trigger], "traits": {M.PHYSICAL: 30, M.DRAIN: 5, M.HEAL_ARTS: 10}} for trigger in (
     TR.make(TR.WHILE, [(TR.TEAM, Q._add(512, 2, 2, 20)), (TR.TEAM, Q._add(ST.BASIC, 3, 1, 20)), (TR.TEAM, Q._add(E.GAIN_CP, 1, 30))], need=[["hp", True, "以下", 50]], times=1),
     TR.make(TR.EVADE, [(TR.ME, Q._add(Q.CRITICAL_RATE, 0, 1, 40, cap=1))]),
@@ -102,14 +102,18 @@ MASTERS = [None, *({"opening": [], "triggers": [trigger], "traits": {M.PHYSICAL:
     TR.make(TR.SAVED, [(TR.FOES, Q._add(E.EXTRA, S.MAX_EP, 40, 1, 5))], times=2),
     TR.make(TR.FALL, [(TR.FOES, Q._add(E.EXTRA, 0, 80, 1))]),
     TR.make(TR.USE, [(TR.TEAM, {**Q._add(E.REVIVE, 2, 0, 1, 0, 1, 0), "id": E.REVIVE}), (TR.TEAM, Q._add(E.GAIN_HP, 2, 30))], chance=50, times=3),
-    TR.make(TR.WHILE, [(TR.ME, Q._add(524, 0, 2, 25)), (TR.ME, Q._add(512, 0, 2, 25))], need=[["hp", True, "以上", 60]], lapse=True)))]
+    TR.make(TR.WHILE, [(TR.ME, Q._add(524, 0, 2, 25)), (TR.ME, Q._add(512, 0, 2, 25))], need=[["hp", True, "以上", 60]], lapse=True),
+    TR.make(TR.USE, [(TR.TEAM, {**Q._add(ST.BASIC, 2), "id": 1, "holds": [
+        TR.make(TR.END, [(TR.ME, Q._add(E.LOSE_CP, 1, 5)), (TR.FOES, Q._add(E.LOSE_HP, 1, 5))]), TR.make(TR.HIT, [(TR.FOE, Q._add(E.EXTRA, 0, 30, 1)), (TR.ME, {**Q._add(E.RENEW, 2), "of": 1})], chance=50),
+        TR.make(TR.HURT, [(TR.ME, {**Q._add(E.DISPEL), "of": 1})], chance=30), TR.make(TR.COMBO, [(TR.ME, Q._add(M.FEWER, 1))])]}), (TR.TEAM, {**Q._add(516, 2, 2, 20), "bound": 1})], chance=60)))]
 
 
 def out_of_line(client):
     """行动条对不上的。触发效果扶起来的人演在 strs[1]，客户端收到 226 重建行动条才把他排进去，不算；别人的先后和延迟还是要对。"""
     def rest(line, both):
-        return sorted((i, d, o) for o, (i, d) in line.items() if o in both)
-    return [r for r in client.resyncs if set(r[2]) <= set(r[1]) or [x[1:] for x in rest(r[1], r[2])] != [x[1:] for x in rest(r[2], r[1])]]
+        rows = sorted((i, d, o) for o, (i, d) in line.items() if o in both)
+        return [(o, d - rows[0][1]) for _, d, o in rows]           # 扶起来的人可能排在最前
+    return [r for r in client.resyncs if set(r[2]) <= set(r[1]) or rest(r[1], r[2]) != rest(r[2], r[1])]
 
 
 LASTING = sorted(ST.ATTACHED - {*ST.AILMENTS, M.INVISIBLE}) + [E.GAIN_CP, E.LOSE_DELAY]      # 当被动和指挥给的

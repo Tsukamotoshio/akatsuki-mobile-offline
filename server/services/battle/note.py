@@ -2,7 +2,7 @@
 
 一条（1. 2. / A. B.）读成：时机 + 概率 + 给谁 + 效果……。读不懂的句子整句不要，不猜；一条里分行列的（・）各读各的。
 不带时机的句子（一直有的、「戦闘開始時」给的）已经写在 _add1–12 里，由 passive.py 给；「HPがN%以上の場合」这样只看条件的是 trigger.WHILE。
-贯穿、无视减伤、不击退变成 trigger.STRIKE。护盾不分「シールド」和哪种属性的「領域」，贯穿一种就都贯穿（自定）。状态里再带时机的、只提了名字的状态还没做。
+贯穿、无视减伤、不击退变成 trigger.STRIKE。护盾不分「シールド」和哪种属性的「領域」，贯穿一种就都贯穿（自定）。
 """
 import functools
 import logging
@@ -53,8 +53,8 @@ WHENS = [(re.compile(pattern), when, limits) for pattern, when, limits in (
     (r"(?:(?:敵の|敵からの)?(?:(?P<how>魔法|物理)|(?:通常|/|攻撃クラフト|連撃|追撃)+)?(?:攻撃)?(?:を受けて|により)、?)?戦闘不能回避(?:効果)?を発動(?:した(?:場合|時)|する時|させ(?:る|た)時|すると)|戦闘不能回避(?:効果)?が発動すると|戦闘不能を回避した(?:場合|時)", Q.SAVED, {}),
     (r"(?:自身が)?(?:敵の攻撃により)?戦闘不能に(?:なった(?:場合|時)|された(?:場合|時)|なると|なる時)", Q.FALL, {}),
     (r"(?:自身の)?カウンター(?:攻撃)?(?:発動)?(?:時の|時に|時)", Q.COUNTER, {}),
-    (r"(?:敵の攻撃を)?回避(?:成功時に?|に成功(?:した時|すると|した場合)|した時|すると)", Q.EVADE, {}),
-    (r"(?:戦闘開始時から(?P<until>\d+)ターンの間、)?(?:自身の|毎ターンの|毎)?(?:ターン(?:の行動)?|行動)(?:が)?(?:終了(?:時に?|後に?|する(?:時|度に))|を終了すると)", Q.END, {}),
+    (r"(?:敵の攻撃を|攻撃)?回避(?:時|成功時に?|に成功(?:した時|すると|した場合)|した時|すると)", Q.EVADE, {}),
+    (r"(?:戦闘開始時から(?P<until>\d+)ターンの間、)?(?:自身の|毎ターンの|毎|[^、。「」\n]{2,10}・[^、。「」\n]{2,6}の)?(?:ターン(?:の行動)?|行動)(?:が)?(?:終了(?:時に?|後に?|する(?:時|度に))|を終了すると)", Q.END, {}),
     (r"毎ターン", Q.END, {}),
     (r"(?:%s|%s)%s" % (MOVE_LIST, NAMES, USED), Q.USE, {}))]
 COND = re.compile(r"(?:自身の)?(?P<pool>[HEC]P)が(?P<low>\d+)(?P<percent>%)?(?P<op>以上|以下|未満)?(?:、(?P<high>\d+)%?未満)?(?:の(?:時|場合)|になると)、?")
@@ -142,6 +142,10 @@ def _spec(m):
 CLAUSES = [(re.compile(pattern), read) for pattern, read in (
     (r"(?:対象の)?(?:敵の)?被ダメージ減少効果の(?P<value>\d+)%分を無視して、?ダメージを与える", lambda m: [(M.IGNORE, (int(m["value"]),))]),
     (r"(?:敵の)?「?(?:シールド|反射|A-リフレクト|アーツ無効|[地水火風時空幻傀](?:/[地水火風時空幻傀])*の領域)(?:(?:」?[、・/と]「?|」?と「?)(?:シールド|反射|A-リフレクト|アーツ無効|領域|[地水火風時空幻傀](?:/[地水火風時空幻傀])*の領域))*」?(?:の効果)?(?:を貫通|貫通|を無視)(?:する)?(?!を?無効)", _pierce),
+    (r"「?(?P<of>全|[地水火風時空幻](?:/[地水火風時空幻])*)属性有効率" + AMOUNT + "」?" + TURNS,
+     lambda m: [_signed(556, 557, _value(m), _turns(m), POINT)] if m["of"] == "全" else [_signed(540 + 2 * ELEMENTS[x], 541 + 2 * ELEMENTS[x], _value(m), _turns(m), POINT) for x in m["of"].split("/")]),
+    (r"「?(?P<of>CP獲得|CP回復手段|AT UP)(?:効果)?」?を?(?:無効化?)(?:する|にする)?" + TURNS, lambda m: [("ban", (_turns(m),), [E.LOSE_DELAY if "AT" in m["of"] else E.GAIN_CP], 0)]),
+    (r"「?(?:連撃効果(?:または|はまたは)?)?(?:多段式?アーツダメージ効果)?(?:を持つキャラクターは)?(?:連撃・多段攻撃|多段攻撃|連撃|多段アーツダメージの)回数(?:が|-)(?P<value>\d+)(?:回減少する)?」?(?!を?解除)", lambda m: [(M.FEWER, (int(m["value"]),))]),
     (r"敵がノックバックしない", lambda m: [(M.FIRM, (1,))]),
     (r"(?:最大で?)?(?:(?:対象の)?敵(?:(?P<most>\d+)体)?に|(?P<many>\d+)体の敵に)?(?:最大で?)?(?:(?P<element>[地水火風時空幻])属性の)?(?:連撃|追撃|追加|多段アーツ|アーツ)ダメージを?(?:最大で?)?(?:(?P<hits>\d+)回)?(?:まで)?を?(?:発生(?:させる|する)?|付与(?:する)?|与える)?【(?P<attr>\d+) (?P<percent>\d+) (?P<gain>\d) (?P<loss>\d+)】", _extra),
     (r"「[^」]+」を発動し、?(?:対象の)?敵を(?:(?P<hits>\d+)回)?追撃する【(?P<attr>\d+) (?P<percent>\d+) (?P<gain>\d) (?P<loss>\d+)】(?P<element>)(?P<most>)(?P<many>)", _extra),
@@ -163,13 +167,13 @@ CLAUSES = [(re.compile(pattern), read) for pattern, read in (
     (r"クリティカルダメージ" + AMOUNT + TURNS, lambda m: [(M.CRITICAL, (_turns(m), _value(m)))]),
     (r"「?被ダメージ" + AMOUNT + "」?" + TURNS, lambda m: [_signed(707, 706, _value(m), _turns(m), POINT)] if m["percent"] else None),
     (r"(?P<element>[無地水火風時空幻])属性(?:の相手)?に(?:対する|与える)(?:与)?ダメージ" + AMOUNT + TURNS, lambda m: [_signed(710, 711, _value(m), _turns(m), ELEMENTS[m["element"]])]),
-    (r"(?P<of>%s)?の?(?:与|に?与える)?ダメージ" % "|".join(sorted(filter(None, DAMAGE), key=len, reverse=True)) + AMOUNT + TURNS,
+    (r"(?P<of>%s)?の?(?:与|(?:敵)?に?与える)?ダメージ" % "|".join(sorted(filter(None, DAMAGE), key=len, reverse=True)) + AMOUNT + TURNS,
      lambda m: [(M.BY_TYPE, (_turns(m), 0, DAMAGE[m["of"] or ""], _value(m), _value(m)))] if m["percent"] else None),
     (r"(?P<pool>[HEC]P(?:/[HEC]P)*)(?:の|を|が)?" + AMOUNT + r"(?!/\d+ターン)", _pool),
     (r"最大HPの(?P<value>\d+)%分?(?:のHP)?を?回復", lambda m: [(E.GAIN_HP, (PERCENT, int(m["value"])))]),
     (NAME_GROUP + AMOUNT + TURNS, _stats),
-    (r"(?:「状態異常[::]?)?「?(?P<word>%s)」?%s(?!耐性)" % ("|".join(AILMENTS), TURNS), _ailment),
-    (r"「?状態異常[:：]「?(?P<word>%s)」?%s" % ("|".join(AILMENTS), TURNS), _ailment),
+    (r"(?:「状態異常[::]?)?「?(?P<word>%s)」?%s(?!耐性|[^。\n]*を?(?:解除|無効))" % ("|".join(AILMENTS), TURNS), _ailment),
+    (r"「?状態異常[:：]「?(?P<word>%s)」?%s(?![^。\n]*を?(?:解除|無効))" % ("|".join(AILMENTS), TURNS), _ailment),
     (r"「?即死」?", lambda m: [(E.DEATH, ())]),
     (r"「?戦闘不能回避」?(?:/?(?P<count>\d+)回)?%s" % TURNS, _shield(M.UNDYING)),
     (r"(?:(?P<count>\d+)回だけ)?戦闘不能になる寸前にHPが\d+で止まる(?:効果)?" + TURNS, _shield(M.UNDYING)),
@@ -181,8 +185,14 @@ CLAUSES = [(re.compile(pattern), read) for pattern, read in (
     (r"(?:「?(?:ダメージ|完全)反射」?)(?:/?(?P<count>\d+)回)?" + TURNS, _shield(769)),
     (r"敵の攻撃を(?P<count>\d+)回反射(?:する(?:追加)?)?" + TURNS, _shield(769)),
     (r"(?:「?アーツ反射」?)(?:/?(?P<count>\d+)回)?" + TURNS, _shield(773)))]
-HEADER = re.compile(r"(?:次の|下記の|以下の)?(?:効果)?「[^」]+」(?:/?(?P<count>\d+)回)?(?:/(?P<turns>\d+)ターン)?")
+NUMBER = re.compile("[0-9A-Z]+[.．]")
+HEADER = re.compile(r"(?:次の|下記の|以下の)?(?:効果)?「(?P<name>[^」]+)」(?:/?(?P<count>\d+)回)?(?:/(?P<turns>\d+)ターン)?")
 BARE = re.compile(r"(?:次の|下記の|以下の)効果(?:/?(?P<count>\d+)回)?(?:/?(?P<turns>\d+)ターン)?")
+NAMED = re.compile(r"「([^「」]+)」(?!(?:/?\d+回)?(?:/\d+ターン)?(?:の?効果)?を?(?:解除|無効))(?=/?\d+回|/\d+ターン|を?(?:発動|獲得|付与|得)|\s*:?\s*$)")      # 给出来的状态的名字
+DURING = re.compile(r"「([^「」]+)」を?発動中に?、?")
+DISPEL = re.compile(r"(?P<of>「[^「」]+」(?:[、/と]?「[^「」]+」)*)(?:の?効果)?を?解除(?:する)?")
+QUOTED = re.compile("「([^「」]+)」")
+LATE = re.compile(r"「([^「」]+)」を(?:付与|発動|獲得)したターン[はに][^※\n]*得られません")
 SPAN = re.compile(r"(\d+)ターンの間、?")
 CAP = re.compile(r"最大(?:で)?(\d+)回(?:まで)?、?")
 
@@ -194,15 +204,17 @@ def _span(text):
 
 def items(text):
     """一条一条的（1. 2. / A. B.），换行留着；没有编号的旧写法按「・」分。"""
-    text = text.translate(str.maketrans("％＋－ｰ：／，０１２３４５６７８９", "%+--:/、0123456789"))
+    text = text.replace("\r", "").translate(str.maketrans("％＋－ｰ：／，０１２３４５６７８９", "%+--:/、0123456789"))
     text = re.sub(r"（・?改以降を?含む）|・?改以降含む", "", text)
     text = re.sub(r"「(敵にダメージを与えた(?:時|キャラクター))」", r"\1", text)
     text = re.sub(r"^補助クラフト（(?:Passive|Command)[）)]:?(?:(?:自身|自分|戦場の味方全体|味方全体)(?:・(?:戦場の)?味方全体)?\s*(?=\n|・|$))?", "", text)
     text = re.sub(r"\(([^()\d][^()]+)\)", r"（\1）", text).replace("」 を", "」を")
     text = re.sub(r"(?<=ダメージ)（[A-Z]）", "", text)
-    out = []
+    out, loose = [], False
     for x in re.split(r"\n\s*(?=[0-9A-Z]+[.．])", "\n" + text):
-        if out and x[:1].isalpha() and out[-1][:1].isdigit() and _span(out[-1]):
+        if NUMBER.match(x) and len(out) == 1 and not NUMBER.match(out[0]) and _span(out[0].split("\n")[-1]):
+            out, loose = [line.strip("・ ") for line in out[0].split("\n")], True      # 没有编号的「…次の効果「X」/3ターン」下面用 1. 2. 或 A. B. 列内容
+        if loose or out and _span(out[-1]) and x[:1].isalpha() and out[-1][:1].isdigit():
             out[-1] += "\n" + x.strip()                           # 「次の効果「X」/3ターン」后面的 A. B. C. 是 X 的内容，不是自己一直有的
         elif x.strip():
             out.append(x.strip())
@@ -210,8 +222,8 @@ def items(text):
     return [x.strip("・ \n") for x in re.split(r"\n?(?=・[^\n]*[+\-時])", out[0])] if old else out
 
 
-def _scan(text, to, turns=0, count=0, chance=100, each=100, line=False):
-    """效果的部分 → [{"chance", "each"（每个目标各掷的概率）, "odds"（这一项自己的）, "to", "case", "params", "cases", "cap", "stack"}]，读不懂返回 None。turns、count、chance：开头那句已经说了的；line：分行列的，里面写的概率只管这一项。"""
+def _scan(text, to, turns=0, count=0, chance=100, each=100, line=False, known=(), named=()):
+    """效果的部分 → [{"chance", "each"（每个目标各掷的概率）, "odds"（这一项自己的）, "to", "case", "params", "cases", "cap", "stack"}]，读不懂返回 None。turns、count、chance：开头那句已经说了的；line：分行列的，里面写的概率只管这一项；known：正在说的那几个状态，再提到就是从头算；named：能按名字解除的。"""
     out, at, stack, odds = [], 0, 0, 100
     while at < len(text):
         if m := CHANCE.match(text, at):
@@ -228,8 +240,6 @@ def _scan(text, to, turns=0, count=0, chance=100, each=100, line=False):
             for effect in effects:
                 whose, effect = (Q.ME, effect[1:]) if effect[0] == "me" else (Q.TEAM, effect[1:]) if effect[0] == "team" else (to, effect)
                 case, params, cases, cap = (*effect, (), 0)[:4]
-                if case in M.PERKS and line:
-                    return None                                    # 写在状态里的，跟着那个状态走，还没做
                 to = Q.TEAM if case == E.REVIVE else to            # 「さらにHP+N%」也是给全队
                 if case not in ("cure", *E.INSTANT, *M.PERKS) and not params[0] and turns:
                     params = (turns, *params[1:])
@@ -238,6 +248,9 @@ def _scan(text, to, turns=0, count=0, chance=100, each=100, line=False):
                 out.append({"chance": chance, "each": each, "odds": odds, "to": whose, "case": case, "params": params, "cases": list(cases), "cap": cap, "stack": stack, "bound": (line or bool(count)) and not turns})
         elif found := next(((m, x) for pattern, x in TO if (m := pattern.match(text, at))), None):
             m, to = found
+        elif (m := DISPEL.match(text, at)) and (whose := [x for x in QUOTED.findall(m["of"]) if x in named]) or (m := HEADER.match(text, at)) and m["name"] in known and m["turns"]:
+            case, params, whose = (E.RENEW, (int(m["turns"]),), [m["name"]]) if m.re is HEADER else (E.DISPEL, (), whose)
+            out += [{"chance": chance, "each": each, "odds": odds, "to": to, "case": case, "params": params, "cases": [], "cap": 0, "stack": 0, "bound": False, "of": x} for x in whose]
         elif m := (HEADER.match(text, at) or BARE.match(text, at)):
             turns, count = int(m["turns"] or turns), int(m["count"] or count)
         elif not (m := GLUE.match(text, at)):
@@ -273,6 +286,8 @@ def _when(item):
     """开头的时机 → (什么时候, 限制, 剩下的)，没有时机的是 None。"""
     need, item = _need(item)
     limits = {"need": need} if need else {}
+    if m := DURING.match(item):
+        limits["during"], item = m[1], item[m.end():]
     found = next(((m, when, more) for pattern, when, more in WHENS if (m := pattern.match(item))), None)
     if not found:
         return (Q.WHILE, limits, item) if need else None
@@ -300,6 +315,8 @@ def _default(when, effect, head):
     """没说给谁的：坏的、解除护盾那样的给对方，别的给自己。"""
     if effect["case"] == E.EXTRA:
         return Q.FOE if effect["to"] == Q.ME else effect["to"]
+    if effect["case"] in (E.DISPEL, "ban") and effect["to"] == Q.ME and (when == Q.HIT or when == Q.USE and not effect.get("under")) and not re.search("自身|自分", head):
+        return Q.FOE
     if effect["to"] != Q.ME or when not in (Q.HIT, Q.USE, Q.HURT) or re.search("自身|自分", head):
         return effect["to"]
     if effect["case"] == "cure":
@@ -307,58 +324,194 @@ def _default(when, effect, head):
     return Q.FOE if effect["case"] != "immune" and ST.harmful(effect["case"], effect["params"]) and when != Q.USE else Q.ME
 
 
-def parse(item):
-    """一条 → ([(什么时候, 限制, [效果])], [没读懂的句子])；不带时机的是 ([], [])。"""
-    item = re.sub(r"^[0-9A-Z]+[.．]\s*", "", item)
-    item = SPEC.sub(_spec, item)
-    aside = "".join(re.findall(r"（[^（）]*）|※[^\n]*", item))
-    item = re.sub(r"（[^（）]*）|※[^\n]*", "", item).strip()
-    item = re.sub(r"^[^、。\n]{2,9}・[^、。はの\n]{2,6}は(?=自身の|回避)|^自身が(?=(?:攻撃)?クラフト|アーツ)", "", item)      # 「白ウサギ・フィーは」
-    found = _when(item)
+def _clean(text):
+    return re.sub(r"（[^（）]*）|※[^\n]*", "", text)
+
+
+def _aside(text):
+    return "".join(re.findall(r"（[^（）]*）|※[^\n]*", text))
+
+
+def _blocks(lines):
+    """分行列的 → [(原文, 去掉行首的「・」「A.」的原文, 是不是上一行的下一层, 自己有没有时机)]。有时机的把它的下一层并进来。"""
+    out, lettered, deep = [], False, bool(lines) and lines[0][0] in " 　-"
+    for line in lines:
+        under = not deep and line[0] in " 　-" or lettered and line[0] == "・"      # 「A.」下面的「・」也是下一层
+        lettered = lettered or bool(re.match("[0-9A-Za-z][.．]", line))
+        body = re.sub(r"^\s*(?:・|-|[0-9A-Za-z][.．]|\(\d\))?\s*", "", line)
+        if under and out and out[-1][3]:
+            out[-1] = (*out[-1][:1], out[-1][1] + "\n" + line.strip(), *out[-1][2:])
+        elif _clean(body).strip():
+            out.append((line, body, under, bool(_when(_clean(body)))))
+    return out
+
+
+def _alternatives(when, limits, rest):
+    """「…時、または…時」：几个时机给同样的。"""
+    out = [(when, limits)]
+    while (m := re.match(r"(?:、?または|/)、?", rest)) and (more := _when(rest[m.end():])) and more[0] != Q.WHILE:
+        out.append((more[0], {**({"during": limits["during"]} if "during" in limits else {}), **more[1]}))
+        rest = more[2]
+    return out, rest
+
+
+def parse(item, contents=lambda name: None, named=(), within=()):
+    """一条 → ([(什么时候, 限制, [效果])], [没读懂的句子])；不带时机的是 ([], [])。contents：只提了名字的状态，它的内容（分行的原文）；named：别处按名字提到的，要认得出来；within：这一条写在哪些状态里面。
+    「次の効果「X」/3ターン」里带时机的，由一个载体（"carrier"）带着，X 没了就没；「戦闘開始時」给的 X，数值在表里，这里只补载体。"""
+    item = SPEC.sub(_spec, re.sub(r"^[0-9A-Z]+[.．]+\s*", "", item))
+    if both := re.match(r"戦闘開始時(?:/|、?または)([^\n、]*?使用(?:すると|する時|時))、?", item):
+        first, second = (parse(x, contents, named, within) for x in (both[1] + "、" + item[both.end():], "戦闘開始時、" + item[both.end():]))
+        return first[0] + second[0], first[1]
+    first, *lines = item.split("\n")
+    if several := re.search(r"(?:「[^「」]+」、)+「[^「」]+」(?=/\d+ターン)", first):      # 「闘気Ⅰ」、「闘気Ⅱ」、「闘気Ⅲ」/4ターン：一个一个给
+        parts = re.findall("「[^「」]+」", several[0])
+        if all(contents(x[1:-1]) for x in parts) and not any(_clean(x).strip() for x in lines):
+            each = [parse("\n".join([first.replace(several[0], x), *lines]), contents, named, within) for x in parts]
+            return [x for found, _ in each for x in found], [x for _, missed in each for x in missed]
+    plain = re.sub(r"^[^、。\n]{2,9}・[^、。はの\n]{2,6}は(?=自身の|回避)|^自身が(?=(?:攻撃)?クラフト|アーツ)", "", _clean(first).strip())      # 「白ウサギ・フィーは」
+    found, start = _when(plain), re.match(r"戦闘開始時(?:、|に、?|(?=から\d+ターンの間))", plain)
+    if start and (later := re.match("[^。「」]*。(?:この|その)?(.+)", plain)) and (_when(later[1]) or (Q.WHILE,))[0] != Q.WHILE:
+        return parse("\n".join([later[1], *lines]), contents, named, within)      # 「戦闘開始時、戦闘不能回避1回を得る。この戦闘不能回避を発動した時、…」：开战那句在表里
+    if not found and start:
+        found = (Q.START, {}, plain[start.end():])
     if not found:                                                  # 旧写法：一直有的后面接着写时机
-        late = re.match(r"[^\n]*?、((?:毎ターン|ダメージを受けた時)[^\n]*)$", item)
-        return parse(late[1]) if late else ([], [])
-    when, limits, rest = found
+        late = re.match(r"[^\n]*?、((?:毎ターン|ダメージを受けた時)[^\n]*)$", plain)
+        return parse(late[1], contents, named, within) if late and not lines else ([], [])
+    whens, head = _alternatives(*found)
+    when, limits = whens[0]
+    known = {*within, limits.get("during")}
+    names = [m[1] for m in NAMED.finditer(head)]
+    remarks = [x for x in lines if not _clean(x).strip()]
+    if len(remarks) == len(lines):
+        lines = [x for name in names if name not in known for x in (contents(name) or "").split("\n") if x.strip()]
+    rows = _blocks(lines)
+    aside = _aside("\n".join([first, *remarks, *(body for _, body, _, own in rows if not own)]))
+    shared = {}
     if spent := re.search(r"行動終了時に([HEC]P)が(\d+)(%?)以上から", aside):      # 「行動終了時にCPがN以上からN未満になった場合は付与されません」：每手结束时看
-        when, limits["settled"] = Q.END, [[spent[1].lower(), bool(spent[3]), "未満", int(spent[2])]]
+        whens, shared["settled"] = [(Q.END, limits)], [[spent[1].lower(), bool(spent[3]), "未満", int(spent[2])]]
     elif when == Q.WHILE:
-        limits["lapse"] = not re.search("継続|戦闘終了まで", aside + rest)
-    if once := re.search(r"(?:付与は|発動は|戦闘中、?(?:最大)?)(\d+)回(?:のみ|だけ|まで)", aside + rest):
-        limits["times"] = int(once[1])
-    if once := re.match(r"(\d+)回だけ、?(?!戦闘不能になる寸前)", rest):
-        limits["times"], rest = int(once[1]), rest[once.end():]
-    head, *lines = [x for x in rest.split("\n") if x.strip()] or [""]
-    effects = _scan(head, Q.ME)
+        shared["lapse"] = not re.search("継続|戦闘終了まで", aside + head)
+    if once := re.search(r"(?:付与は|発動は|戦闘中、?(?:最大)?)(\d+)回(?:のみ|だけ|まで)", aside + head):
+        shared["times"] = int(once[1])
+    if once := re.match(r"(\d+)回だけ、?(?!戦闘不能になる寸前)", head):
+        shared["times"], head = int(once[1]), head[once.end():]
+    effects = [] if when == Q.START else _scan(head, Q.ME, known=known, named=named)
     if effects is None:
         return [], [head]
     said = {"to": Q.ME, "turns": 0, "count": 0, "chance": 100, "each": 100}      # 分行列的，按开头那句说的给谁、几回合
     at = 0
-    while found := min(((m.start(), n, m.end(), to) for n, (pattern, to) in enumerate(TO) if (m := pattern.search(head, at))), default=None):      # 从左到右，「自身以外の味方全体」不再算一次「味方全体」
-        _, _, at, said["to"] = found
+    while to := min(((m.start(), n, m.end(), to) for n, (pattern, to) in enumerate(TO) if (m := pattern.search(head, at))), default=None):      # 从左到右，「自身以外の味方全体」不再算一次「味方全体」
+        _, _, at, said["to"] = to
     if m := _span(head):
         said.update(turns=int(m["turns"] or 0), count=int(m["count"] or 0))
     if m := SPAN.search(head):
         said["turns"] = int(m[1])
     if m := CHANCE.search(head):
         said["each" if m["each"] else "chance"] = int(m[2])
-    missed, lost, lettered, keep = [], False, False, bool(re.search("上書きされません|再付与されない", aside))
-    for line in lines:
-        under = line[0] in " 　-" or lettered and line[0] == "・"   # 上一行的下一层（「A.」下面的「・」也是），上一行没读懂就跟着不要
-        lettered = lettered or bool(re.match("[A-Za-z][.．]", line))
-        got = None if lost and under else _scan(re.sub(r"^\s*(?:・|-|[A-Za-z][.．]|\(\d\))?\s*", "", line), line=True, **said)
-        effects += got or []
-        missed += [line.strip()] if got is None else []
+    missed, lost, holds, beside = [], False, [], []
+    lasting = names or said["turns"] or said["count"] or when in (Q.WHILE, Q.START)
+    for line, body, under, own in rows:
+        if lost and under or own and "ステルス発動時のみ" in body:
+            got = None
+        elif own:
+            got, more = parse(body, contents, named, (*known, *names))
+            if not lasting:                                        # 「使用すると、次の効果を得る」下面再写「クラフトを使用する時」：就是这一次
+                beside += [x for x in got if x[0] == when]
+                more += [body.split("\n")[0]] if any(x[0] != when for x in got) else []
+            else:
+                for x in got:
+                    more += [body.split("\n")[0]] if (fit := _always(x, said["turns"], said["to"])) is None else []
+                    effects += fit or []
+                    holds += [x] if fit == [] else []
+            missed += more
+            continue
+        else:
+            got = _scan(_clean(body), line=True, known=known, named=named, **said)
+        if when != Q.START:
+            effects += [{**x, "under": True} for x in got or [] if x["case"] not in M.PERKS]
+        perks = [x for x in got or [] if x["case"] in M.PERKS]
+        holds += [(_of_perk(x), {"chance": x["odds"]}, [{**x, "to": Q.ME, "keep": False}]) for x in perks if lasting]
+        missed += [line.strip()] if got is None and when != Q.START or perks and not lasting else []
         lost = got is None if not under else lost
+    keep = bool(re.search("上書きされません|再付与されない", aside))
+    name = names[-1] if names else ""
+    if holds or name in named and name not in known:
+        whose = {_default(when, x, head) for x in effects if x.get("under")} - {Q.ME}
+        guess = said["to"] if said["to"] != Q.ME or when not in (Q.HIT, Q.HURT) or re.search("自身|自分", head) else Q.FOE if whose or not effects and "付与" in head else Q.ME
+        if guess in (Q.FOE, Q.FOES):                               # 「戦場の敵全体」是从施加的人那边说的，挂着它的人这边就是全队
+            holds = [(when, limits, [{**x, "to": Q.TEAM if x["to"] == Q.FOES else x["to"]} for x in mine]) for when, limits, mine in holds]
+        effects.append({"case": "carrier", "params": (said["turns"],), "cases": [], "cap": 0, "stack": 0, "odds": 100, "chance": said["chance"], "each": said["each"], "bound": bool(said["count"]) and not said["turns"], "to": guess, "name": name, "holds": holds})
     groups = {}
     for effect in effects:
-        effect.update(to=_default(when, effect, head), keep=keep)
+        effect.update(to=effect["to"] if effect["case"] == "carrier" else _default(when, effect, head), keep=keep)
         if effect["case"] == E.DEATH and effect["to"] in (Q.ME, Q.TEAM, Q.MATES):
             missed.append("即死は%s" % effect["to"])               # 一定是读错了对象
             continue
         if effect["case"] == M.UNDYING and "何度でも発動" in aside:
             effect["cap"] = 0                                      # 条件满足就一直有
-        groups.setdefault((Q.STRIKE if effect["case"] in M.PERKS else when, effect["chance"], effect["each"]), []).append(effect)
-    return [(what, {**limits, "chance": chance, "each": each}, mine) for (what, chance, each), mine in groups.items()], missed
+        groups.setdefault((_of_perk(effect), effect["chance"], effect["each"]), []).append(effect)
+    return [(what or own, {**limits, **shared, "chance": chance, "each": each}, mine) for own, limits in whens for (what, chance, each), mine in groups.items()] + beside, missed
+
+
+def _always(trigger, turns, to):
+    """状态里的「アーツを使用する時、ダメージ+N%」没写回合：就是这几种出手的伤害一直加，不用等时机 → 这些效果；别的触发是 []；带属性这样表达不了的是 None。"""
+    when, limits, effects = trigger
+    if when != Q.USE or not any(x["case"] == M.BY_TYPE and not x["params"][0] for x in effects):
+        return []
+    kind = {(ATTACK,): 1, (CRAFT,): 2, (ART,): 3, (ATTACK, CRAFT): 4, (CRAFT, ART): 6}.get(tuple(k for k in (ATTACK, CRAFT, ART) if k in limits.get("kinds", ())))
+    if not kind or set(limits) - {"kinds", "power", "chance", "each"} or limits["chance"] < 100 or any(x["case"] != M.BY_TYPE for x in effects):
+        return None
+    return [{**x, "to": to, "under": True, "params": (turns, 0, kind, *x["params"][3:])} for x in effects]
+
+
+def _of_perk(effect):
+    """出手的特性是哪个时机的，别的效果是 None。"""
+    return None if effect["case"] not in M.PERKS else Q.COMBO if effect["case"] == M.FEWER else Q.STRIKE
+
+
+# ---- 只提了名字的状态 ----
+@functools.lru_cache(maxsize=4)
+def _book(design):
+    """({名字: {技能组: [(技能, 内容)]}}, 按名字提到的 [名字], 给出来过的 [名字], 给的那一手没有效果的 {名字})。"""
+    written, asked, given, late = {}, set(), set(), set()
+    for sid, row in sorted(design.table("skill").items()):
+        for item in items(ST.notes_of(design, row)[0]) if row["_type"] in (ST.PASSIVE, ST.AURA) else ():
+            asked |= {m[1] for m in DURING.finditer(item)} | {x for m in DISPEL.finditer(item) for x in QUOTED.findall(m["of"])}
+            given |= set(NAMED.findall(_clean(item)))
+            late |= set(LATE.findall(item))
+            first, *lines = item.split("\n")
+            names = [m[1] for m in NAMED.finditer(_clean(first))]
+            lines = [x for x in lines if _clean(x).strip()]
+            if names and lines:
+                written.setdefault(names[-1], {}).setdefault(row["_skillGroup"] or sid, []).append((sid, "\n".join(lines)))
+    return written, sorted(asked & given), sorted(given), late
+
+
+def _contents(design, sid, name):
+    """这个技能里写的；没有就找编号最近的技能组（多半是同一个角色的另一个被动）里同一级的。"""
+    groups = _book(design)[0].get(name)
+    if not groups:
+        return None
+    mine = design.row("skill", sid)["_skillGroup"] or sid
+    near = groups[min(groups, key=lambda g: (g != mine, abs(g - mine)))]
+    level = sum(s < sid for s, row in design.table("skill").items() if row["_skillGroup"] == mine) if mine != sid else 0
+    return next((text for s, text in near if s == sid), near[min(level, len(near) - 1)][1])
+
+
+@functools.lru_cache(maxsize=4)
+def _carriers(design):
+    """载体用的状态行：自己没有效果、有图标的。免疫用的（_icons）排在后面，留给没名字的。"""
+    return [sid for sid, row in sorted(design.table("status").items(), key=lambda x: (not x[1]["_event"], x[0])) if row["_case"] == ST.BASIC and row["_iconId"] and not row["_excludingGroupId"] and sid not in (ST.REGEN, ST.CURE_ALL, ST.CURE_DECREASES, *ST.CURE)] or [ST.BASIC]
+
+
+@functools.lru_cache(maxsize=4)
+def _numbers(design):
+    names = _book(design)[2]
+    return {name: _carriers(design)[i % len(_carriers(design))] for i, name in enumerate(names)}
+
+
+def _carrier(design, name, key=""):
+    return _numbers(design).get(name) or _icon(design, ST.BASIC, key)
 
 
 # ---- 用 status 表的哪一行显示 ----
@@ -371,6 +524,8 @@ def _icons(design):
             continue
         good = row["_iconId"] and (row["_case"] in M.COUNTED or not row["_event"] and not row["_excludingGroupId"])
         (out if good else plain).setdefault(row["_case"], []).append(sid)
+    taken = set(_numbers(design).values())
+    out[ST.BASIC] = [sid for sid in out.get(ST.BASIC, ()) if sid not in taken] or [ST.BASIC]      # 有名字的状态占着的不能顶掉
     return {**plain, **out}
 
 
@@ -381,22 +536,44 @@ def _icon(design, case, key):
 
 
 def _add(design, effect, key):
+    if effect["case"] == "carrier":
+        sid = _carrier(design, effect["name"], key)
+        holds = [{**_make(design, *x, "%s-%d" % (key, n)), "late": effect["name"] in _book(design)[3]} for n, x in enumerate(effect["holds"])]
+        for add in (add for t in holds if t["when"] == Q.WHILE for _, add in t["gives"]):
+            add["bound"] = add["bound"] or sid * (not add["params"][0])      # 看条件给的，状态没了也没
+        return {**_plain(ST.BASIC, effect["params"]), "id": sid, "keep": effect["keep"], "harmful": effect["to"] in (Q.FOE, Q.FOES), "holds": holds}
+    if effect["case"] in (E.RENEW, E.DISPEL):
+        return {**_plain(effect["case"], effect["params"]), "chance": effect["odds"], "of": _carrier(design, effect["of"])}
     case, cure = effect["case"], effect["case"] == "cure"
-    immune = case == "immune"
+    immune = case in ("immune", "ban")
     case = ST.BASIC if cure or immune else case
     params = [*effect["params"], 0, 0, 0, 0, 0, 0][:6]
     return {"id": 0 if case in (*E.INSTANT, *M.PERKS) and case != E.REVIVE or cure else _icon(design, case, key), "case": case, "params": params, "chance": effect["odds"], "bonus": 0, "without": [], "cures": effect["cases"] if cure else [], "cases": effect["cases"] if case == M.PIERCING else [], "cap": effect["cap"], "bound": 0,
-            "blocks": [[0, c, 0] for c in effect["cases"]] if immune else [], "harmful": not (cure or immune) and ST.harmful(case, params), "stack": effect["stack"], "keep": effect["keep"]}
+            "blocks": [[0, c, 0] for c in effect["cases"]] if immune else [], "harmful": effect["case"] == "ban" if immune else not cure and ST.harmful(case, params), "stack": effect["stack"], "keep": effect["keep"]}
+
+
+def _plain(case, params):
+    return {"id": 0, "case": case, "params": [*params, 0, 0, 0, 0, 0, 0][:6], "chance": 100, "bonus": 0, "without": [], "cures": [], "cap": 0, "bound": 0, "blocks": [], "harmful": False, "stack": 0, "keep": False}
+
+
+def _make(design, when, limits, effects, key):
+    if "during" in limits:
+        limits = {**limits, "during": _carrier(design, limits["during"])}
+    return {**Q.make(when, _gives(design, effects, key), **limits), "key": key}
 
 
 def _gives(design, effects, key):
-    out, shields = [], {}
-    for n, effect in enumerate(sorted(effects, key=lambda x: x["case"] not in M.SHIELDS)):
+    out, shields, carriers = [], {}, {}
+    for n, effect in enumerate(sorted(effects, key=lambda x: (x["case"] not in M.SHIELDS, x["case"] != "carrier"))):
         if effect["case"] in M.SHIELDS and effect["to"] in shields:
             continue                                               # 「水の領域」和下一行的「被ダメージを無効化」是一回事
         add = _add(design, effect, "%s-%d" % (key, n))
         if effect["case"] in M.SHIELDS:
             shields[effect["to"]] = add["id"]
+        elif effect["case"] == "carrier":
+            carriers[effect["to"]], add["bound"] = add["id"], shields.get(effect["to"], 0) if effect["bound"] else 0
+        elif effect.get("under") and effect["to"] in carriers and add["case"] not in E.INSTANT and not add["cures"] and effect["case"] not in M.COUNTED:
+            add["bound"] = carriers[effect["to"]]                  # 有名字的状态：没了一起没，从头算也一起
         elif effect["bound"] and add["case"] not in E.INSTANT and not add["cures"] and effect["case"] not in M.COUNTED:
             add["bound"] = shields.get(effect["to"], 0)            # 有次数的护盾带着的，护盾没了就没
         out.append((effect["to"], add))
@@ -407,14 +584,20 @@ def _gives(design, effects, key):
 def read(design, sid):
     """一个被动的触发效果。返回的是缓存本身，只读。"""
     row, out = design.row("skill", sid), []
-    pierces = any(a["case"] == M.PIERCE for a in ST.adds(design, row))      # 表里已经有的不重复给
+    real, named = ST.adds(design, row), _book(design)[1]
+    pierces = any(a["case"] == M.PIERCE for a in real)             # 表里已经有的不重复给
     for n, item in enumerate(items(ST.notes_of(design, row)[0])):
-        found, missed = parse(item)
+        found, missed = parse(item, lambda name: _contents(design, sid, name), named)
         for text in missed:
             log.info("被动 %d 没做：%s", sid, text)
         for part, (when, limits, effects) in enumerate(found):
             effects = [x for x in effects if x["case"] != M.PIERCING or not pierces]
             if effects:
                 key = "%d-%d-%d" % (row["_skillGroup"] or sid, n, part)
-                out.append({**Q.make(when, _gives(design, effects, key), **limits), "key": key})
+                out.append(_make(design, when, limits, effects, key))
+                if when == Q.START:                                # 护盾和数值是表里给的，载体跟着护盾，数值跟着载体
+                    for _, add in out[-1]["gives"]:
+                        turns = add["params"][0]
+                        add["bound"] = 0 if turns else next((a["id"] for a in real if a["case"] in M.SHIELDS and a["cap"]), 0)
+                        add["parts"] = [a["id"] for a in real if turns and a["params"] and a["params"][0] == turns and a["case"] not in (*M.COUNTED, *E.INSTANT)]
     return out

@@ -49,7 +49,7 @@ def _grants(battle, skill):
 
 
 def _stays(add):
-    return add["case"] in ST.ATTACHED or bool(add["blocks"])
+    return add["case"] in ST.ATTACHED or bool(add["blocks"]) or "holds" in add
 
 
 def _attach(me, unit, add, aura):
@@ -68,7 +68,10 @@ def _distribute(battle, skill, triggers):
     for me in S.alive(battle):
         for sid in me["passives"]:
             aura = skill(sid)["_type"] == K.AURA
-            for u in [u for u in S.alive(battle, me["side"]) if K.allowed(me, u, skill(sid)["cast"])]:
+            ours = [u for u in S.alive(battle, me["side"]) if K.allowed(me, u, skill(sid)["cast"])]
+            if not ours:                                           # 只对敌人放的，由带着的人在开战时给
+                me["triggers"] += [{**t, "src": None, "gives": [(Q.FOES, {**add, "harmful": True}) for _, add in t["gives"]]} for t in triggers(sid) if t["when"] == Q.START]
+            for u in ours:
                 have = {t.get("key"): t for t in u["triggers"]}
                 for t in triggers(sid):
                     if t["key"] not in have:
@@ -99,12 +102,15 @@ def opening(battle, skill, rules, rng, triggers=lambda sid: ()):
             E.resource(unit, add, spare=True)
         elif add["case"] in E.DELAYS:
             shifts[unit["order"]] += add["params"][0] * (1 if add["case"] == E.GAIN_DELAY else -1)
-    for me, t in [(me, t) for me in S.alive(battle) for t in me["triggers"]]:      # 看条件的，开场就满足的马上给；带当场效果的等第一手结束
-        if Q.ready(me, t, Q.WHILE) and all(_stays(add) for _, add in t["gives"]) and rng.random() * 100 < t["chance"]:
+    for when, me, t in [(when, me, t) for when in (Q.START, Q.WHILE) for me in S.alive(battle) for t in me["triggers"]]:      # 看条件的，开场就满足的马上给；带当场效果的等第一手结束
+        if Q.ready(me, t, when) and all(_stays(add) for _, add in t["gives"]) and rng.random() * 100 < t["chance"]:
             t["on"], t["times"] = True, t["times"] - (t["times"] > 0)
             for unit, add in [(u, add) for to, add in t["gives"] for u in Q.targets(battle, me, to)]:
                 if _takes(me, unit, add, rules, rng):
                     _attach(me, unit, add, False)
+                    for s in unit["status"]:                       # 表里给了的数值也跟着载体
+                        if s["id"] in add.get("parts", ()) and s["params"][0] == add["params"][0] and not s["bound"]:
+                            s["bound"] = add["id"]
     battle["line"] = T.start({o: u["attrs"][S.SPD] for o, u in battle["units"].items() if u["hp"] > 0}, shifts)
 
 

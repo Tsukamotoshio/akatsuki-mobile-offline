@@ -13,6 +13,7 @@ from . import timeline as T
 PLAYER, ENEMY = "player", "enemy"
 MAX_HP, MAX_EP, SPD = 2, 4, 10                                     # RoleAttribute
 MAX_CP = 200
+CP_GAIN = 260                                                      # StatusCase：挡住它的状态（CP獲得無効）连打人、挨打得的 CP 也挡
 
 
 def unit(side, uid, role, lv, attrs, pos, hp=None, ep=None, cp=0, element=0, size=0, atk=0, skills=(), bare=None, resist=None, passives=(), counter=0, master=None):
@@ -61,6 +62,8 @@ def winner(battle):
 def change(unit, hp=0, ep=0, cp=0):
     """加减资源，返回实际变化 {"hp", "ep", "cp"}。倒下的 CP 归零（文本 4066）。"""
     before = {k: unit[k] for k in ("hp", "ep", "cp")}
+    if cp > 0 and any(case == CP_GAIN for s in unit["status"] for _, case, _ in s["blocks"]):
+        cp = 0
     limits = {"hp": unit["attrs"][MAX_HP], "ep": unit["attrs"][MAX_EP], "cp": MAX_CP}
     for key, amount in (("hp", hp), ("ep", ep), ("cp", cp)):
         unit[key] = max(0, min(limits[key], unit[key] + amount))
