@@ -1,4 +1,4 @@
-"""常驻加成：被动、指挥（Command）、羁绊、衣替ボーナス、装备附带的技能，敌人的 _addSkills。开战时一次给齐。纯函数。
+"""常驻加成：主石英开场的、被动、指挥（Command）、羁绊、衣替ボーナス、装备附带的技能，敌人的 _addSkills。开战时一次给齐。纯函数。
 
 给谁写在技能的对象里（自己、全队、场上队友、敌方全体），给什么写在 _add1–12。只有「何时」没有「做什么」的那些（Basic 带事件，效果只在说明里）还没做；
 オーブメント・M 的 LINE 效果也是那一类，它带着的几个被动先不给。
@@ -42,7 +42,7 @@ def _grants(battle, skill):
     """[(带着的人, 给谁, 附加项, 是不是指挥)]。免疫先给，敌方的减益最后。"""
     out = []
     for me in S.alive(battle):
-        for row in map(skill, me["passives"]):
+        for row in (*map(skill, me["passives"]), *me["opening"]):
             out += [(me, u, add, row["_type"] == K.AURA) for u in S.alive(battle) if K.allowed(me, u, row["cast"]) for add in row["adds"] if not add["cures"]]
     return sorted(out, key=lambda g: (g[0]["side"] != g[1]["side"], not g[2]["blocks"]))
 
@@ -52,12 +52,7 @@ def _stays(add):
 
 
 def _attach(me, unit, add, aura):
-    """同一个状态已经有更强的就不给。"""
-    def rank(params):
-        return params[0] == 0, ST.strength(params)
-
-    same = next((s for s in unit["status"] if s["id"] == add["id"]), None)
-    return [] if same and rank(same["params"]) >= rank(add["params"]) else ST.attach(unit, add, me["order"], aura)
+    return [] if ST.outranked(unit, add) else ST.attach(unit, add, me["order"], aura)
 
 
 def _takes(me, unit, add, rules, rng):
@@ -69,6 +64,8 @@ def _takes(me, unit, add, rules, rng):
 
 def opening(battle, skill, rules, rng):
     """开战。满血、满 EP 的跟着新上限满，没满的不变；行动顺序按加成后的 SPD 重排。"""
+    for u in battle["units"].values():
+        u["opening"] = [x for x in u["opening"] if rng.random() * 100 < x["chance"]]
     full = {(o, key): u[key] == u["attrs"][top] for o, u in battle["units"].items() for key, top in LIMITS}
     instant = []
     for me, unit, add, aura in _grants(battle, skill):

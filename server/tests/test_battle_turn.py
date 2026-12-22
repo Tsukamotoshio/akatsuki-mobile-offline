@@ -18,6 +18,7 @@ from server.services.battle import ai                             # noqa: E402
 from server.services.battle import damage as D                     # noqa: E402
 from server.services.battle import effect as E                     # noqa: E402
 from server.services.battle import ground as G                     # noqa: E402
+from server.services.battle import master as Q                     # noqa: E402
 from server.services.battle import modifier as M                   # noqa: E402
 from server.services.battle import passive as P                    # noqa: E402
 from server.services.battle import skill as K                     # noqa: E402
@@ -33,7 +34,7 @@ RULES = {"attack": 2.5, "defense": 1.25, "spread": 0.0667, "critical": 1.5, "cri
 NEAR, FAR = 1, 2                                                   # 射程 1、射程 = 角色射程
 
 
-CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE, HEAL_SCRAFT = 3, 4, 5, 6, 7, 8, 9, 10
+CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE, HEAL_SCRAFT, COUNTER = 3, 4, 5, 6, 7, 8, 9, 10, 11
 ADDING = 2000                                                     # 2000 + StatusCase：附加这种状态的战技，能力值提高的对自己人用
 PASSIVE, COMMAND = 4000, 6000                                     # 加 StatusCase：一直给自己、给全队（坏的给敌方全体）
 ONE_FOE, FOES, FIELD, ALL_FOES, TEAM, ROW, REVIVAL, MYSELF, ALL_ALLIES = range(1, 10)
@@ -84,6 +85,11 @@ class Design:
 
 
 CASES = sorted({*ST.ATTACHED, ST.INTERRUPT, *E.INSTANT})
+MASTERS = [None, *({"opening": [], "triggers": [trigger], "traits": {M.PHYSICAL: 30, M.DRAIN: 5, M.HEAL_ARTS: 10}} for trigger in (
+    {"when": Q.PINCH, "kind": 0, "below": 50, "times": 1, "to": Q.TEAM, "adds": [Q._add(512, 2, 2, 20), Q._add(ST.BASIC, 3, 1, 20), Q._add(E.GAIN_CP, 1, 30)]},
+    {"when": Q.EVADE, "kind": 0, "below": 100, "times": -1, "to": Q.ME, "adds": [Q._add(Q.CRITICAL_RATE, 0, 1, 40, cap=1)]},
+    {"when": Q.HIT, "kind": 0, "below": 70, "times": 1, "to": Q.FOE, "adds": [Q._add(E.DEATH, chance=50), Q._add(519, 3, 2, 20)]},
+    {"when": Q.KILL, "kind": 0, "below": 100, "times": -1, "to": Q.ME, "adds": [Q._add(E.GAIN_HP, 1, 30), Q._add(E.GAIN_EP, 1, 10)]}))]
 LASTING = sorted(ST.ATTACHED - {*ST.AILMENTS, M.INVISIBLE}) + [E.GAIN_CP, E.LOSE_DELAY]      # 当被动和指挥给的
 
 
@@ -93,7 +99,8 @@ def fighter(side, rng, pos, order, turn, size=0):
              12: rng.randint(0, 40), 13: rng.randint(0, 40), 14: rng.choice((1, 2, 5))}
     return S.unit(side, "u%d" % order, 1, 1, attrs, pos, element=rng.randint(0, 7), atk=rng.choice((NEAR, FAR)), size=size,
                   skills=rng.sample((CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE), rng.randint(0, 7)) + [ADDING + CASES[(turn * 41 + order * 6 + i) % len(CASES)] for i in range(6)] + [ADDING + E.REVIVE] * (order == 1),
-                  passives=[kind + LASTING[(turn * 7 + order * 5 + i) % len(LASTING)] for i, kind in enumerate((PASSIVE, PASSIVE, COMMAND))])
+                  passives=[kind + LASTING[(turn * 7 + order * 5 + i) % len(LASTING)] for i, kind in enumerate((PASSIVE, PASSIVE, COMMAND))],
+                  counter=COUNTER, master=MASTERS[(turn + order) % len(MASTERS)])
 
 
 class World:
@@ -112,7 +119,7 @@ class World:
         P.opening(self.fight, lambda sid: K.load(Design(), sid), RULES, rng)
         self.router, self.rng, self.over, self.opened = Router(), rng, [], False
         module.register(self.router, rng=rng, rules=RULES)
-        self.known = known = {o: {u["atk"], *u["skills"]} for o, u in self.fight["units"].items()}
+        self.known = known = {o: {u["atk"], u["counter"], *u["skills"]} for o, u in self.fight["units"].items()}
         self.client = Client(self, [(u["raw"][S.MAX_HP], u["raw"][S.SPD]) for u in ours[:team]], bench,
                              lambda role, lv: (mobs[role]["raw"][S.MAX_HP], mobs[role]["raw"][S.SPD]), self._skill, known=lambda o: known[o])
 

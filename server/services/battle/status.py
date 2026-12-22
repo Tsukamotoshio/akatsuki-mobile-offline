@@ -18,6 +18,7 @@ from .hero import MINIMUM, PERCENT, POINT
 SYNC, APPEND, REMOVE, TICK, USE = 512, 513, 514, 515, 516          # C_STATUS 的命令；SYNC 换掉整个池
 ADDED, REMOVED, UPDATED, USED = 1, 2, 3, 4                         # 前三个是演出里的 status_change；USED 是用掉一次，演出里也算更新
 PASSIVE, AURA = 3, 4                                               # skill._type；AURA 是指挥（Command）
+REGEN = 10302                                                      # アースグロウ那样每次行动后回血 [回合, ValueType, 值]，status 表里是没有效果的一行
 BASIC = 1                                                          # 自己没有效果的状态，有的带着一组：附加时解除组里的，留在身上时还挡住它们
 NO_CRAFT, NO_ART, NO_ITEM, STUN, PETRIFY, CHAOS, BLIND, SLEEP, POISON, BURN, FREEZE, INTERRUPT = 1024, 1025, 1026, 1040, 1041, 1042, 1043, 1045, 1046, 1047, 1048, 1059
 FROZEN = (STUN, PETRIFY, SLEEP, FREEZE)                            # 不能行动
@@ -228,6 +229,14 @@ def strength(params):
     return sum(map(abs, params[1:]))
 
 
+def outranked(unit, add):
+    """同一个状态，身上的已经不比它弱：先看是不是不限回合，再看数值。"""
+    def rank(params):
+        return params[0] == 0, strength(params)
+
+    return any(s["id"] == add["id"] and rank(s["params"]) >= rank(add["params"]) for s in unit["status"])
+
+
 def attach(unit, add, src=None, aura=False):
     """src：谁加的（Order）；aura：是指挥给的。"""
     if add["cures"]:
@@ -246,7 +255,7 @@ def attach(unit, add, src=None, aura=False):
             any(row[k] for k in ("_statusId", "_statusCase")) and row["_statusId"] in (0, s["id"]) and row["_statusCase"] in (0, s["case"]) for row in add["without"])
 
     out = remove(unit, replaced)
-    if add["case"] == BASIC and not add["blocks"]:                 # 只解除，自己不留下
+    if add["case"] == BASIC and not add["blocks"] and add["id"] != REGEN:                 # 只解除，自己不留下
         return out
     status = {"id": add["id"], "case": add["case"], "params": add["params"], "tick": 0, "used": 0, "cap": add["cap"], "bound": add["bound"], "blocks": add["blocks"], "src": src, "aura": aura}
     unit["status"].append(status)
@@ -345,6 +354,11 @@ def _blindness(params):
 def critical_rate(me, foe, rules):
     """隐身时出手必暴击（wiki）。"""
     return 100 if has(foe, *OPEN) or has(me, M.INVISIBLE) else D.critical_rate(me, rules)
+
+
+def regens(unit):
+    """行动结束时持续回复的量。"""
+    return [math.floor(unit["attrs"][S.MAX_HP] * s["params"][2] / 100) if s["params"][1] == PERCENT else s["params"][2] for s in unit["status"] if s["id"] == REGEN]
 
 
 def losses(unit, rules):

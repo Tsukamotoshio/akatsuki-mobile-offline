@@ -31,6 +31,7 @@ HARMFUL = (711, 712, 715, 1062, 1064, 1067, 1072, 1074, TAUNT)
 VALUE_AT = {**dict.fromkeys((*ELEMENT_DEALT, *ELEMENT_TAKEN, *HEALED, *ANY_TARRY, *CAST_TARRY), 2), **dict.fromkeys((*SKILL_TARRY, BY_TYPE), 3),
             **dict.fromkeys((*ANY_CAST_TARRY, *HEALING, CRITICAL, OVERCOMING), 1)}      # 增减的值在第几个参数；负数是反过来
 
+PHYSICAL, MAGIC, HEAL_ARTS, ARTS_CRITICAL, DRAIN = "physical", "magic", "heal_arts", "arts_critical", "drain"      # unit["traits"]：随机伤害率的上限、回复アーツ、アーツ的暴击率、普攻和战技吸血
 CRAFT, ART, ATTACK = 0, 1, 2                                       # skill._type
 KINDS = {0: (CRAFT, ART, ATTACK), 1: (ATTACK,), 2: (CRAFT,), 3: (ART,), 4: (ATTACK, CRAFT), 5: (ATTACK, ART), 6: (CRAFT, ART)}      # 参数里的招式种类
 ELEMENTS = range(8)
@@ -50,11 +51,12 @@ def is_magic(skill):
 
 
 # ---- 伤害 ----
-def damage(me, foe, skill, rules, spread=0.0, critical=False, boost=1):
-    """D.damage，算上双方的状态。"""
+def damage(me, foe, skill, rules, spread=0.0, critical=False, boost=1, luck=0.0):
+    """D.damage，算上双方的状态。luck：0 到 1，主石英随机加成抽到几成。"""
     kinds = (0, 2 if is_magic(skill) else 1)                       # SkillDamageType：0 都算，1 物理，2 魔法
     more = _total(me, ELEMENT_DEALT, 2, lambda p: p[1] == foe["element"])
     more += _total(me, {BY_TYPE: 1}, 3, lambda p: p[1] in kinds and skill["_type"] in KINDS[p[2]])
+    more += luck * me["traits"].get(MAGIC if is_magic(skill) else PHYSICAL, 0)
     full = me["attrs"][S.MAX_HP]
     lost, grown = 100 - me["hp"] * 100 / full, full * 100 / me["raw"][S.MAX_HP] - 100
     for case, percent in ((BY_LOST_HP, lost), (BY_MAX_HP, max(0, grown))):
@@ -93,7 +95,8 @@ def received(unit, amount):
 
 
 def heal(me, ally, skill, rules):
-    return received(ally, math.floor(D.heal(me, skill, rules) * max(0, 100 + _total(me, HEALING, 1)) / 100))
+    more = _total(me, HEALING, 1) + (me["traits"].get(HEAL_ARTS, 0) if skill["_type"] == ART else 0)
+    return received(ally, math.floor(D.heal(me, skill, rules) * max(0, 100 + more) / 100))
 
 
 # ---- 延迟 ----

@@ -5,6 +5,7 @@ battle 在 state.create 的基础上加：
   "place"：{Order: {"position", "direction"}} 开场站位；"info"：BattleInput 里开场定下就不变的部分。
 """
 from ..role_data import instances
+from . import master
 from . import mob
 from . import passive
 from . import skill as K
@@ -26,7 +27,8 @@ def heroes(design, builder, sheet, session, members, condition, cp, place, first
         row, now = design.row("role", rid), condition.get(uid) or {}
         numbers = sheet.sheet(data, ((session.get("star_plates") or {}).get(uid) or {}).get("attr_sum_list"))
         unit = S.unit(S.PLAYER, uid, rid, data["level"], numbers.attrs, _cell(place, order), cp=now.get(CP, cp), element=row["_element"], size=row["_size"], atk=row["_commonAtk"],
-                      skills=K.known(design, row, data, crafts, book), passives=passive.of_hero(design, row, data, crafts, book), bare=numbers.base, resist=ST.resistance(design, row))
+                      skills=K.known(design, row, data, crafts, book), passives=passive.of_hero(design, row, data, crafts, book), counter=row["_counter"],
+                      master=master.abilities(design, data["quartz"][0]), bare=numbers.base, resist=ST.resistance(design, row))
         S.change(unit, hp=now.get(HP, unit["hp"]) - unit["hp"], ep=now.get(EP, unit["ep"]) - unit["ep"])
         out.append(unit)
     return out
@@ -37,7 +39,7 @@ def mobs(design, roles, uids, lv, place, first):
     for order, (rid, uid) in enumerate(zip(roles, uids), first):
         row = design.row("role", rid)
         attrs = mob.attrs(row, lv, design.row("element_effect", row["_elementEffect"]))
-        out.append(S.unit(S.ENEMY, uid, rid, lv, attrs, _cell(place, order), element=row["_element"], size=row["_size"], atk=row["_commonAtk"], skills=K.of_mob(design, row), passives=passive.of_mob(design, row),
+        out.append(S.unit(S.ENEMY, uid, rid, lv, attrs, _cell(place, order), element=row["_element"], size=row["_size"], atk=row["_commonAtk"], skills=K.of_mob(design, row), passives=passive.of_mob(design, row), counter=row["_counter"],
                           resist=ST.resistance(design, row)))
     return out
 
