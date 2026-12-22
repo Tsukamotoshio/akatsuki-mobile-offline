@@ -61,6 +61,12 @@ MAY_CHANGE = {
     "challenge/272": "同步：换日时把状态翻到今天",
     "challenge/528": "出击：有免费次数就扣，不看参数",
     "challenge/529": "领奖：不看参数，领以前各天没领的；换日同上",
+    "conquering/1": "同步：换日时加免费リセット，敌人没排的排好，编成去掉不在的角色",
+    "conquering/2": "要敌人数据：同上",
+    "conquering/3": "出击：第 1 关、1 – 3 队是合法的，出击就冻结编成",
+    "conquering/6": "リセット：不看参数，有免费次数就用",
+    "conquering/7": "编成：空的队是合法的",
+    "conquering/8": "BC リセット：不看参数，买得起就扣",
 }
 # 乱填的请求没有应答是原版行为的
 NO_REPLY = {
@@ -128,6 +134,8 @@ def main(per_route):
         for _ in range(per_route):
             session = copy.deepcopy(save)
             rpc = request(index, cmd, buckets.get(index, "u32"), rng)
+            if not router.handles(rpc, session):                   # 不归这个处理器的（没有在打的战斗），真的不会送到
+                break
             errors.records.clear()
             out = router.dispatch(Ctx(SystemClock(), session, design=design, legacy=Providers()), rpc)
             if errors.records:

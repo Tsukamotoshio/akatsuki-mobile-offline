@@ -194,8 +194,9 @@ class Client:
         first = len(self.team) + self.bench
         for order, (hp, spd) in enumerate(self.team):
             self.units[order] = Unit(order, PLAYER, hp, spd)
-        for i, role in enumerate(battle["mob_ids"] or ()):
-            self.units[first + i] = Unit(first + i, ENEMY, *self.mob(role, battle["mob_lv"]))
+        foes = [(role, battle["mob_lv"]) for role in battle["mob_ids"] or ()] + [(data["id"], data["level"]) for data in battle.get("enemy_roles") or ()]
+        for i, (role, lv) in enumerate(foes):
+            self.units[first + i] = Unit(first + i, ENEMY, *self.mob(role, lv))
         self.bonuses = list(battle["at_bonus"])
         if not self.bonuses:
             raise Hang("at_bonus 是空的，战斗界面建不起来")

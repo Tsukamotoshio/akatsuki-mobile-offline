@@ -882,7 +882,8 @@ def test_the_session_opens_the_battle_with_what_the_source_and_the_enemy_group_s
     class Table(Design):
         def row(self, table, rid):
             return {"_plusCpPlayer": 0, "_plusCpEnemy": 0, "_combatState": rid} if table == "mob_group" else super().row(table, rid)
-    monkeypatch.setattr(BS, "heroes", lambda *args: given.append(args[6]) or ours)
+    monkeypatch.setattr(BS, "kits", lambda *args: [])
+    monkeypatch.setattr(BS, "heroes", lambda *args: given.append(args[4]) or ours)
     monkeypatch.setattr(BS, "mobs", lambda *args: hard.append((args[6], args[9])) or foes)
     monkeypatch.setattr(BS, "settle", lambda design, place, roles, first: place)
     monkeypatch.setattr(module.bonus, "pool", lambda *args: POOL)

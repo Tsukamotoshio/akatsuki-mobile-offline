@@ -129,6 +129,6 @@ def rejoin(battle, skill, revived, expired, rules, rng):
         lasting = _stays(add) and not add["cap"] and add["params"][0] == 0 and add["chance"] == 100
         if due and lasting and _takes(me, unit, add, rules, rng):
             out[unit["order"]] += _attach(me, unit, add, aura)
-    for o, now in had.items():                                     # 换了一份的，中间上限变小截掉的还回来
-        S.change(units[o], **{key: value - units[o][key] for key, value in now.items()})
+    for o, now in had.items():                                     # 换了一份的，中间上限变小截掉的还回来（不算回复）
+        units[o].update({key: min(now[key], units[o]["attrs"][top]) for key, top in LIMITS})
     return {o: changes for o, changes in out.items() if changes}

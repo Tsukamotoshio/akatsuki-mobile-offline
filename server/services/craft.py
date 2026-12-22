@@ -44,6 +44,10 @@ class Crafts:
         row = self._skill.get(skill_id)
         return (row and row["_skillGroup"]) or skill_id
 
+    def taught(self, group):
+        """这个角色组不用另外开启就会的战技、被动（要开启的是指挥技能）。"""
+        return sorted({r["_skill"] for r in self._rows.get(group, ()) if COND_AURA not in (r["_condition1"], r["_condition2"], r["_condition3"])})
+
     def _has(self, server, skill_id):
         group = self.group_of(skill_id)
         return any(self.group_of(s) == group for s in server)

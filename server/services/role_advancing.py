@@ -26,7 +26,7 @@ from .kizuna_book import blocked as kizuna_blocked
 from . import role_growth as G
 from .craft import Crafts
 from .orbment import cost_parts
-from .role_data import RoleData, instances
+from .role_data import RoleData, in_teams, instances
 from .role_instances import carry_over, consume, remember_groups, transform
 from .role_training import BEHAVIOR_EXPEDITION, Failed, release_gear, unit
 
@@ -68,7 +68,7 @@ def advance(design, s, target_uid, material_uids, special, behavior, crafts, rng
     if len(materials) != plan["required"]:
         raise Failed("素材个数不对（要 %d 个）" % plan["required"])
     locked = set(s.get("role_locked") or [])
-    teamed = set(s.get("deploy_uids") or []) | set(s.get("team_sub_uids") or [])
+    teamed = in_teams(s)
     for m in materials:
         mrow = design.row("role", m["id"])
         if m["uid"] in locked:

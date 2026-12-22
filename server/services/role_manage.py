@@ -16,7 +16,7 @@
 from . import currency as CUR
 from .kizuna_book import blocked as kizuna_blocked
 from . import role_growth as G
-from .role_data import RoleData, instances
+from .role_data import RoleData, in_teams, instances
 from .role_instances import BASE_MAX, EXTRA_MAX, capacity, carry_over, consume, remember_groups, transform
 from .role_training import Failed, release_gear
 
@@ -32,7 +32,7 @@ def disband(design, s, uids, behavior, limit=DISBAND_MAX):
     if not uids or (limit is not None and len(uids) > limit) or len(set(uids)) != len(uids):
         raise Failed("个数不对")
     locked = set(s.get("role_locked") or [])
-    teamed = set(s.get("deploy_uids") or []) | set(s.get("team_sub_uids") or [])
+    teamed = in_teams(s)
     protected = {design.row("role", r)["_roleGroup"] for r in PROTECTED if design.row("role", r)}
     counts = {}
     for rid in by_uid.values():

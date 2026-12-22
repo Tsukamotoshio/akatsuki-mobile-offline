@@ -62,12 +62,15 @@ def announce(ctx):
 def prepare(ctx, waves, places, n, side):
     """第 n 战（从 0 数）的状态。"""
     design, spec, place, first = ctx.design, {**waves[0], **waves[n]}, places[n], len(side["starters"])
-    builder, sheet = RoleData(design), Heroes(design)
-    everyone = start.heroes(design, builder, sheet, ctx.session, side["starters"] + side["bench"], side["condition"], spec.get("cp", 0), place, 0,
-                            Crafts(design), ctx.legacy["craft_data"]())
+    sheet, crafts = Heroes(design), Crafts(design)
+    kits = side.get("kits") or start.kits(design, RoleData(design), ctx.session, side["starters"] + side["bench"], crafts, ctx.legacy["craft_data"]())
+    everyone = start.heroes(design, sheet, kits, side["condition"], spec.get("cp", 0), place, 0, crafts)
     place = start.settle(design, place, spec["roles"], len(everyone))
     pierce = spec.get("odds", 100) if 0 < spec.get("pierce", 0) <= n + 1 else 0
-    enemies = start.mobs(design, spec["roles"], spec["uids"], spec["lv"], place, len(everyone), pierce, spec.get("only", 0), spec.get("tough", 0), spec.get("hp", 0))
+    if "kits" in spec:
+        enemies = start.heroes(design, sheet, spec["kits"], {}, 0, place, len(everyone), crafts, state.ENEMY)
+    else:
+        enemies = start.mobs(design, spec["roles"], spec["uids"], spec["lv"], place, len(everyone), pierce, spec.get("only", 0), spec.get("tough", 0), spec.get("hp", 0))
     battle = start.create(everyone[:first], everyone[first:], enemies, design.row("mob_group", spec["group"]), spec, place, n + 1, len(waves))
     battle["waves"], battle["places"] = waves, places
     for i, (who, text, leaders) in enumerate(spec.get("notes", ())):
@@ -80,8 +83,14 @@ def prepare(ctx, waves, places, n, side):
     battle["info"]["retreat_rate"] = rules["retreat"]
     battle["pool"] = bonus.pool(design, rules)
     battle["bonus"] = [bonus.roll(battle["pool"], _rng) for _ in battle["bonus"]]
+    if "harden" in spec:
+        start.unarm(design, battle)
     passive.opening(battle, lambda sid: K.load(design, sid), rules, _rng, lambda sid: note.read(design, sid),
                     first=passive.FIRST.get(battle["info"]["combat_state"]))
+    if "harden" in spec:
+        start.harden(battle, *spec["harden"])
+    if side.get("kits"):
+        battle["roles"] = {kit["role"]["uid"]: start.role_data(kit) for kit in side["kits"]}
     log.info("开战（%d / %d）：我方 %s，敌人 %s（Lv%s）", n + 1, len(waves), [(u["role"], u["hp"]) for u in everyone], [(u["role"], u["hp"]) for u in enemies], spec["lv"])
     return battle
 
@@ -160,7 +169,7 @@ def register(router, rng=None, rules=None):
             return
         equipped = bag.equipped_slots(ctx.session.get("orbments"))
         key, rec = bag.find(ctx.session, slot)
-        held = rec and bag.key_iid(key) == iid and bag.bag_of(rec, equipped) == bag.BAG_DUNGEON
+        held = not act.battle.get("no_items") and rec and bag.key_iid(key) == iid and bag.bag_of(rec, equipped) == bag.BAG_DUNGEON
         if not held:
             log.warning("道具 %d 不在リュック的格子 %d 里，这次不生效", iid, slot)
         done, kept = act.use([int(o) - 1 for o in targets], item if held else {**item, "adds": []}, (at["x"], at["y"]))

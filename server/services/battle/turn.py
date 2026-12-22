@@ -241,6 +241,8 @@ class Turn:
             skills, seen = [], {**me, "side": S.ENEMY}
             units = [seen if u["order"] == me["order"] else {**u, "side": S.PLAYER} for u in units]
         rules = {**self.rules, "ai_skill": self.battle["ai_skill"]} if me["side"] == S.ENEMY and "ai_skill" in self.battle else self.rules
+        if self.battle.get("no_revive"):
+            units = [u for u in units if u["hp"] > 0]
         plan = ai.choose(seen, units, skills, normal, steps, rules, self.rng)
         if plan and ai.is_cast(plan["skill"]):
             return self._cast(me, plan["skill"], plan["at"], plan["anchor"])
@@ -420,6 +422,8 @@ class Turn:
     def _reached(self, me, to, add, foes):
         """触发效果的一项给到谁。复活的给倒下了、已经离开行动顺序的自己人。"""
         if add["case"] == E.REVIVE:
+            if self.battle.get("no_revive"):
+                return []
             waiting = {o for o, _ in self.battle["line"]} | set(self.revived)
             return [u for o, u in self.battle["units"].items() if u["side"] == me["side"] == S.PLAYER and u["hp"] <= 0 and o not in waiting]
         out, most = Q.targets(self.battle, me, to, foes), add["params"][5] if add["case"] == E.EXTRA else 0
@@ -590,7 +594,7 @@ class Turn:
             more *= 1 + me["traits"].get(M.ITEM_HEAL, 0) / 100
         out, revive = {"is_hit": True, "status": []}, next((a for a in skill["adds"] if a["case"] == E.REVIVE), None)
         if ally["hp"] <= 0:
-            if not revive:
+            if not revive or self.battle.get("no_revive"):
                 return out
             self._raise(ally, revive, out)
         if revive:

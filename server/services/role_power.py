@@ -18,7 +18,7 @@ from .bag import Rules
 from .equipment import ARMOR, WEAPON, Proficiency
 from .orbment import cost_parts
 from .rewards import Rewards
-from .role_data import RoleData, instances
+from .role_data import RoleData, in_teams, instances
 from .role_instances import add_dupes, carry_over, grant, slots_left, transform
 from .role_return import form_id, preview, returnable
 from .role_training import Failed, release_gear
@@ -73,7 +73,7 @@ def role_return(design, s, uid, behavior, crafts, rewards=None):
     if not row or not returnable(row):
         raise Failed("这个角色不能返还")
     locked = set(s.get("role_locked") or [])
-    teamed = set(s.get("deploy_uids") or []) | set(s.get("team_sub_uids") or [])
+    teamed = in_teams(s)
     if not _idle(s, uid, rid, behavior, locked, teamed):
         raise Failed("角色上锁 / 在编成、船上、遠征 / 有羁绊关系")
     builder = RoleData(design)

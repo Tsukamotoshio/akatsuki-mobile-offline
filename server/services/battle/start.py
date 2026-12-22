@@ -7,6 +7,7 @@ battle 在 state.create 的基础上加：
 from ..role_data import instances
 from ..star_stone import Stones
 from . import bonus as B
+from . import effect as E
 from . import ground
 from . import line
 from . import master
@@ -27,20 +28,38 @@ FIGHT = "fight"                                                    # 进行中�
 HP, EP, CP = "1", "3", "5"                                         # condition 的键（RoleAttribute）
 
 
-def heroes(design, builder, sheet, session, members, condition, cp, place, first, crafts, book):
-    """我方单位。members：[(角色, uid)]；builder / sheet / crafts：RoleData、Heroes、Crafts；book：craft_data；condition：上一场打完的 {uid: {"1" 血量, "3" EP, "5" CP}}，没有的按满血、cp。"""
-    by_uid = {uid: rid for _, uid, rid in instances(session)}
-    out, stones = [], Stones(design)
-    for order, (rid, uid) in enumerate(members, first):
-        data = builder.build(session, rid, uid, by_uid)
+def kits(design, builder, session, members, crafts, book):
+    """[{"role": RoleData, "plate": 星盘加的能力值, "lines": 生效的星盘行, "book": 这个角色组的战技}]：算一个单位要的全部，能存进存档（試練の道把编成冻结在出击那一刻）。
+    members：[(角色, uid)]；builder / crafts：RoleData、Crafts；book：craft_data。"""
+    by_uid, stones, out = {uid: rid for _, uid, rid in instances(session)}, Stones(design), []
+    for rid, uid in members:
+        data, row = builder.build(session, rid, uid, by_uid), design.row("role", rid)
+        group = str(row["_craftGroup"])
+        mine = {group: book[group]} if group in book else {}
+        out.append({"role": data, "plate": ((session.get("star_plates") or {}).get(uid) or {}).get("attr_sum_list"), "book": mine,
+                    "lines": stones.line_rows(session, uid, row["_roleGroup"], [now or sid for sid, now in K.visible(design, row, data, crafts, mine)])})
+    return out
+
+
+def role_data(kit):
+    """客户端直接拿来当战斗单位的 RoleData：要带上战技，不然菜单里没有（旧实现实机）。"""
+    crafts = [sid for entry in kit["book"].values() for sid in entry["crafts"]]
+    return {**kit["role"], "crafts": crafts}
+
+
+def heroes(design, sheet, members, condition, cp, place, first, crafts, side=S.PLAYER):
+    """按玩家角色成长的单位。members：kits；sheet：Heroes；condition：上一场打完的 {uid: {"1" 血量, "3" EP, "5" CP}}，没有的按满血、cp。"""
+    out = []
+    for order, kit in enumerate(members, first):
+        data, book = kit["role"], kit["book"]
+        rid, uid = data["id"], data["uid"]
         row, now = design.row("role", rid), condition.get(uid) or {}
-        numbers = sheet.sheet(data, ((session.get("star_plates") or {}).get(uid) or {}).get("attr_sum_list"))
-        unit = S.unit(S.PLAYER, uid, rid, data["level"], numbers.attrs, _cell(place, order), cp=now.get(CP, cp), element=row["_element"], size=row["_size"], atk=row["_commonAtk"],
+        numbers = sheet.sheet(data, kit["plate"])
+        unit = S.unit(side, uid, rid, data["level"], numbers.attrs, _cell(place, order), cp=now.get(CP, cp), element=row["_element"], size=row["_size"], atk=row["_commonAtk"],
                       skills=K.known(design, row, data, crafts, book), passives=passive.of_hero(design, row, data, crafts, book), counter=row["_counter"],
                       master=master.abilities(design, data["quartz"][0]), bare=numbers.base, resist=ST.resistance(design, row))
-        learned = [now or sid for sid, now in K.visible(design, row, data, crafts, book)]
         taken = {add["id"] for given in (*(K.load(design, sid) for sid in unit["passives"]), *unit["opening"]) for add in given["adds"]}
-        triggers, opening = line.of_hero(design, stones.line_rows(session, uid, row["_roleGroup"], learned), taken)
+        triggers, opening = line.of_hero(design, kit["lines"], taken)
         unit["triggers"] += triggers
         unit["opening"] += opening
         S.change(unit, hp=now.get(HP, unit["hp"]) - unit["hp"], ep=now.get(EP, unit["ep"]) - unit["ep"])
@@ -65,6 +84,21 @@ def mobs(design, roles, uids, lv, place, first, pierce=0, only=0, tough=0, hp=0)
     return out
 
 
+def unarm(design, battle):
+    """アクセサリー「土壇場マペット」不能用（文本 2432）：装备给的「戦闘不能回避」去掉，角色自己的不动。常驻加成之前调。"""
+    gear = {row[k] for row in design.table("equipment").values() for k in ("_add1", "_add2", "_add3") if row[k]}
+    for unit in members(battle).values():
+        unit["passives"] = [sid for sid in unit["passives"] if sid not in gear or all(add["case"] != M.UNDYING for add in K.load(design, sid)["adds"])]
+
+
+def harden(battle, resist, wither):
+    """試練の道（文本 2432）：双方即死无效，别的状态异常、能力低下的有效率再乘 resist%；回复 HP 的效果少 wither%；倒下的救不起来；道具不生效。常驻加成都补完之后调。"""
+    battle["no_revive"] = battle["no_items"] = True
+    for unit in members(battle).values():
+        unit["resist"] = {**unit["resist"], **{case: unit["resist"].get(case, 100) * resist / 100 for case in (*ST.AILMENTS, *ST.RESIST_GROUPS[200000])}, E.DEATH: 0}
+        unit["wither"] = wither
+
+
 def settle(design, place, roles, first):
     """站位表里敌人的格子按体型重排。first：第一个敌人的 order。"""
     orders = [str(first + i) for i in range(len(roles))]
@@ -85,7 +119,8 @@ def create(starters, bench, enemies, group, spec, place, wave=1, of=1):
     if spec.get("type") == S.SCORED:
         for unit in S.alive(battle, S.ENEMY):
             unit["full"] = unit["hp"]
-    info = {"type": spec.get("type", 0), "mob_ids": spec["roles"], "mob_uids": spec["uids"], "mob_lv": spec["lv"], "enemy_roles": None, "battle_scene_id": spec["scene"],
+    info = {"type": spec.get("type", 0), "mob_ids": spec["roles"] if "kits" not in spec else [], "mob_uids": spec["uids"], "mob_lv": spec["lv"],
+            "enemy_roles": [role_data(kit) for kit in spec["kits"]] if "kits" in spec else None, "battle_scene_id": spec["scene"],
             "combat_state": group["_combatState"], "total_mob_ids": spec["roles"], "mob_group_id": spec["group"], "deployment": spec.get("deployment", 0), "trigger_id": spec.get("trigger_id", 0),
             "continue": spec.get("continue", True), "retreat_rate": 0,                   # 成功率由 modules/battle 按 rules 填；0 的话客户端锁住「撤退」
             "now_wave": wave, "max_wave": of, "has_next": wave < of, "dead_disappear": False, "deny_change": True, "can_force_retreat": False}

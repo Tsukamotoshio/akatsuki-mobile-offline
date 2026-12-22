@@ -17,7 +17,7 @@ from .kizuna_book import blocked as kizuna_blocked
 from . import role_growth as G
 from .bag import Rules
 from .craft import Crafts
-from .role_data import RoleData, base_uid, instances
+from .role_data import RoleData, base_uid, in_teams, instances
 from .role_instances import consume, remember_groups
 
 BEHAVIOR_EXPEDITION = 15                         # RoleBehavior.Expedition
@@ -63,7 +63,7 @@ def train(design, s, target_uid, material_uids, behavior, crafts, rng):
     if behavior(target_uid, by_uid[target_uid]) == BEHAVIOR_EXPEDITION:
         raise Failed("目标角色在遠征")
     locked = set(s.get("role_locked") or [])
-    teamed = set(s.get("deploy_uids") or []) | set(s.get("team_sub_uids") or [])        # 複製体占着编成位时 behavior 看不出来
+    teamed = in_teams(s)
     for uid in material_uids:
         rid = by_uid.get(uid)
         row = design.row("role", rid) if rid else None

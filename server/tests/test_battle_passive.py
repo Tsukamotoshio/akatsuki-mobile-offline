@@ -163,6 +163,7 @@ def test_another_holder_takes_over_without_costing_health():
     skills = {1: command(add(HP_UP, 50)), 2: command(add(HP_UP, 30))}
     b = setup(skills, ours=((1,), (2,), ()))
     holder, last = b["units"][0], b["units"][2]
+    last["wither"] = 50                                            # 回复减半的场合，还回来的不算回复
     S.change(holder, hp=-holder["hp"])
     ST.remove(holder)
     assert [what for what, _ in rejoin(b, skills)[2]] == [ST.REMOVED, ST.ADDED]

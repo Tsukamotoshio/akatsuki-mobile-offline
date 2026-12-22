@@ -66,8 +66,9 @@ def winner(battle):
 
 
 def change(unit, hp=0, ep=0, cp=0):
-    """加减资源，返回实际变化 {"hp", "ep", "cp"}。倒下的 CP 归零（文本 4066）。"""
+    """加减资源，返回实际变化 {"hp", "ep", "cp"}。倒下的 CP 归零（文本 4066）。"wither"：回复 HP 的效果少百分之几（試練の道）。"""
     before = {k: unit[k] for k in ("hp", "ep", "cp")}
+    hp = hp * (100 - unit.get("wither", 0)) // 100 if hp > 0 else hp
     if cp > 0 and any(case == CP_GAIN for s in unit["status"] for _, case, _ in s["blocks"]):
         cp = 0
     limits = {"hp": unit["attrs"][MAX_HP], "ep": unit["attrs"][MAX_EP], "cp": MAX_CP}
