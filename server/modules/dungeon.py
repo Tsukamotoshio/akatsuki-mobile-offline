@@ -27,7 +27,7 @@ from ..services import resume as RS
 
 M = MODULES["dungeon"]
 SAVE_KEYS = (DG.RUN, DL.WATER, *DR.KEYS)
-REPLY_NEXT, REPLY_INTERACT, REPLY_REWARD, REPLY_EXIT, REPLY_LIST, REPLY_GAME_START, REPLY_BREAK_BOX, REPLY_SALVAGE, REPLY_ERROR = 257, 258, 259, 261, 262, 276, 278, 515, 2457
+REPLY_NEXT, REPLY_INTERACT, REPLY_REWARD, REPLY_EXIT, REPLY_LIST, REPLY_GAME_START, REPLY_BREAK_BOX, REPLY_CHECK_SKILL, REPLY_SALVAGE, REPLY_ERROR = 257, 258, 259, 261, 262, 276, 278, 289, 515, 2457
 CHANGE_CHECKPOINT, EXPLORATION = 532, 16                                 # 通用模块的改检查点，回探索场景
 SHOW_SEPITH, SHOW_NONE, SHOW_BC = 2, 4, 5                                # 破坏箱的显示类型（BreakBoxType）
 log = logging.getLogger(__name__)
@@ -284,6 +284,11 @@ def register(router, rng=None):
         ints, strs = DG.retreat_reply(ctx.design, ctx.state(DG.RUN))
         log.info("撤退：section %s", ints[1])
         ctx.send(C_DUNGEON, s32=[[REPLY_REWARD], ints], strs=[strs])
+
+    @router.route(S_DUNGEON, M.up["CHECK_SKILL_ID"])
+    def explore_buffs(ctx, rpc):
+        """命令 → 状態：探索增益一览（strs[0] = {捞取 id: 技能 id}）。增益卡没有启用，一直是空的；不回按钮就再也点不动。"""
+        ctx.send(C_DUNGEON, s32=[[REPLY_CHECK_SKILL], []], strs=[[""]])
 
     @router.route(S_DUNGEON, M.up["EXIT_DUNGEON"])
     def exit_dungeon(ctx, rpc):

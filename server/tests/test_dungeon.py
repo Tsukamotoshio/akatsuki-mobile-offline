@@ -173,6 +173,8 @@ def test_routes_enter_begin_trigger_retreat_exit():
     assert call(s, 22) == [] and s["energies"]["1"] == 35                                         # 下一层又发 22，不重复扣
     [started] = call(s, 18, (1,))
     assert started.s32 == ((276,), ()) and s["energies"]["1"] == 35                               # 重连的 18 只回 276
+    [buffs] = call(s, 33)
+    assert buffs.s32 == ((289,), ()) and buffs.strs == (("",),)
     [reward] = call(s, 7)
     assert reward.s32[0] == (259,) and reward.s32[1][:3] == (101, 101, DG.RETREAT)
     [left] = call(s, 5)
@@ -186,6 +188,8 @@ def test_begin_trigger_without_enough_ap_replies_the_error_and_keeps_the_unpaid_
     [err] = call(s, 22)
     assert err.s32 == ((2457,), (DG.ERR_AP,)) and s["energies"]["1"] == 3
     assert s["dungeon_run"]["paid"] is False                                                    # 一局留着，撤退还报得出 section
+    [buffs] = call(s, 33)
+    assert buffs.s32 == ((289,), ()) and buffs.strs == (("",),)
     [reward] = call(s, 7)
     assert reward.s32[1][:2] == (101, 101)
 
