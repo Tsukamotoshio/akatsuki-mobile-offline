@@ -74,7 +74,7 @@ def test_damage_after_the_action(case, loss):
     act, sent = turn(fight)
     act.wait()
     info, = ticks(sent)
-    assert info["attackees_info"]["0"]["diff_hp"] == -loss and info["roles_data_update"]["role_update"] == {"0": {"hp": 1000 - loss}} and fight["units"][0]["hp"] == 1000 - loss
+    assert info["attackees_info"]["0"]["diff_hp"] == -loss and info["roles_data_update"]["role_update"]["0"]["hp"] == 1000 - loss and fight["units"][0]["hp"] == 1000 - loss
 
 
 def test_damage_after_the_action_never_kills():

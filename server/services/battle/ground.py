@@ -46,3 +46,19 @@ def stand(unit, cells, reach, steps):
     if hit:
         return min(hit, key=lambda to: (steps[to], _square(start, to), to)), True
     return min(steps, key=lambda to: (_gap([to], cells), steps[to], _square(start, to), to)), False
+
+
+def push(unit, units, origin, steps):
+    """被推开（steps 为正）或拉近（为负）最多几格：沿 origin 和自己的连线走，碰到人、出界、拉到 origin 就停。返回停下的格子。units：占着格子的单位。"""
+    start, size = tuple(unit["pos"]), unit["size"]
+    dx, dy = start[0] - origin[0], start[1] - origin[1]
+    far = max(abs(dx), abs(dy))
+    taken = {cell for u in units if u["order"] != unit["order"] for cell in body(u["pos"], u["size"])}
+    at = start
+    for n in range(1, (abs(steps) if steps > 0 else min(-steps, far)) + 1 if far else 0):
+        go = n if steps > 0 else -n
+        to = (start[0] + round(dx * go / far), start[1] + round(dy * go / far))
+        if any(not (0 <= x < SIDE and 0 <= y < SIDE) or (x, y) in taken for x, y in body(to, size)):
+            break
+        at = to
+    return at

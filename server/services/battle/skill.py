@@ -1,15 +1,17 @@
 """技能：消耗、能选谁、范围里有谁、一个角色会哪些。纯函数。
 
-技能 = skill 表的一行，加上 load 补的 "on_map"（选格子还是选单位）、"select" / "cast"（能选谁 / 打到谁，下面的标志位）、"area"、"adds"（附加的状态，见 status.adds）。
+技能 = skill 表的一行，加上 load 补的 "on_map"（选格子还是选单位）、"select" / "cast"（能选谁 / 打到谁，下面的标志位）、"area"、"adds"（附加的状态和效果，见 status.adds）、"shift"（推迟几格，负数是提前）、"knock"（击退）。
 范围照客户端 SkillAreaData、MapCircleArea、MapRectangleArea：单位占的格子有一格在里面就算打到。
 """
 import functools
 
+from . import effect as E
 from . import state as S
 from . import status as ST
 from .ground import body
 
 SELF, SELF_FALLEN, TEAM, TEAM_FALLEN, FOE = 1, 2, 4, 8, 64         # SkillTarget
+CASTER, AIM, RANDOM = "caster", "aim", "random"                    # 击退从哪个方向：施法者、瞄准点、随机
 CRAFT, ART = 0, 1                                                  # skill._type
 S_CRAFT = 1                                                        # skill._subType
 S_CRAFT_CP = 100
@@ -31,7 +33,27 @@ def load(design, sid):
         return sum(1 << i for i, on in enumerate(design.row("role_target", tid)["_flags"]) if on)
 
     return {**row, "on_map": target["_sMaps"], "select": flags(target["_select"]), "cast": flags(target["_cast"]), "area": target["_area"],
-            "adds": ST.adds(design, row)}
+            "adds": ST.adds(design, row), "shift": _shift(design, row), "knock": _knock(design, row)}
+
+
+def _shift(design, row):
+    """推迟多少（客户端 DesignSkillRow.OnParsed：前 9 个附加里的加起来）。中没中由 is_delay 说。"""
+    total = 0
+    for n in range(1, 10):
+        status = design.row("status", row["_add%d" % n]) if row.get("_add%d" % n) else None
+        if status and status["_case"] in E.DELAYS:
+            value = (row["_add%d_param" % n] if row["_add%d_replace" % n] else status["_caseParams"])[0]
+            total += value if status["_case"] == E.GAIN_DELAY else -value
+    return total
+
+
+def _knock(design, row):
+    """(从哪推, 几格)，负数是拉近；不推是 (None, 0)。距离 ±1 是表的默认值，几乎每招都有，不算；说明写了「吸引」「引き寄せ」的一律拉近。"""
+    steps, way = row.get("_kbDistance", 0), {4: CASTER, 5: AIM, 6: RANDOM}.get(row.get("_kbDirection"))
+    if abs(steps) <= 1 or not way:
+        return None, 0
+    said = "".join(ST.notes_of(design, row)[:2])
+    return way, -abs(steps) if "吸引" in said or "引き寄せ" in said else steps
 
 
 def is_scraft(skill):

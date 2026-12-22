@@ -19,7 +19,7 @@ FLAGS, APPEND, REMOVE, TICK = 213, 513, 514, 515                    # 后三个�
 OPENS_ACTION = (ATTACK, RETREAT, SPELL, MOVE, WAIT)                # 这几个只开一手，等 226 才进命令队列
 ACTIONS = (ATTACK, SPELL, MOVE, WAIT, SINGLE_RETREAT)              # AI 状态认的行动
 SILENT = (RETREAT, SPELL, MOVE, WAIT)                              # 只演 225 的 strs[1]
-SPD_ATTR = 10
+EP_ATTR, SPD_ATTR = 3, 10
 MAX_SPD = 130
 INIT_TARRY = MOVE_TARRY = 20
 FLOATING = 100000                                                  # 没有动作的跳字技能，不用预载（旧实现一直在用）
@@ -42,6 +42,7 @@ class Unit:
         self.dead = False
         self.spelling = None                                       # RoleData.spellingInfo
         self.flags = {}
+        self.ep = self.cp = None                                   # 消息里给过才知道
         self.area = None                                           # 正在咏唱：{"skill", "point" 或 "target"}
 
 
@@ -50,8 +51,8 @@ class Client:
     mob(role, lv) → (hp, spd)；skill(id) → {"delay", "spell_delay", "affected", "select_map"}，没有返回 None；bonus_case(id) → at_bonus._case；
     known(Order) → 开战时预载了的技能，None 就不查。"""
 
-    def __init__(self, server, team, bench, mob, skill, bonus_case=lambda i: 0, known=None):
-        self.known = known
+    def __init__(self, server, team, bench, mob, skill, bonus_case=lambda i: 0, known=None, case=lambda i: i):
+        self.known, self.case = known, case                        # case(状态) → StatusCase
         self.server, self.team, self.bench, self.mob, self.skill, self.bonus_case = server, team, bench, mob, skill, bonus_case
         self.units, self.line = {}, []                             # line：[[单位, 延迟]]，按行动先后
         self.cmds, self.pending = [], None                         # 命令队列；正在拼的一手
@@ -109,6 +110,8 @@ class Client:
             self._unit(ints[0]).spelling = self._spelling(strs[0])
         elif cmd == ATTR_UPDATE and ints[1] == SPD_ATTR:
             self._unit(ints[0]).spd = int(ints[2])
+        elif cmd == ATTR_UPDATE and ints[1] == EP_ATTR:
+            self._unit(ints[0]).ep = int(ints[2])
         elif cmd == FLAGS:
             flags = json.loads(strs[0])
             if set(flags) != {str(i) for i in range(1, 14)}:
@@ -281,9 +284,7 @@ class Client:
         """咏唱发动：目标从法术区域取。区域只认锚点单位，圈里其他单位不算。"""
         area = unit.area
         target = area.get("target")
-        if target is not None and self._unit(target).dead:
-            if self._unit(target).side == unit.side:
-                raise NotImplementedError("客户端模型还没有对倒下的队友咏唱（复活）")
+        if target is not None and self._unit(target).dead and self._unit(target).side != unit.side:
             raise Hang("Order %d 咏唱的目标 Order %d 已经离场" % (unit.order, target))
         self._send_attack(unit, [] if target is None else [target], area["skill"], area.get("point") or (0, 0))
         unit.area = None
@@ -305,6 +306,9 @@ class Client:
             self._advance(self._tarry(MOVE_TARRY))
         for info in cmd["attacks"]:
             skill = self._check(info)
+            back = [self._unit(o) for o, a in info["attackees_info"].items() if self._revives(o, a)]
+            for unit in back:                                      # TimeLineManager.Resurrect：先扶起来，再推进
+                self.line = sorted([*self.line, [unit, delay_of(INIT_TARRY, unit.spd)]], key=lambda x: x[1])
             if kind == ATTACK:
                 hit = [int(o) for o, a in info["attackees_info"].items() if a.get("is_delay")] if skill["affected"] else []
                 if info.get("is_main_skill"):
@@ -315,6 +319,12 @@ class Client:
         for info in cmd["ticks"]:
             self._check(info)
             self._apply(info)
+
+    def _revives(self, order, attackee):
+        return self._unit(order).dead and any(c["status_change"] == 1 and c["status"]["case"] == 1057 for c in self._cases(attackee))
+
+    def _cases(self, attackee):
+        return [{**c, "status": {**c["status"], "case": self.case(c["status"]["id"])}} for c in attackee.get("status") or ()]
 
     def _check(self, info):
         if not info.get("caster"):
@@ -338,14 +348,18 @@ class Client:
     def _apply(self, info):
         for key in ("cost_update", "roles_data_update"):
             for order, change in info[key]["role_update"].items():
-                self._unit(order).hp = change.get("hp", self._unit(order).hp)
+                for name, value in change.items():
+                    setattr(self._unit(order), name, value)
         for order, attackee in info["attackees_info"].items():
             unit = self._unit(order)
             self._icons(order, attackee.get("status") or ())
             if attackee.get("cancel_spell"):
                 unit.area = None
+            if self._revives(order, attackee):
+                unit.dead = False
+                self.icons[int(order)] = {}                        # 这一手结束按状态池整个刷新：倒下前的、复活本身都不在池里
             if unit.dead and unit.hp > 0:
-                raise NotImplementedError("客户端模型还没有复活")
+                raise Hang("Order %s 倒下了又有血，没有复活的状态，客户端不会扶起来" % order)
             if unit.hp <= 0:
                 unit.dead = True
         for order, changes in info["extra_status"].items():

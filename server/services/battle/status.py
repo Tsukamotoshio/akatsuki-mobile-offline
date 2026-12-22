@@ -2,13 +2,14 @@
 
 单位身上的状态 = {"id"（status 表）, "case"（StatusCase）, "params"（6 个数，头一个是回合数，0 不限）, "tick"（过了几回合）}，放在 unit["status"]。
 能力值：unit["raw"] 是没有状态时的，unit["bare"] 是没算装备的（百分比按它算），unit["attrs"] 是算进状态后的，状态一变就重算。
-做了能力值增减、AILMENTS 里的异常和它们的解除；别的 StatusCase 不附加（W3b）。
+做了能力值增减、AILMENTS 里的异常和它们的解除；当场结算的效果（effect.INSTANT）也从 adds 列出，由 turn.py 结算；别的 StatusCase 不附加（W3b）。
 """
 import functools
 import math
 import re
 
 from . import damage as D
+from . import effect as E
 from . import state as S
 from .hero import MINIMUM, PERCENT, POINT
 
@@ -27,9 +28,11 @@ CHANGES = {2 * half + down: (attr, -1 if down else 1) for half, attr in _PAIRS f
 RATES = range(15, 22)                                              # 命中、回避、暴击这几个本身就是率，百分比直接加
 CAPS = {4: 100, 19: 75, **{a: 50 for a in (6, 7, 8, 9, 10, 12, 13)}}                          # 客户端 ATTR_CAP_PERCENT：一个来源最多加减百分之几
 TOTAL_CAP = 100                                                    # 各来源合计
-HARMFUL = {*AILMENTS, INTERRUPT, *(case for case, (_, sign) in CHANGES.items() if sign < 0)}
-RESIST_DECREASE = 200000                                           # 抗性表里代表「能力低下」的编号，其余编号就是那个状态
-WORDS = {NO_CRAFT: "封技", NO_ART: "封魔", STUN: "気絶", PETRIFY: "石化", CHAOS: "混乱", BLIND: "暗闇", SLEEP: "睡眠", POISON: "毒", BURN: "炎傷", FREEZE: "凍結", INTERRUPT: "駆動解除"}
+HARMFUL = {*AILMENTS, INTERRUPT, *E.LOSSES, E.DEATH, E.FIXED, *(case for case, (_, sign) in CHANGES.items() if sign < 0)}
+RESIST_GROUPS = {200000: tuple(case for case, (_, sign) in CHANGES.items() if sign < 0), 199999: (E.GAIN_DELAY,), 200001: (E.DEATH,)}
+# ↑ 抗性表里代表一类的编号：能力低下、遅延、即死；其余编号就是那个状态
+WORDS = {NO_CRAFT: "封技", NO_ART: "封魔", STUN: "気絶", PETRIFY: "石化", CHAOS: "混乱", BLIND: "暗闇", SLEEP: "睡眠", POISON: "毒", BURN: "炎傷", FREEZE: "凍結", INTERRUPT: "駆動解除", E.DEATH: "戦闘不能"}
+EFFECT_WORDS = {E.GAIN_DELAY: "遅延", E.LOSE_CP: "CP", E.LOSE_EP: "EP"}
 ATTR_WORDS = {2: "HP", 4: "EP", 6: "STR", 7: "DEF", 8: "ATS", 9: "ADF", 10: "SPD", 11: "MOV", 12: "DEX", 13: "AGL", 14: "RNG", 15: "命中", 16: "命中", 17: "回避", 18: "回避",
               19: "クリティカル", 20: "クリティカル", 21: "クリティカル"}
 CURE_ALL, CURE_DECREASES, CURE = 10111, 10112, range(10101, 10111)  # 解除用的状态：全部异常、全部能力低下、10000 + 那种异常的编号。技能说明对出来的
@@ -47,10 +50,10 @@ def adds(design, skill):
         if cures:
             out.append({"id": row["_id"], "case": row["_case"], "params": [], "chance": 100, "bonus": 0, "without": [], "cures": cures})
             continue
-        if not row or row["_case"] not in CHANGES and row["_case"] not in AILMENTS and row["_case"] != INTERRUPT:
+        if not row or row["_case"] not in CHANGES and row["_case"] not in (*AILMENTS, INTERRUPT, *E.INSTANT):
             continue
         params = skill["_add%d_param" % n] if skill["_add%d_replace" % n] else row["_caseParams"]
-        if row["_case"] == INTERRUPT or params[0] >= 0:
+        if row["_case"] in (INTERRUPT, *E.INSTANT) or params[0] >= 0:
             group, (percent, bonus) = row["_excludingGroupId"], _odds(design, skill, row["_case"])
             out.append({"id": row["_id"], "case": row["_case"], "params": list(params), "chance": percent, "bonus": bonus,
                         "without": _members(group_rows(design), group) if group else [], "cures": ()})
@@ -64,14 +67,16 @@ def _cured(design, sid):
 
 
 def chance(notes, case):
-    """说明一、二里对敌人附加的概率：写了数字就是数字；只说「確率」的是 rules 里的键；提到了没说概率的 100；没提到的，异常按「確率」、能力低下 100。"""
+    """说明一、二里对敌人附加的概率：写了数字就是数字；只说「確率」的是 rules 里的键；提到了没说概率的 100；没提到的，异常和即死按「確率」、别的 100。"""
     said = [x for x in (_said(text, case) for text in notes[:2]) if x is not None]
-    return next((x for x in said if isinstance(x, int) and x < 100), said[0] if said else 100 if case in CHANGES else "status_chance")
+    return next((x for x in said if isinstance(x, int) and x < 100), said[0] if said else "status_chance" if case in WORDS else 100)
 
 
 def _said(text, case):
-    drop = case in CHANGES                                         # 能力低下隔着「、」就不归前面的「確率で」管，异常归
-    word = ATTR_WORDS[CHANGES[case][0]] if drop else WORDS.get(case)
+    drop = case not in WORDS                                       # 能力低下、遅延等隔着「、」就不归前面的「確率で」管，异常和即死归
+    word = _word(case)
+    if case == E.DEATH:
+        text = text.replace("即死", word)
     for clause in re.split(r"[・\n。](?![^「]*」)" + ("|、(?![^「]*」)" if drop else ""), text) if word else ():
         at = clause.find(word)
         if at >= 0:
@@ -84,9 +89,13 @@ def _said(text, case):
     return None
 
 
+def _word(case):
+    return ATTR_WORDS[CHANGES[case][0]] if case in CHANGES else {**WORDS, **EFFECT_WORDS}.get(case)
+
+
 def by_level(text, case):
     """说明三写的这一级：(概率, 加成)，没写的是 None、0。点了名的只管那一种，「追加効果の発生確率+N%」这样没点名的管全部。"""
-    word = ATTR_WORDS[CHANGES[case][0]] if case in CHANGES else WORDS.get(case)
+    word = _word(case)
     parts = [x for x in re.split(r"[、・\n。]", text) if "確率" in x]
     mine = [x for x in parts if word and word in x] or [x for x in parts if "「" not in x and not any(w in x for w in (*WORDS.values(), *ATTR_WORDS.values()))]
     for part in mine:
@@ -107,17 +116,18 @@ def _levels(design):
 
 def _odds(design, skill, case):
     """(概率, 等级加成)。说明一、二的数字各级不同的，已经是这一级的，不再加。"""
-    percent = chance(_notes(design, skill), case)
-    fixed, bonus = by_level(_notes(design, skill)[2], case)
+    percent = chance(notes_of(design, skill), case)
+    fixed, bonus = by_level(notes_of(design, skill)[2], case)
     if fixed is not None:
         return fixed, 0
     if bonus and isinstance(percent, int) and skill.get("_skillGroup") and any(
-            chance(_notes(design, row), case) != percent for row in _levels(design)[skill["_skillGroup"]]):
+            chance(notes_of(design, row), case) != percent for row in _levels(design)[skill["_skillGroup"]]):
         bonus = 0
     return percent, bonus
 
 
-def _notes(design, skill):
+def notes_of(design, skill):
+    """说明一、二、三的文字，没填的是空的。"""
     rows = [design.row("text_jp", skill[k]) if skill.get(k) not in (None, *NO_TEXT) else None for k in ("_note1", "_note2", "_note3")]
     return [row["_text"] if row else "" for row in rows]
 
@@ -144,7 +154,7 @@ def resistance(design, role):
     out = {}
     for row in group_rows(design).get(role["_statusResistOnView"], ()) if role["_statusResistOnView"] else ():
         status = design.row("status", row["_statusId"])
-        cases = [c for c, (_, sign) in CHANGES.items() if sign < 0] if row["_statusId"] == RESIST_DECREASE else [status["_case"]] if status else []
+        cases = RESIST_GROUPS.get(row["_statusId"]) or ([status["_case"]] if status else [])
         out.update({case: row["_groupParams"][0] for case in cases})
     return out
 

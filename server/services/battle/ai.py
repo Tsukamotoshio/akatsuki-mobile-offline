@@ -1,13 +1,14 @@
 """替一个单位决定做什么：敌人，和打开了自动战斗的我方。纯函数。
 
 有依据的：半自动只用普攻，自动会用クラフト、S クラフト、アーツ（wiki 戦闘 オート戦闘）。原版怎么选招、选谁没有资料（role._aiPolicy 指的表客户端里没有），下面是自定的：
-  1. 自己人有血量低于 ai_heal% 的，会回复就先回复；
+  1. 自己人有血量低于 ai_heal% 的，会回复就先回复，有人倒下会复活的先复活；
   2. CP 够就放 S クラフト；会打人的 S クラフト、离得不远了（ai_save 起）就攒着，不用花 CP 的；
   3. 我方：打得着的招式和目标里，单位时间打掉的血最多的；敌人：ai_skill% 的机会随机用一招，否则普攻，目标在打得着的里随机，范围招式打人最多的地方；
   4. 什么都打不着，往最近的敌人走。
 没有威力、只附加状态的：对方还没中的才用；加给自己人的还不会用。
 """
 from . import damage as D
+from . import effect as E
 from . import ground as G
 from . import skill as K
 from . import state as S
@@ -43,12 +44,12 @@ def plans(me, units, skill, steps, rules):
 
 
 def _worth(me, unit, skill, rules):
+    if unit["side"] == me["side"]:
+        return E.healing(me, unit, skill, rules)
     if unit["hp"] <= 0:
         return 0
     if not skill["_power"]:
-        return int(unit["side"] != me["side"] and any(a["case"] in ST.HARMFUL and a["case"] != ST.INTERRUPT and not any(s["id"] == a["id"] for s in unit["status"]) for a in skill["adds"]))
-    if unit["side"] == me["side"]:
-        return min(unit["attrs"][S.MAX_HP] - unit["hp"], D.heal(me, skill, rules))
+        return int(any(a["case"] in ST.HARMFUL and a["case"] != ST.INTERRUPT and not any(s["id"] == a["id"] for s in unit["status"]) for a in skill["adds"]))
     return min(unit["hp"], D.damage(me, unit, skill, rules)) * ST.hit_rate(me, unit, skill, rules) / 100
 
 
@@ -59,10 +60,12 @@ def choose(me, units, skills, normal, steps, rules, rng):
 
     ready = [s for s in skills if K.usable(me, s)]
     attacks = [s for s in ready if s["cast"] & K.FOE]
-    if any(u["side"] == me["side"] and 0 < u["hp"] < u["attrs"][S.MAX_HP] * rules["ai_heal"] / 100 for u in units):
-        heals = [p for found in options(s for s in ready if not s["cast"] & K.FOE) for p in found]
-        if heals:
-            return max(heals, key=lambda p: p["value"])
+    mine = [u for u in units if u["side"] == me["side"]]
+    fallen, hurt = {u["order"] for u in mine if u["hp"] <= 0}, any(0 < u["hp"] < u["attrs"][S.MAX_HP] * rules["ai_heal"] / 100 for u in mine)
+    heals = [p for found in options(s for s in ready if not s["cast"] & K.FOE) for p in found] if fallen or hurt else []
+    heals = [p for p in heals if fallen & set(p["targets"]) and any(a["case"] == E.REVIVE for a in p["skill"]["adds"])] or (heals if hurt else [])
+    if heals:
+        return max(heals, key=lambda p: p["value"])
     finishers = [p for found in options(s for s in attacks if K.is_scraft(s)) for p in found]
     if finishers:
         return max(finishers, key=lambda p: p["value"])

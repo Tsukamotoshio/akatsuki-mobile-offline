@@ -15,6 +15,7 @@ from server.modules import battle as module                        # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import resume as RS                           # noqa: E402
 from server.services.battle import ai                             # noqa: E402
+from server.services.battle import effect as E                     # noqa: E402
 from server.services.battle import ground as G                     # noqa: E402
 from server.services.battle import skill as K                     # noqa: E402
 from server.services.battle import start as BS                     # noqa: E402
@@ -25,13 +26,13 @@ from server.tests.battle_client import Client                      # noqa: E402
 
 RULES = {"attack": 2.5, "defense": 1.25, "spread": 0.0667, "critical": 1.5, "critical_value": 0.5, "advantage": 1.34, "disadvantage": 0.66, "heal": 1, "hit": 1,
          "scraft_full": 1.5, "cp": 10, "cp_big": 15, "cp_big_share": 25, "ai_skill": 50, "ai_heal": 50, "ai_save": 90,
-         "status_chance": 30, "status_chance_high": 60, "poison": 7, "burn": 10, "freeze": 13, "blind": 30}
+         "status_chance": 30, "status_chance_high": 60, "poison": 7, "burn": 10, "freeze": 13, "petrify_break": 20, "blind": 30}
 NEAR, FAR = 1, 2                                                   # 射程 1、射程 = 角色射程
 
 
 CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE, HEAL_SCRAFT = 3, 4, 5, 6, 7, 8, 9, 10
 ADDING = 2000                                                     # 2000 + StatusCase：附加这种状态的战技，能力值提高的对自己人用
-ONE_FOE, FOES, FIELD, ALL_FOES, TEAM, ROW = 1, 2, 3, 4, 5, 6
+ONE_FOE, FOES, FIELD, ALL_FOES, TEAM, ROW, REVIVAL = 1, 2, 3, 4, 5, 6, 7
 
 
 def skill(sid, **more):
@@ -47,15 +48,16 @@ def skill(sid, **more):
                 HEAL_SCRAFT: {"_type": 0, "_subType": 1, "_expend": 1, "_costType": 1, "_costBattle": 100, "_skillTarget": TEAM},
                 LINE: {"_type": 0, "_subType": 2, "_skillTarget": ROW, "_rng": 3}}.get(sid, {}))
     if sid > ADDING:
-        row.update({"_type": 0, "_subType": 2, "_rng": 30, "_power": 50, "_skillTarget": FOES if sid - ADDING in ST.HARMFUL else TEAM,
+        row.update({"_type": 0, "_subType": 2, "_rng": 30, "_power": 50, "_skillTarget": FOES if sid - ADDING in (*ST.HARMFUL, *E.DRAINS, E.OBSERVE, E.GAIN_DELAY) else REVIVAL if sid - ADDING == E.REVIVE else TEAM,
+                    "_kbDirection": 4 + sid % 3, "_kbDistance": sid % 7 - 3,
                     "_add1": sid - ADDING, "_add1_replace": False, "_add1_param": []})
     return {**row, **more}
 
 
 class Design:
     """role_target：1 选格子、3 自己和队友、9 敌人（和真表同号）。"""
-    TARGETS = {ONE_FOE: (False, 9, 9, 1), FOES: (False, 9, 9, 2), FIELD: (True, 1, 9, 3), ALL_FOES: (False, 9, 9, 0), TEAM: (False, 3, 3, 2), ROW: (True, 1, 9, 10)}
-    FLAGS = {1: 0, 3: 7, 9: 64}
+    TARGETS = {ONE_FOE: (False, 9, 9, 1), FOES: (False, 9, 9, 2), FIELD: (True, 1, 9, 3), ALL_FOES: (False, 9, 9, 0), TEAM: (False, 3, 3, 2), ROW: (True, 1, 9, 10), REVIVAL: (False, 4, 4, 2)}
+    FLAGS = {1: 0, 3: 7, 4: 15, 9: 64}
 
     def row(self, table, rid):
         if table == "skill":
@@ -63,18 +65,20 @@ class Design:
         if table == "skill_target":
             return dict(zip(("_sMaps", "_select", "_cast", "_area"), self.TARGETS[rid]))
         if table == "status":                                      # 编号就是 StatusCase；两回合，增减 25%
+            if rid in E.INSTANT:
+                return {"_id": rid, "_case": rid, "_caseParams": [6, 50, 0, 0, 0, 0] if rid == E.FIXED else [15] if rid in E.DELAYS else [2, 25, 1, 0, 1, 20], "_excludingGroupId": 0}
             return {"_id": rid, "_case": rid, "_caseParams": [2, 2, 25, 0, 0, 0], "_excludingGroupId": 0}
         return {"_flags": [bool(self.FLAGS[rid] >> i & 1) for i in range(9)]}
 
 
-CASES = sorted({*ST.AILMENTS, ST.INTERRUPT, *(c for c in ST.CHANGES if c < 540)})
+CASES = sorted({*ST.AILMENTS, ST.INTERRUPT, *E.INSTANT, *(c for c in ST.CHANGES if c < 540)})
 
 
 def fighter(side, rng, pos, order, size=0):
     attrs = {1: 0, 2: rng.randint(60, 400), 3: 100, 4: 100, 6: rng.randint(30, 80), 7: rng.randint(10, 60), 8: rng.randint(30, 80), 9: rng.randint(10, 60), 10: rng.randint(5, 150), 11: rng.choice((1, 3, 5) if side == S.PLAYER else (0, 1, 3, 5)),
              12: rng.randint(0, 40), 13: rng.randint(0, 40), 14: rng.choice((1, 2, 5))}
     return S.unit(side, "u%d" % order, 1, 1, attrs, pos, element=rng.randint(0, 7), atk=rng.choice((NEAR, FAR)), size=size,
-                  skills=rng.sample((CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE), rng.randint(0, 7)) + [ADDING + case for case in random.Random(attrs[2] * 97 + order).sample(CASES, 3)])
+                  skills=rng.sample((CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE), rng.randint(0, 7)) + [ADDING + case for case in random.Random(attrs[2] * 97 + order).sample(CASES, 3)] + [ADDING + E.REVIVE] * (order == 1))
 
 
 class World:
@@ -99,7 +103,7 @@ class World:
     @staticmethod
     def _skill(sid):
         row = K.load(Design(), sid)
-        return {"delay": row["_delay"], "spell_delay": row["_spellDelay"], "affected": 0, "select_map": row["on_map"]}
+        return {"delay": row["_delay"], "spell_delay": row["_spellDelay"], "affected": row["shift"], "select_map": row["on_map"]}
 
     @property
     def fight(self):
@@ -122,17 +126,18 @@ class World:
         before = {o: (u["pos"], u["attrs"][11]) for o, u in self.fight["units"].items()}
         out = self.router.dispatch(Ctx(None, self.session, design=Design(), legacy={"battle_over": self._settle}), rpc)
         assert all(m.index == (C_STATUS if m.u32[0][0] > 512 else C_BATTLE) for m in out)
-        self._check_cells(before)
+        shown = [json.loads(m.strs[0][0]) for m in out if m.u32[0][0] == 225]
+        self._check_cells(before, {int(o) for infos in shown for info in infos for o, a in info["attackees_info"].items() if "new_position" in a})
         return [(m.u32[0][0], m.s32[0] if m.s32 else m.u32[1], m.strs[0]) for m in out]
 
-    def _check_cells(self, before):
+    def _check_cells(self, before, pushed):
         if not self.fight:
             return
         cells = [c for u in S.on_field(self.fight) for c in G.body(u["pos"], u["size"])]
         assert len(cells) == len(set(cells)) and all(0 <= x < G.SIDE and 0 <= y < G.SIDE for x, y in cells)
         for order, (pos, mov) in before.items():
             now = self.fight["units"][order]["pos"]
-            assert (pos[0] - now[0]) ** 2 + (pos[1] - now[1]) ** 2 <= mov ** 2
+            assert order in pushed or (pos[0] - now[0]) ** 2 + (pos[1] - now[1]) ** 2 <= mov ** 2
 
     def sbreak(self, client):
         ready = [u for u in client.alive("player") if self.fight["units"][u.order]["cp"] >= 100 and SCRAFT in self.fight["units"][u.order]["skills"]]
@@ -145,7 +150,7 @@ class World:
         if kind == "skill" and usable:
             row = self.rng.choice(usable)
             flags = row["cast"] if row["on_map"] else row["select"]
-            at = tuple(self.rng.choice([u for u in S.alive(self.fight) if K.allowed(me, u, flags)])["pos"])
+            at = tuple(self.rng.choice([u for u in S.on_field(self.fight) if K.allowed(me, u, flags)])["pos"])
             if ai.is_cast(row):
                 return "spell", row["_id"], at
             return "attack", [u["order"] for u in K.hits(me, S.on_field(self.fight), row, at)], row["_id"], at
@@ -171,21 +176,27 @@ def test_random_battles_never_hang():
 
 def test_statuses_shown_to_the_client_match():
     """图标、状态池、标志、能力值每一手之后都和服务器一致；打完状态池是空的。"""
-    seen = set()
-    for seed in range(90):
+    seen, raised = set(), 0
+    for seed in range(150):
         world = World(seed)
         client = world.client
         client.open()
+        down = set()
         while client.turn(auto=seed % 3, choose=world.choose):
+            now = {o for o, u in world.fight["units"].items() if u["hp"] <= 0}
+            raised += len(down - now)
+            down = now
+            assert down == {o for o, u in client.units.items() if u.dead}
             for o, u in world.fight["units"].items():
                 left = {s["id"]: s["params"][0] - s["tick"] for s in u["status"]}
                 seen |= {s["case"] for s in u["status"]}
                 assert client.pools.get(u["uid"], {}) == left
+                assert client.units[o].ep in (None, u["ep"]) and client.units[o].cp in (None, u["cp"])
                 assert u["hp"] <= 0 or client.icons.get(o, {}) == left
                 assert (client.units[o].flags or ST.flags(u)) == ST.flags(u) and client.units[o].spd == u["attrs"][S.SPD]
                 assert u["hp"] <= 0 or bool(client.units[o].area) == bool(u["spelling"])
         assert not any(client.pools.values()) and client.resyncs == []
-    assert seen == {*CASES} - {ST.INTERRUPT}
+    assert seen == {*CASES} - {ST.INTERRUPT, *E.INSTANT} and raised > 5
 
 
 def test_health_shown_to_the_client_matches():
