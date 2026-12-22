@@ -1,7 +1,7 @@
 """一场战斗的状态：单位、咏唱、胜负。纯函数，状态是普通字典。
 
 battle：{"units": {Order: 单位}, "line": 行动顺序（timeline.py）}
-单位：{"order", "side"（player / enemy）, "uid", "role", "lv", "attrs"（RoleAttribute → 值）, "element", "size"（1 占 3×3）, "atk"（普攻的技能）, "hp", "ep", "cp", "pos": [x, y], "spelling"（咏唱中：{"skill", "point" 或 "target", "ally", "fallen"}，否则 None；
+单位：{"order", "side"（player / enemy）, "uid", "role", "lv", "attrs"（RoleAttribute → 值）, "element", "size"（1 占 3×3）, "atk"（普攻的技能）, "skills"（会的其他技能）, "hp", "ep", "cp", "pos": [x, y], "spelling"（咏唱中：{"skill", "point" 或 "target", "ally", "fallen"}，否则 None；
   ally：对自己人用，fallen：能选倒下的单位，如复活魔法）}
 Order：我方先发从 0 起，替补只占号不进场，敌人接在替补后面。
 """
@@ -12,8 +12,8 @@ MAX_HP, MAX_EP, SPD = 2, 4, 10                                     # RoleAttribu
 MAX_CP = 200
 
 
-def unit(side, uid, role, lv, attrs, pos, hp=None, ep=None, cp=0, element=0, size=0, atk=0):
-    return {"side": side, "uid": uid, "role": role, "lv": lv, "attrs": dict(attrs), "pos": list(pos), "spelling": None, "element": element, "size": size, "atk": atk,
+def unit(side, uid, role, lv, attrs, pos, hp=None, ep=None, cp=0, element=0, size=0, atk=0, skills=()):
+    return {"side": side, "uid": uid, "role": role, "lv": lv, "attrs": dict(attrs), "pos": list(pos), "spelling": None, "element": element, "size": size, "atk": atk, "skills": list(skills),
             "hp": attrs[MAX_HP] if hp is None else hp, "ep": attrs[MAX_EP] if ep is None else ep, "cp": cp}
 
 
@@ -55,11 +55,13 @@ def winner(battle):
 
 
 def change(unit, hp=0, ep=0, cp=0):
-    """加减资源，返回实际变化 {"hp", "ep", "cp"}。"""
+    """加减资源，返回实际变化 {"hp", "ep", "cp"}。倒下的 CP 归零（文本 4066）。"""
     before = {k: unit[k] for k in ("hp", "ep", "cp")}
     limits = {"hp": unit["attrs"][MAX_HP], "ep": unit["attrs"][MAX_EP], "cp": MAX_CP}
     for key, amount in (("hp", hp), ("ep", ep), ("cp", cp)):
         unit[key] = max(0, min(limits[key], unit[key] + amount))
+    if not unit["hp"]:
+        unit["cp"] = 0
     return {k: unit[k] - v for k, v in before.items()}
 
 

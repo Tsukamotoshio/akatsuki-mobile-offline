@@ -180,7 +180,8 @@ def test_enemy_orders_start_after_bench():
 
 def test_change_clamps_and_reports_real_difference():
     u = fighter(S.PLAYER, 100, 50)
-    assert S.change(u, hp=-80, ep=10, cp=230) == {"hp": -50, "ep": 0, "cp": 200}
+    assert S.change(u, hp=-30, ep=10, cp=230) == {"hp": -30, "ep": 0, "cp": 200}
+    assert S.change(u, hp=-80) == {"hp": -20, "ep": 0, "cp": -200}         # 倒下的 CP 归零
     assert S.change(u, hp=30) == {"hp": 30, "ep": 0, "cp": 0}
 
 

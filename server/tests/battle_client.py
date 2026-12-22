@@ -13,6 +13,7 @@ import math
 
 # 服务器 → 客户端
 START_BATTLE, END_BATTLE, ATTACK, RETREAT, SPELL, MOVE, WAIT, END_REWARD, START_TURN, CONTINUE = 201, 202, 203, 204, 205, 206, 207, 209, 211, 212
+SBREAK = 210
 RETARGET, SINGLE_RETREAT, OPENING, CHANGE, ATTR_UPDATE, POLLING, END_TURN = 215, 217, 218, 222, 224, 225, 226
 OPENS_ACTION = (ATTACK, RETREAT, SPELL, MOVE, WAIT)                # 这几个只开一手，等 226 才进命令队列
 ACTIONS = (ATTACK, SPELL, MOVE, WAIT, SINGLE_RETREAT)              # AI 状态认的行动
@@ -43,14 +44,17 @@ class Unit:
 
 class Client:
     """team：[(hp, spd)]，先发在前；bench：替补人数（占 Order，不进场）。
-    mob(role, lv) → (hp, spd)；skill(id) → {"delay", "spell_delay", "affected", "select_map"}，没有返回 None；bonus_case(id) → at_bonus._case。"""
+    mob(role, lv) → (hp, spd)；skill(id) → {"delay", "spell_delay", "affected", "select_map"}，没有返回 None；bonus_case(id) → at_bonus._case；
+    known(Order) → 开战时预载了的技能，None 就不查。"""
 
-    def __init__(self, server, team, bench, mob, skill, bonus_case=lambda i: 0):
+    def __init__(self, server, team, bench, mob, skill, bonus_case=lambda i: 0, known=None):
+        self.known = known
         self.server, self.team, self.bench, self.mob, self.skill, self.bonus_case = server, team, bench, mob, skill, bonus_case
         self.units, self.line = {}, []                             # line：[[单位, 延迟]]，按行动先后
         self.cmds, self.pending = [], None                         # 命令队列；正在拼的一手
         self.finished, self.win = False, None
         self.previous_bonus, self.bonuses, self.sync = None, [], {}
+        self.sbreak = None                                         # 210 的回答
         self.segments, self.left = [], 0
         self.resyncs, self.turns, self.log = [], 0, []
 
@@ -95,6 +99,8 @@ class Client:
             self.sync = json.loads(strs[0])["timeline_infos"]
             self._next_bonus(json.loads(strs[1]))
             self.cmds.append({"cmd": cmd, "attacks": [], "ticks": [], "finished": self.finished})
+        elif cmd == SBREAK:
+            self.sbreak = ints[0] == 1
         elif cmd == RETARGET:
             self._unit(ints[0]).spelling = self._spelling(strs[0])
         elif cmd == ATTR_UPDATE and ints[1] == SPD_ATTR:
@@ -154,12 +160,27 @@ class Client:
         self._perform(self._wait(OPENING, START_TURN))
 
     # ---- 一回合 ----
-    def turn(self, auto=0, choose=None):
-        """走一回合；choose(client, unit) 给手动操作：("attack", [目标 Order], 技能, (x, y)) / ("spell", 技能, (x, y)) / ("move", (x, y)) / ("wait",)。"""
+    def interrupt(self, unit):
+        """S ブレイク：108 → 210。放行后客户端收掉它的法术区域，插到队首。"""
+        self.sbreak = None
+        self.send(108, [unit.order + 1])
+        if self.sbreak is None:
+            raise Hang("108 之后没有收到 210")
+        if self.sbreak:
+            unit.area = None
+            next(x for x in self.line if x[0] is unit)[1] = -1
+            self.line.sort(key=lambda x: x[1])
+            self._rebase()
+        return self.sbreak
+
+    def turn(self, auto=0, choose=None, sbreak=None):
+        """走一回合；sbreak：在这一手的操作菜单里抢 S 的单位（只有手动时）；choose(client, unit) 给手动操作：("attack", [目标 Order], 技能, (x, y)) / ("spell", 技能, (x, y)) / ("move", (x, y)) / ("wait",)。"""
         self.turns += 1
         self.send(109, [auto])
         self._perform(self._wait(START_TURN))
         unit = self.first
+        if sbreak and unit.area is None and unit.side == PLAYER and not auto and self.interrupt(sbreak):
+            unit = sbreak
         if unit.area is not None:
             cmd = self._cast(unit)
         elif unit.side == ENEMY or auto or choose is None:
@@ -178,10 +199,10 @@ class Client:
                     raise Hang("%s 全倒了，226 之前没有收到 202" % side)
         return not cmd.get("finished")
 
-    def fight(self, auto=0, choose=None, limit=2000):
-        """打到结束，返回胜负。"""
+    def fight(self, auto=0, choose=None, limit=2000, sbreak=lambda client: None):
+        """打到结束，返回胜负。sbreak(client) 每一手前问一次谁要抢 S。"""
         self.open()
-        while self.turn(auto, choose):
+        while self.turn(auto, choose, sbreak(self)):
             if self.turns >= limit:
                 raise Hang("%d 回合还没打完" % limit)
         self.send(107)
@@ -280,7 +301,12 @@ class Client:
         skill = self.skill(info["skill"])
         if skill is None:
             raise Hang("技能 %s 不存在" % info["skill"])
+        self._loaded(info["caster"][0], info["skill"])
         return skill
+
+    def _loaded(self, order, sid):
+        if self.known and sid not in self.known(int(order)):
+            raise Hang("Order %s 没有预载技能 %s" % (order, sid))
 
     def _apply(self, info):
         for key in ("cost_update", "roles_data_update"):
@@ -299,6 +325,7 @@ class Client:
         skill = self.skill(info["skill_id"])
         if skill is None:
             raise Hang("技能 %s 不存在" % info["skill_id"])
+        self._loaded(unit.order, info["skill_id"])
         point, target = info.get("target_point"), info.get("target_battle_order")
         if skill["select_map"] and not point:
             raise Hang("技能 %s 选格子，SpellingInfo 没给 target_point" % info["skill_id"])

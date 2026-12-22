@@ -153,7 +153,7 @@ def battle_messages(conn):
     state = conn.state
     fight = state.get(BS.FIGHT)
     if fight:
-        strings = RS.resume_strings(fight_units(conn, fight), BS.battle_input(fight), 0, 0)
+        strings = RS.resume_strings(fight_units(conn, fight), BS.battle_input(fight), 0, 0, fight["sbreak"] is not None)
     else:
         strings = RS.resume_strings(units(conn), battle_input(conn), B._raid_score(conn) or 0, state.get("battle_continue_times") or 0)
     log.info("续战：敌人 %s", B._battle_mobs(conn)["roles"])

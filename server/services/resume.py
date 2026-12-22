@@ -138,18 +138,23 @@ def unit(state, order, base, faction, appear, hp, ep=None, cp=None, max_hp=None,
         if rates:
             out[name] = rates
     if spelling:
-        # 目标是格子还是单位只能给一样：两样都给时客户端当成格子，发动时强转单位报 InvalidCastException、整场卡住
-        info = {"skill_id": spelling["skill"], "target_uid": "", "target_battle_order": 0, "target_point": None}
-        if spelling.get("point"):
-            info["target_point"] = {"x": spelling["point"][0], "y": spelling["point"][1]}
-        elif spelling.get("target") is not None:
-            info["target_battle_order"] = spelling["target"] + 1                                       # 从 1 起，客户端减 1
-        out["spelling_info"] = info
+        out["spelling_info"] = spelling_info(spelling)
     return out
 
 
-def resume_strings(units, battle_input, total_damage, continued_times):
-    """214 第二条（唯一一片）的字符串。"""
-    info = {"is_battle_finish": False, "is_game_win": False, "is_retreat": False, "is_sbreaking": False, "changed": False,
+def spelling_info(spelling):
+    """客户端的 SpellingInfo。spelling：{"skill", "point" 或 "target"}。
+    目标是格子还是单位只能给一样：两样都给时客户端当成格子，发动时强转单位报 InvalidCastException、整场卡住。"""
+    info = {"skill_id": spelling["skill"], "target_uid": "", "target_battle_order": 0, "target_point": None}
+    if spelling.get("point"):
+        info["target_point"] = {"x": spelling["point"][0], "y": spelling["point"][1]}
+    elif spelling.get("target") is not None:
+        info["target_battle_order"] = spelling["target"] + 1                                           # 从 1 起，客户端减 1
+    return info
+
+
+def resume_strings(units, battle_input, total_damage, continued_times, sbreaking=False):
+    """214 第二条（唯一一片）的字符串。sbreaking：队首是抢 S 插进来的，只能放 S クラフト。"""
+    info = {"is_battle_finish": False, "is_game_win": False, "is_retreat": False, "is_sbreaking": sbreaking, "changed": False,
             "total_damage": int(total_damage), "continued_times": int(continued_times), "resume_opening": False}
     return [json.dumps(x, ensure_ascii=False, separators=(",", ":")) for x in (units, battle_input, info)]

@@ -11,7 +11,9 @@ import random
 from ..ids import C_BATTLE, S_BATTLE
 from ..proto import MODULES
 from ..services.battle import damage, start, turn
+from ..services.battle import skill as K
 from ..services.battle.hero import Heroes
+from ..services.craft import Crafts
 from ..services.role_data import RoleData
 
 M = MODULES["battle"]
@@ -32,7 +34,8 @@ def open_battle(ctx, spec, side, cp):
     """side：桥给的我方 {"starters", "bench": [(角色, uid)], "condition", "place"}；cp：没打过的人开场的 CP。"""
     design, place, first = ctx.design, side["place"], len(side["starters"])
     builder, sheet = RoleData(design), Heroes(design)
-    everyone = start.heroes(design, builder, sheet, ctx.session, side["starters"] + side["bench"], side["condition"], cp, place, 0)
+    everyone = start.heroes(design, builder, sheet, ctx.session, side["starters"] + side["bench"], side["condition"], cp, place, 0,
+                            Crafts(design), ctx.legacy["craft_data"]())
     enemies = start.mobs(design, spec["roles"], spec["uids"], spec["lv"], place, len(everyone))
     battle = start.create(everyone[:first], everyone[first:], enemies, design.row("mob_group", spec["group"]), spec, place)
     ctx.put(FIGHT, battle)
@@ -63,7 +66,7 @@ def register(router, rng=None, rules=None):
             ctx.put(FIGHT, None)
             return ctx.legacy["battle_over"](battle)
 
-        return turn.Turn(battle, lambda sid: ctx.design.row("skill", sid), rules or damage.load(), rng, sender(ctx), settle)
+        return turn.Turn(battle, lambda sid: K.load(ctx.design, sid), rules or damage.load(), rng, sender(ctx), settle)
 
     @route("StartBattle")
     def start_battle(battle, act, ints, strs):
@@ -80,13 +83,22 @@ def register(router, rng=None, rules=None):
     @route("RequestAction")
     def request_action(battle, act, ints, strs):
         if act.expects():
-            act.act()
+            act.act(ints[0] if ints else turn.MANUAL)
 
     @route("Attack")
     def attack(battle, act, ints, strs):
         casters, targets, skill, at = strs                         # Order 都加了 1
         if act.expects(int(casters[0]) - 1):
             act.attack([int(o) - 1 for o in targets], int(skill), (at["x"], at["y"]))
+
+    @route("Spell")
+    def spell(battle, act, ints, strs):
+        if act.expects(ints[0] - 1):
+            act.spell(ints[1], (strs[0]["x"], strs[0]["y"]))
+
+    @route("SBreak")
+    def sbreak(battle, act, ints, strs):
+        act.sbreak(ints[0] - 1)
 
     @route("Move")
     def move(battle, act, ints, strs):
@@ -102,7 +114,7 @@ def register(router, rng=None, rules=None):
     def hp_record(battle, act, ints, strs):
         """客户端报的血量，这里自己有账，不用。"""
 
-    for name in ("Retreat", "Spell", "Use", "SBreak", "Continue"):
+    for name in ("Retreat", "Use", "Continue"):
         @route(name)
         def todo(battle, act, ints, strs, name=name):
             log.warning("战斗请求 %s 还没做，客户端会停在这里", name)

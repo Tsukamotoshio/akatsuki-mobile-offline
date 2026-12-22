@@ -1,0 +1,106 @@
+"""技能：消耗、能选谁、范围里有谁、一个角色会哪些。纯函数。
+
+技能 = skill 表的一行，加上 load 补的 "on_map"（选格子还是选单位）、"select" / "cast"（能选谁 / 打到谁，下面的标志位）、"area"。
+范围照客户端 SkillAreaData、MapCircleArea、MapRectangleArea：单位占的格子有一格在里面就算打到。
+"""
+from . import state as S
+from .ground import body
+
+SELF, SELF_FALLEN, TEAM, TEAM_FALLEN, FOE = 1, 2, 4, 8, 64         # SkillTarget
+CRAFT, ART = 0, 1                                                  # skill._type
+S_CRAFT = 1                                                        # skill._subType
+S_CRAFT_CP = 100
+CP, EP, HP = 1, 2, 3                                               # skill._expend
+RESOURCE = {CP: "cp", EP: "ep", HP: "hp"}
+FULL_MAP = 0
+CIRCLES = {1: 0.5, **{a: a for a in range(2, 9)}}                  # EnArea → 半径
+LINES = {**{a: a - 8 for a in range(9, 15)}, 15: 12, 16: 17}       # EnArea → 宽度，从施法者往目标方向一直到底
+ELEMENTS = ("earth", "water", "fire", "wind", "time", "space", "mirage")
+
+
+def load(design, sid):
+    row = design.row("skill", sid)
+    target = design.row("skill_target", row["_skillTarget"])
+
+    def flags(tid):
+        return sum(1 << i for i, on in enumerate(design.row("role_target", tid)["_flags"]) if on)
+
+    return {**row, "on_map": target["_sMaps"], "select": flags(target["_select"]), "cast": flags(target["_cast"]), "area": target["_area"]}
+
+
+def is_scraft(skill):
+    return skill["_subType"] == S_CRAFT
+
+
+def cost(unit, skill):
+    """(资源, 数量)，不花东西是 (None, 0)。_costType：0 固定值，1 现有的百分比，2 上限的百分比。"""
+    key = RESOURCE.get(skill["_expend"])
+    if not key:
+        return None, 0
+    base = {0: 100, 1: unit[key], 2: {"cp": S.MAX_CP, "ep": unit["attrs"][S.MAX_EP], "hp": unit["attrs"][S.MAX_HP]}[key]}[skill["_costType"]]
+    return key, base * skill["_costBattle"] // 100
+
+
+def usable(unit, skill):
+    """付得起。S クラフト要 CP 100（文本 4020）；花 HP 的不能把自己花倒。"""
+    key, amount = cost(unit, skill)
+    return (not is_scraft(skill) or unit["cp"] >= S_CRAFT_CP) and (not key or unit[key] >= amount + (key == "hp"))
+
+
+def allowed(me, unit, flags):
+    """按标志位，unit 是不是 me 的技能对象。"""
+    up = unit["hp"] > 0
+    if unit["order"] == me["order"]:
+        return bool(flags & (SELF if up else SELF_FALLEN))
+    if unit["side"] == me["side"]:
+        return bool(flags & (TEAM if up else TEAM_FALLEN))
+    return up and bool(flags & FOE)
+
+
+def inside(area, origin, at, cell):
+    """格子 cell 在不在范围里。origin：施法者的格子；at：范围的中心（直线类是方向）。"""
+    if area == FULL_MAP:
+        return True
+    if area in CIRCLES:
+        return (cell[0] - at[0]) ** 2 + (cell[1] - at[1]) ** 2 < (CIRCLES[area] + 0.5) ** 2
+    dx, dy, x, y = at[0] - origin[0], at[1] - origin[1], cell[0] - origin[0], cell[1] - origin[1]
+    length = (dx * dx + dy * dy) ** 0.5
+    if area not in LINES or not length or x * dx + y * dy <= 0:
+        return False
+    return abs(x * dy - y * dx) / length < LINES[area] / 2 + 0.5
+
+
+def hits(me, units, skill, at):
+    """从 me 站的地方对 at 放，打到的单位。"""
+    return [u for u in units if allowed(me, u, skill["cast"]) and any(inside(skill["area"], me["pos"], at, c) for c in body(u["pos"], u["size"]))]
+
+
+def arts(design, role, quartz):
+    """装着的石英组出来的アーツ（客户端 RoleData.FetchOrbalArts）：一条连线上石英的属性值合计够了就能用。quartz：[物品]，0 号是核心回路。"""
+    orbment = design.row("orbment", role["_orbment"])
+    values = []
+    for iid in quartz:
+        item = design.row("item", iid) if iid else None
+        row = design.row("quartz", item["_param1"]) if item else None
+        values.append([row["_" + e] for e in ELEMENTS] if row else [0] * len(ELEMENTS))
+    lines = [[sum(col) for col in zip(*(values[int(slot)] for slot in line.split(",")))] for line in (orbment["_links"] if orbment else ()) if line]
+    out = []
+    for sid, row in sorted(design.table("skill").items()):
+        if row["_type"] == ART and not row["_mobArt"]:
+            need = [row["_%sNeed" % e] for e in ELEMENTS]
+            if any(all(have >= n for have, n in zip(line, need)) for line in lines):
+                out.append(sid)
+    return out
+
+
+def known(design, role, quartz, crafts, book):
+    """我方会的战技和アーツ。客户端开战只预载这些，自动战斗选了别的会卡住。crafts：services/craft.Crafts；book：craft_data。"""
+    server = (book.get(str(role["_craftGroup"])) or {}).get("crafts") or []
+    learned = [sid for _, sid in crafts.visible(role["_craftGroup"], server, role["_rarity"], role["_avatarId"]) if sid]
+    return [s for s in learned if design.row("skill", s)["_type"] == CRAFT] + arts(design, role, quartz)
+
+
+def of_mob(design, role):
+    """敌人会的（客户端按 _skill1–6 预载），不带被动和指挥。"""
+    ids = [role["_skill%d" % i] for i in range(1, 7)]
+    return [s for s in ids if s and design.row("skill", s)["_type"] in (CRAFT, ART)]

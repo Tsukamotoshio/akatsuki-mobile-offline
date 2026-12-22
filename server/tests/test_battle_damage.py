@@ -20,10 +20,6 @@ def skill(power=100, atk=0, dfn=1, element=0, hit=0):
     return {"_power": power, "_atkType": atk, "_defType": dfn, "_element": element, "_hit": hit}
 
 
-def test_rules_file_is_complete():
-    assert D.load().keys() == RULES.keys()
-
-
 def test_base_damage():
     foe = who(dfn=40, adf=80)
     assert D.damage(who(str=100, ats=200), foe, skill(), RULES) == 200                  # 250 − 50

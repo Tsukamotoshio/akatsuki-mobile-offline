@@ -14,29 +14,56 @@ from server.ids import C_BATTLE, S_BATTLE                          # noqa: E402
 from server.modules import battle as module                        # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import resume as RS                           # noqa: E402
+from server.services.battle import ai                             # noqa: E402
 from server.services.battle import ground as G                     # noqa: E402
+from server.services.battle import skill as K                     # noqa: E402
 from server.services.battle import start as BS                     # noqa: E402
 from server.services.battle import state as S                      # noqa: E402
 from server.services.battle.turn import begin                      # noqa: E402
 from server.tests.battle_client import Client                      # noqa: E402
 
-RULES = {"attack": 2.5, "defense": 1.25, "spread": 0.0667, "critical": 1.5, "critical_value": 0.5, "advantage": 1.34, "disadvantage": 0.66, "heal": 1, "hit": 1}
+RULES = {"attack": 2.5, "defense": 1.25, "spread": 0.0667, "critical": 1.5, "critical_value": 0.5, "advantage": 1.34, "disadvantage": 0.66, "heal": 1, "hit": 1,
+         "scraft_full": 1.5, "cp": 10, "cp_big": 15, "cp_big_share": 25, "ai_skill": 50, "ai_heal": 50, "ai_save": 90}
 NEAR, FAR = 1, 2                                                   # 射程 1、射程 = 角色射程
 
 
-def skill(sid):
-    return {"_id": sid, "_rng": 1 if sid == NEAR else 0, "_plusRoleRng": sid == FAR, "_atkType": 0, "_defType": 1, "_power": 100, "_hit": 0, "_element": 0, "_delay": 30}
+CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE, HEAL_SCRAFT = 3, 4, 5, 6, 7, 8, 9, 10
+ONE_FOE, FOES, FIELD, ALL_FOES, TEAM, ROW = 1, 2, 3, 4, 5, 6
+
+
+def skill(sid, **more):
+    row = {"_id": sid, "_type": 2, "_subType": 0, "_rng": 1, "_plusRoleRng": sid == FAR, "_atkType": 0, "_defType": 1, "_power": 100, "_hit": 0, "_element": 0, "_delay": 30,
+           "_spellDelay": 0, "_expend": 0, "_costType": 0, "_costBattle": 0, "_skillTarget": ONE_FOE, "_mobArt": False}
+    row.update({FAR: {"_rng": 0},
+                CRAFT: {"_type": 0, "_subType": 2, "_expend": 1, "_costBattle": 20, "_skillTarget": FOES, "_rng": 3},
+                SCRAFT: {"_type": 0, "_subType": 1, "_expend": 1, "_costType": 1, "_costBattle": 100, "_skillTarget": ALL_FOES, "_rng": 30, "_power": 200},
+                ART: {"_type": 1, "_subType": 3, "_expend": 2, "_costBattle": 20, "_rng": 30, "_spellDelay": 15, "_atkType": 1, "_defType": 2},
+                FIELD_ART: {"_type": 1, "_subType": 3, "_expend": 2, "_costBattle": 30, "_rng": 30, "_spellDelay": 20, "_skillTarget": FIELD, "_atkType": 1, "_defType": 2},
+                HEAL_ART: {"_type": 1, "_subType": 4, "_expend": 2, "_costBattle": 10, "_rng": 30, "_spellDelay": 5, "_skillTarget": TEAM, "_atkType": 1},
+                HEAL: {"_type": 0, "_subType": 2, "_expend": 1, "_costBattle": 30, "_skillTarget": TEAM},
+                HEAL_SCRAFT: {"_type": 0, "_subType": 1, "_expend": 1, "_costType": 1, "_costBattle": 100, "_skillTarget": TEAM},
+                LINE: {"_type": 0, "_subType": 2, "_skillTarget": ROW, "_rng": 3}}.get(sid, {}))
+    return {**row, **more}
 
 
 class Design:
+    """role_target：1 选格子、3 自己和队友、9 敌人（和真表同号）。"""
+    TARGETS = {ONE_FOE: (False, 9, 9, 1), FOES: (False, 9, 9, 2), FIELD: (True, 1, 9, 3), ALL_FOES: (False, 9, 9, 0), TEAM: (False, 3, 3, 2), ROW: (True, 1, 9, 10)}
+    FLAGS = {1: 0, 3: 7, 9: 64}
+
     def row(self, table, rid):
-        return skill(rid)
+        if table == "skill":
+            return skill(rid)
+        if table == "skill_target":
+            return dict(zip(("_sMaps", "_select", "_cast", "_area"), self.TARGETS[rid]))
+        return {"_flags": [bool(self.FLAGS[rid] >> i & 1) for i in range(9)]}
 
 
 def fighter(side, rng, pos, order, size=0):
-    attrs = {1: 0, 2: rng.randint(60, 400), 3: 100, 4: 100, 6: rng.randint(30, 80), 7: rng.randint(10, 60), 10: rng.randint(5, 150), 11: rng.choice((1, 3, 5) if side == S.PLAYER else (0, 1, 3, 5)),
+    attrs = {1: 0, 2: rng.randint(60, 400), 3: 100, 4: 100, 6: rng.randint(30, 80), 7: rng.randint(10, 60), 8: rng.randint(30, 80), 9: rng.randint(10, 60), 10: rng.randint(5, 150), 11: rng.choice((1, 3, 5) if side == S.PLAYER else (0, 1, 3, 5)),
              12: rng.randint(0, 40), 13: rng.randint(0, 40), 14: rng.choice((1, 2, 5))}
-    return S.unit(side, "u%d" % order, 1, 1, attrs, pos, element=rng.randint(0, 7), atk=rng.choice((NEAR, FAR)), size=size)
+    return S.unit(side, "u%d" % order, 1, 1, attrs, pos, element=rng.randint(0, 7), atk=rng.choice((NEAR, FAR)), size=size,
+                  skills=rng.sample((CRAFT, SCRAFT, ART, FIELD_ART, HEAL_ART, HEAL, LINE), rng.randint(0, 7)))
 
 
 class World:
@@ -54,8 +81,14 @@ class World:
         self.session = {module.FIGHT: BS.create(ours[:team], ours[team:], mobs, group, spec, place)}
         self.router, self.rng, self.over, self.opened = Router(), rng, [], False
         module.register(self.router, rng=rng, rules=RULES)
+        known = {o: {u["atk"], *u["skills"]} for o, u in self.fight["units"].items()}
         self.client = Client(self, [(u["hp"], u["attrs"][S.SPD]) for u in ours[:team]], bench,
-                             lambda role, lv: (mobs[role]["hp"], mobs[role]["attrs"][S.SPD]), lambda sid: {"delay": 30, "affected": 0, "select_map": False})
+                             lambda role, lv: (mobs[role]["hp"], mobs[role]["attrs"][S.SPD]), self._skill, known=lambda o: known[o])
+
+    @staticmethod
+    def _skill(sid):
+        row = K.load(Design(), sid)
+        return {"delay": row["_delay"], "spell_delay": row["_spellDelay"], "affected": 0, "select_map": row["on_map"]}
 
     @property
     def fight(self):
@@ -90,8 +123,21 @@ class World:
             now = self.fight["units"][order]["pos"]
             assert (pos[0] - now[0]) ** 2 + (pos[1] - now[1]) ** 2 <= mov ** 2
 
+    def sbreak(self, client):
+        ready = [u for u in client.alive("player") if self.fight["units"][u.order]["cp"] >= 100 and SCRAFT in self.fight["units"][u.order]["skills"]]
+        return self.rng.choice(ready) if ready and self.rng.random() < 0.5 else None
+
     def choose(self, client, unit):
-        kind = self.rng.choice(("attack", "attack", "attack", "move", "wait"))
+        me = self.fight["units"][unit.order]
+        usable = [s for s in (K.load(Design(), s) for s in me["skills"]) if K.usable(me, s)]
+        kind = self.rng.choice(("attack", "attack", "skill", "skill", "skill", "move", "wait"))
+        if kind == "skill" and usable:
+            row = self.rng.choice(usable)
+            flags = row["cast"] if row["on_map"] else row["select"]
+            at = tuple(self.rng.choice([u for u in S.alive(self.fight) if K.allowed(me, u, flags)])["pos"])
+            if ai.is_cast(row):
+                return "spell", row["_id"], at
+            return "attack", [u["order"] for u in K.hits(me, S.on_field(self.fight), row, at)], row["_id"], at
         if kind == "attack":
             foe = self.rng.choice(client.alive("enemy")).order
             return "attack", [foe], self.fight["units"][unit.order]["atk"], self.fight["units"][foe]["pos"]
@@ -99,13 +145,17 @@ class World:
 
 
 def test_random_battles_never_hang():
-    results = set()
+    """手动（什么都随机点）、半自动、自动各三分之一。"""
+    results, spelled, moved, broke = set(), 0, 0, 0
     for seed in range(500):
         world = World(seed)
-        results.add(world.client.fight(auto=seed % 3, choose=world.choose))
+        results.add(world.client.fight(auto=seed % 3, choose=world.choose, sbreak=world.sbreak))
+        spelled += any(m[:2] == ("S", 205) for m in world.client.log)
+        moved += any(m[:2] == ("S", 215) for m in world.client.log)
+        broke += any(m[:2] == ("S", 210) for m in world.client.log)
         assert world.client.resyncs == [] and len(world.over) == 1 and not world.fight
         assert world.client.win == (world.over == [S.PLAYER])
-    assert results == {True, False}
+    assert results == {True, False} and spelled > 100 and moved > 5 and broke > 10       # 咏唱、换目标、抢 S 都真的走到了
 
 
 def test_health_shown_to_the_client_matches():
@@ -155,12 +205,16 @@ def test_resume_leaves_fallen_enemies_out_and_fallen_allies_in(monkeypatch):
     fight, team = world.fight, [u for u in world.fight["units"].values() if u["side"] == S.PLAYER]
     foes = [u for u in fight["units"].values() if u["side"] == S.ENEMY]
     team[0]["hp"] = foes[0]["hp"] = 0
+    foes[-1]["spelling"] = {"skill": ART, "target": 0, "ally": False, "fallen": False}
+    team[-1]["spelling"] = {"skill": FIELD_ART, "point": [3, 4], "ally": False, "fallen": False}
     monkeypatch.setitem(sys.modules, "player_data", SimpleNamespace(battle_role_def=lambda conn, rid, uid: {"id": rid, "uid": uid, "level": 1}))
     units = LR.fight_units(SimpleNamespace(state={}), fight)
     assert [u["uid"] for u in units] == [u["uid"] for _, u in sorted(BS.members(fight).items())]
     shown = {u["uid"] for u in units if u["appear"]}
     assert shown == {u["uid"] for u in fight["units"].values()} - {foes[0]["uid"]}
     assert units[0]["attribute"]["1"] == 0 and units[0]["attribute"]["2"] == team[0]["attrs"][S.MAX_HP]
+    aims = [units[u["order"]]["spelling_info"] for u in (foes[-1], team[-1])]
+    assert [(a["skill_id"], a["target_battle_order"], a["target_point"]) for a in aims] == [(ART, 1, None), (FIELD_ART, 0, {"x": 3, "y": 4})]
 
 
 def test_repeated_requests_do_not_act_for_the_next_unit():

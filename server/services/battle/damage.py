@@ -47,12 +47,12 @@ def critical_rate(attacker, rules):
     return max(0, min(100, value(a, CRITICAL) + value(a, CRITICAL_RATE) + value(a, CRITICAL_VALUE) * rules["critical_value"]))
 
 
-def damage(attacker, defender, skill, rules, spread=0.0, critical=False):
-    """打中后的伤害（至少 1）。spread：−1 到 1 的随机数。attacker / defender：{"attrs", "element"}。"""
+def damage(attacker, defender, skill, rules, spread=0.0, critical=False, boost=1):
+    """打中后的伤害（至少 1）。spread：−1 到 1 的随机数；boost：基本伤害的倍率（满 CP 的 S クラフト）。attacker / defender：{"attrs", "element"}。"""
     a, d = attacker["attrs"], defender["attrs"]
     physical = skill["_atkType"] == 0
     base = value(a, STR if physical else ATS) * rules["attack"] - value(d, DEF_BY_TYPE.get(skill["_defType"], DEF if physical else ADF)) * rules["defense"]
-    out = max(0, base) * skill["_power"] / 100 * (1 + spread * rules["spread"])
+    out = max(0, base) * skill["_power"] / 100 * boost * (1 + spread * rules["spread"])
     if skill["_element"]:
         out *= value(d, ELEMENT + skill["_element"]) / 100
     if critical:
