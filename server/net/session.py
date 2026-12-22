@@ -33,6 +33,7 @@ class Session:
         self._enc = FrameEncoder(KEY_S2C)
         self.addr = writer.get_extra_info("peername")[:2]
         self.legacy = make_legacy(self.addr, self.send)
+        self.legacy.opener = self.open_battle
         self._rec = record.Recorder(self.addr) if record.DIR else None
 
     def send(self, msgs):
@@ -87,6 +88,12 @@ class Session:
         ctx.commit()
         self._send_rpcs(ctx.out)
         return True
+
+    def open_battle(self, spec, side):
+        """重写的战斗开场，单独一个事务：旧实现的定时器里、应答之后都能开。返回开成没有。"""
+        def battle_open(ctx):
+            ctx.emit("battle_open", spec=spec, side=side)
+        return self._run(battle_open)
 
     def login(self):
         """离线单存档：不验账号；读档装进会话状态，旧实现的存档自愈，再进游戏（on_login）。

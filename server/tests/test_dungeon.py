@@ -242,6 +242,7 @@ def test_routes_mob_battle_next_floor_and_leaving_sync_the_legacy_state():
     assert legacy.mirrored[-1]["floor"] == 0
     [reply] = call(s, 2, (10100226, 1, 30, 51, 4), legacy)
     assert reply.s32 == ((258,), (10100226, 1, 0, 1)) and legacy.battles[0][0] == 10100226 and legacy.battles[0][1]["roles"] == [100108] * 3
+    assert legacy.battles[0][1]["source"] == "dungeon" and legacy.battles[0][1]["cp"] == 50
     [busy] = call(s, 2, (10100226, 1, 30, 51, 4), Legacy(busy=True))
     assert busy.s32 == ((2457,), (DG.ERR_INTERACT,)) and busy.strs == (("10100226",),)          # 正在打：只解锁这个 uid 的输入
     opened, nxt = call(s, 2, (10400155, 4, 51, 41), legacy)

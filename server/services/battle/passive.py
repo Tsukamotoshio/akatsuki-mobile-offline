@@ -12,6 +12,7 @@ from . import status as ST
 from . import timeline as T
 from . import trigger as Q
 
+FIRST = {2: S.PLAYER, 3: S.ENEMY}                                  # mob_group._combatState：我方先制、敵先制
 LIMITS = (("hp", S.MAX_HP), ("ep", S.MAX_EP))
 
 
@@ -79,8 +80,8 @@ def _distribute(battle, skill, triggers):
                         have[t["key"]]["src"].append(me["order"])
 
 
-def opening(battle, skill, rules, rng, triggers=lambda sid: ()):
-    """开战。triggers：被动 → 触发效果（note.read）。满血、满 EP 的跟着新上限满，没满的不变；行动顺序按加成后的 SPD 重排。"""
+def opening(battle, skill, rules, rng, triggers=lambda sid: (), first=None):
+    """开战。triggers：被动 → 触发效果（note.read）；first：哪一方先制。满血、满 EP 的跟着新上限满，没满的不变；行动顺序按加成后的 SPD 重排。"""
     for u in battle["units"].values():
         u["opening"] = [x for x in u["opening"] if rng.random() * 100 < x["chance"]]
     _distribute(battle, skill, triggers)
@@ -110,7 +111,11 @@ def opening(battle, skill, rules, rng, triggers=lambda sid: ()):
                     for s in unit["status"]:                       # 表里给了的数值也跟着载体
                         if s["id"] in add.get("parts", ()) and s["params"][0] == add["params"][0] and not s["bound"]:
                             s["bound"] = add["id"]
-    battle["line"] = T.start({o: u["attrs"][S.SPD] for o, u in battle["units"].items() if u["hp"] > 0}, shifts)
+    spds = {o: u["attrs"][S.SPD] for o, u in battle["units"].items() if u["hp"] > 0}
+    if first:                                                      # 先制的一方全员动完才轮到另一方（自定）
+        last = max(T.delay(T.INIT_TARRY, spd) + shifts[o] for o, spd in spds.items() if battle["units"][o]["side"] == first)
+        shifts = {o: shift + (battle["units"][o]["side"] != first) * (max(0, last) + 1) for o, shift in shifts.items()}
+    battle["line"] = T.start(spds, shifts)
 
 
 def rejoin(battle, skill, revived, expired, rules, rng):

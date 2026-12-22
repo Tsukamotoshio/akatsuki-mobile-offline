@@ -1,6 +1,6 @@
 """地城（活动副本）。已接管：GET_LIST 6（6a）、进本 ENTER_DUNGEON 0、楼层建好 BEGIN_TRIGGER 22、重连的 GAME_START 18、撤退 RETREAT 7、
 离开 EXIT_DUNGEON 5（6b）、交互 INTERACT 2（敌人开战、门、出口去下一层，6c）。
-宝箱、破坏箱（6d），最后一层的出口 = 通关结算（6e，services/dungeon_result）。断线重连 RECONNECT 20（6h）。战斗本身还在旧实现（桥 dungeon_battle）。规则和应答格式见 services/dungeon。
+宝箱、破坏箱（6d），最后一层的出口 = 通关结算（6e，services/dungeon_result）。断线重连 RECONNECT 20（6h）。开战经桥 dungeon_battle。规则和应答格式见 services/dungeon。
 旧实现的战斗、物品进リュック都看它自己的地城键：进本、下一层、离开时经桥 dungeon_mirror 同步过去。
 
 步骤：本地 docs/mobile/07-进度与实施手册.md 的 6b – 6e、6h。命令号在 sint32 桶。
@@ -123,10 +123,7 @@ def register(router, rng=None):
         if how == "battle":
             sid = DG.find(data, run, uid, kind)[2]
             spec = DB.spec(ctx.design, sid, uid, DB.rules(), data.get("groups") or {}, DG.BATTLE_SCENE)
-            side = spec and ctx.legacy["dungeon_battle"](uid, spec)
-            if side:
-                if side is not True:                                 # 这场归重写的战斗
-                    ctx.emit("battle_open", spec=spec, side=side, cp=ctx.design.row("dgn_section_info", run["section"])["_defalutCP"])
+            if spec and ctx.legacy["dungeon_battle"](uid, dict(spec, source="dungeon", cp=ctx.design.row("dgn_section_info", run["section"])["_defalutCP"])):
                 log.info("地城开战：%s，敌人组 %s → %s（Lv%s）", uid, sid, spec["roles"], spec["lv"])
                 return ctx.send(C_DUNGEON, s32=[[REPLY_INTERACT], DG.interact_reply(uid, kind, True)], strs=[[]])
             log.info("地城开不了战：%s（敌人组 %s 配不出敌人，或者正在战斗）", uid, sid)

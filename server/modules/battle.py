@@ -1,7 +1,7 @@
 """战斗。按来源一个个从旧实现换过来（config 的 new_battle 列着已经换的），一场战斗只归一边：会话里有 FIGHT 的归这里，没有的由旧实现处理。
 规则在 services/battle：start 开战、turn 一回合。协议见本地 docs/mobile/07-进度与实施手册.md 第 9 节。
 
-开战：来源模块调桥的开战函数（旧实现照旧记账，不推开场），再发 battle_open 事件；这里推 229 和 201。
+开战：都经过旧实现的 run_auto_battle，桥（install_new_battle）按来源让旧实现只记账、不推开场，会话层再发 battle_open 事件；这里推 229 和 201。
 结束：分出胜负的那一手把血量交回旧实现、由它发奖励；会话里的 FIGHT 去掉，之后的 115、107 归旧实现收尾。
 """
 import json
@@ -43,11 +43,11 @@ def sender(ctx):
     return send
 
 
-def open_battle(ctx, spec, side, cp):
-    """side：桥给的我方 {"starters", "bench": [(角色, uid)], "condition", "place"}；cp：没打过的人开场的 CP。"""
+def open_battle(ctx, spec, side):
+    """spec：敌人编成（services/dungeon_battle.spec），"cp" 是没打过的人开场的 CP；side：桥给的我方 {"starters", "bench": [(角色, uid)], "condition", "place"}。"""
     design, place, first = ctx.design, side["place"], len(side["starters"])
     builder, sheet = RoleData(design), Heroes(design)
-    everyone = start.heroes(design, builder, sheet, ctx.session, side["starters"] + side["bench"], side["condition"], cp, place, 0,
+    everyone = start.heroes(design, builder, sheet, ctx.session, side["starters"] + side["bench"], side["condition"], spec.get("cp", 0), place, 0,
                             Crafts(design), ctx.legacy["craft_data"]())
     enemies = start.mobs(design, spec["roles"], spec["uids"], spec["lv"], place, len(everyone))
     battle = start.create(everyone[:first], everyone[first:], enemies, design.row("mob_group", spec["group"]), spec, place)
@@ -55,7 +55,8 @@ def open_battle(ctx, spec, side, cp):
     battle["info"]["retreat_rate"] = rules["retreat"]
     battle["pool"] = bonus.pool(design, rules)
     battle["bonus"] = [bonus.roll(battle["pool"], _rng) for _ in battle["bonus"]]
-    passive.opening(battle, lambda sid: K.load(design, sid), rules, _rng, lambda sid: note.read(design, sid))
+    passive.opening(battle, lambda sid: K.load(design, sid), rules, _rng, lambda sid: note.read(design, sid),
+                    first=passive.FIRST.get(battle["info"]["combat_state"]))
     ctx.put(FIGHT, battle)
     log.info("开战：我方 %s，敌人 %s（Lv%s）", [(u["role"], u["hp"]) for u in everyone], [(u["role"], u["hp"]) for u in enemies], spec["lv"])
     turn.begin(sender(ctx), battle, start.battle_input(battle))

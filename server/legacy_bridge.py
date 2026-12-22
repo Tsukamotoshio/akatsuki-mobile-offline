@@ -24,6 +24,7 @@ from . import rewrite as RW                                           # noqa: E4
 from .ids import C_BATTLE, C_STATUS                                   # noqa: E402
 from .services.craft import apply_extra                               # noqa: E402
 from .services import dungeon as DG                                   # noqa: E402
+from .services import dungeon_battle as DB                             # noqa: E402
 from .services import resume as RS                                    # noqa: E402
 from .services.battle import effect as E                             # noqa: E402
 from .services.battle import start as BS                              # noqa: E402
@@ -119,6 +120,7 @@ def start(design, skip_tutorials=False, new_battle=()):
     install_role(design)
     install_orbment(design)
     install_dungeon_floors()
+    install_new_battle()
     if skip_tutorials:
         install_tutorial_skip(design)
     GS._backup_save("startup")
@@ -798,6 +800,21 @@ def install_battle_start():
     B.push_start_battle = push_start_battle
 
 
+def install_new_battle():
+    """所有来源开战都经过 battle.run_auto_battle：spec 的 source 列在配置 new_battle 里的归重写的战斗，别的归旧战斗。要装在各来源自己的 install_* 之后。"""
+    import battle as B
+    run = B.run_auto_battle
+
+    def run_auto_battle(conn, mobs=None):
+        if conn.new_opening or not mobs or mobs.get("source") not in conn.new_battle:
+            return run(conn, mobs)
+        if not conn.opener(mobs, conn._new_battle(mobs)):            # 没开成：别留在「战斗中」，不然以后都开不了战
+            for key in ("in_battle", "battle_mobs", "quickbattle"):
+                conn.state.pop(key, None)
+
+    B.run_auto_battle = run_auto_battle
+
+
 def install_retreat():
     """重写的战斗里撤退：旧实现按败北收尾，只有这一处不一样。"""
     import battle as B
@@ -1153,6 +1170,8 @@ class LegacyConn(GS.Conn):
     snapshot = False                                 # 这条请求处理完就存一份战斗，不等下一个 109
     quitting = False                                 # 強制終了了，客户端正在重启，旧实现的定时器也别再推
     new_opening = False                              # 正在替重写的战斗开战
+    opener = None                                    # 会话层设的 fn(spec, side) → 开成没有：重写的战斗开场
+
     def __init__(self, addr, out):
         super().__init__(None, addr)                 # 只设属性、登记到 ACTIVE_CONNS（GM 触发要用），不 start
         say = lambda text: log.info("%s:%d %s", addr[0], addr[1], text)
@@ -1320,8 +1339,8 @@ class LegacyConn(GS.Conn):
 
     def _training_run(self, te):
         """应答之后：战斗关开战，教学关（_type 0）放教学剧情或直接完成任务。
-        敌人组：有触发器取触发器的开战动作，没有触发器（手游 4273 关里 3021 个战斗关）取关卡行的 _action（都在 mob_group 里）；战斗背景取触发器的，没有就 0（默认）。
-        回想战斗（书 1、章 > 0）的战斗背景覆盖（旧实现里用户定的 recollection_scenes.json）照旧。"""
+        敌人组：有触发器取触发器的开战动作，没有触发器（手游 4273 关里 3021 个战斗关）取关卡行的 _action（都在 mob_group 里）；编成在 rules/stage_battles.json。
+        战斗背景取触发器的，没有就用默认的。"""
         import battle as B
         import design as D
         import quests as Q
@@ -1331,14 +1350,10 @@ class LegacyConn(GS.Conn):
         if row["_type"] == 1:
             action = D.trigger(trigger) or {}
             group = int(action.get("_aBattleMobGroup") or 0) if trigger else int(row["_action"])
-            scene = int(action.get("_aBattleScene") or 0)
-            if row["_book"] == 2:                                           # 大乱闘：旧实现里 Studio 配的「章 / 位置 → 敌人组」覆盖（没配就还是上面取到的）
-                group = T.royale_mob_group(int(row["_chapter"]), int(row["_sort"]), group)
-            if row["_book"] == 1:
-                scene = T._recollection_scene(te) or scene
+            spec = DB.spec(self.design, group, "stage-%d" % row["_id"], DB.rules(DB.STAGES), {}, action.get("_aBattleScene") or B.BATTLE_SCENE_ID)
             self.state["quickbattle_armed"] = True                          # 告诉 push_start_battle：这场是这一关自己的，别清 quickbattle
             try:
-                B.start_trigger_battle(self, group, scene, trigger_id=trigger)
+                B.run_auto_battle(self, dict(spec, trigger_id=trigger, source="training"))
             finally:
                 self.state.pop("quickbattle_armed", None)
             return
@@ -1431,9 +1446,8 @@ class LegacyConn(GS.Conn):
                      dungeon_floor_names=list(run["floors"]), dungeon_floor_name=run["floors"][run["floor"]])
 
     def _dungeon_battle(self, uid, spec):
-        """地城里碰到敌人：交给旧战斗开战（打赢后旧实现推 514 把这只怪从地图上抹掉），返回 True；
-        来源换成了重写的战斗时旧实现只记账，返回我方名单、站位和上一场打完的状态，由 modules/battle 开场。
-        不开、返回 False 的两种：正在打；这只怪这一层已经打死了（旧实现在结算时记进 dungeon_mob_done，514 要 1.5 秒后才推，
+        """地城里碰到敌人：开战（打赢后旧实现推 514 把这只怪从地图上抹掉），返回 True。
+        不开、返回 False 的：开场出错；正在打；这只怪这一层已经打死了（旧实现在结算时记进 dungeon_mob_done，514 要 1.5 秒后才推，
         客户端偶尔在这段时间对同一只怪再发一次交互——旧实现实机见过，再开就是白拿一场奖励），这时补推一次 514。"""
         import battle as B
         import dungeon as D
@@ -1446,14 +1460,13 @@ class LegacyConn(GS.Conn):
             D.push_remove_interact(self, uid, D.KIND_MOB)
             return False
         state.update(dungeon_mob_uid=uid, dungeon_mob_floor=floor, battle_won=False)
-        if "dungeon" in self.new_battle:
-            return self._new_battle(spec)
         B.run_auto_battle(self, spec)
-        return True
+        return bool(state.get("in_battle"))
 
     def _new_battle(self, spec):
+        """替重写的战斗开战：旧实现照旧记账、不推开场。返回我方名单、站位和上一场打完的状态（只有地城里才接着上一场）。"""
         import battle as B
-        condition = LR.condition(self)                                      # 开战会清掉账本，先取
+        condition = LR.condition(self) if self.state.get("dungeon_instance") else {}        # 开战会清掉账本，先取
         self.new_opening = True
         try:
             B.run_auto_battle(self, spec)

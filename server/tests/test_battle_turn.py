@@ -616,7 +616,7 @@ def bridge(monkeypatch, state, end_battle=None):
 
 
 def test_opening_keeps_the_last_condition_and_resets_the_ledgers(monkeypatch):
-    state = {"role_hp": [30, 0, 9], "role_ep": {0: 5}, "cp": {0: 70}, "battle_kills_counted": True, "pstatus": {}, "role_flags": {}, "spelling": 1, "status_stale": [("u0", 7)]}
+    state = {"dungeon_instance": 1, "role_hp": [30, 0, 9], "role_ep": {0: 5}, "cp": {0: 70}, "battle_kills_counted": True, "pstatus": {}, "role_flags": {}, "spelling": 1, "status_stale": [("u0", 7)]}
     conn, _, removed = bridge(monkeypatch, state)
     side = conn._new_battle({})
     assert side["starters"] == [(11, "u0"), (12, "u1")] and side["bench"] == [(13, "u2")]
@@ -727,3 +727,68 @@ def test_stand(target, size, reach, expected):
         target = (4, 4)
     foe = at(1, target, size=size)
     assert G.stand(me, G.body(foe["pos"], size), reach, G.walkable(me, [foe])) == expected
+
+
+def test_the_source_of_a_battle_decides_which_battle_runs_it(monkeypatch):
+    from server import legacy_bridge as LB
+    conn, _, _ = bridge(monkeypatch, {"role_hp": [30, 9, 9]})
+    old, opened, plain = [], [], sys.modules["battle"].run_auto_battle
+
+    def run(c, spec=None):
+        old.append(spec)
+        if spec:
+            plain(c, spec)
+    sys.modules["battle"].run_auto_battle = run
+    LB.install_new_battle()
+    conn.new_battle, conn.opener = {"training"}, lambda spec, side: opened.append((spec, side["condition"])) or True
+    start, theirs, ours = sys.modules["battle"].run_auto_battle, {"source": "dungeon"}, {"source": "training"}
+    start(conn, theirs), start(conn)
+    assert old == [theirs, None] and not opened and conn.state["quiet"] is False
+    conn.state["role_hp"] = [30, 9, 9]
+    start(conn, ours)
+    assert old[2:] == [ours] and conn.state["quiet"] is True               # 旧实现照旧记账，不推开场
+    assert opened == [(ours, {})]                                          # 不在地城里：上一场剩的血不带过来
+    conn.opener = lambda spec, side: False
+    conn.state.update(in_battle=True, battle_mobs=ours, quickbattle={"te": 1})
+    start(conn, ours)
+    assert not {"in_battle", "battle_mobs", "quickbattle"} & set(conn.state)
+
+
+def test_the_session_opens_the_battle_with_what_the_source_and_the_enemy_group_say(monkeypatch):
+    from server.core.events import Events
+    from server.net.session import Session
+    world, given = World(5), []
+    units = world.fight["units"]
+    ours, foes = [u for u in units.values() if u["side"] == S.PLAYER], [u for u in units.values() if u["side"] == S.ENEMY]
+
+    class Table(Design):
+        def row(self, table, rid):
+            return {"_plusCpPlayer": 0, "_plusCpEnemy": 0, "_combatState": rid} if table == "mob_group" else super().row(table, rid)
+    monkeypatch.setattr(BS, "heroes", lambda *args: given.append(args[6]) or ours)
+    monkeypatch.setattr(BS, "mobs", lambda *args: foes)
+    monkeypatch.setattr(module.bonus, "pool", lambda *args: POOL)
+    for name in ("RoleData", "Heroes", "Crafts"):
+        monkeypatch.setattr(module, name, lambda design: None)
+    monkeypatch.setattr(module.note, "read", lambda design, sid: ())
+    events, sent, state = Events(), [], {}
+    module.subscribe(events)
+    s = Session.__new__(Session)
+    s._clock, s._store, s._design, s._events, s.send = None, None, Table(), events, sent.append
+    s.legacy = SimpleNamespace(state=state, providers=lambda: {"craft_data": dict})
+    spec = {"roles": [u["role"] for u in foes], "uids": [u["uid"] for u in foes], "lv": 1, "group": 3, "scene": 9, "cp": 40, "deployment": 2, "trigger_id": 77}
+    side = {"starters": [(1, u["uid"]) for u in ours], "bench": [], "condition": {}, "place": world.fight["place"]}
+    assert s.open_battle(spec, side) is True and given == [40] and len(sent) == 1
+    fight = state[module.FIGHT]
+    assert fight["units"][fight["line"][0][0]]["side"] == S.ENEMY and (fight["info"]["deployment"], fight["info"]["trigger_id"]) == (2, 77)
+    monkeypatch.setattr(BS, "heroes", None)
+    state.clear()
+    assert s.open_battle(spec, side) is False and not state and len(sent) == 1
+
+
+@pytest.mark.parametrize("state, first", [(3, S.ENEMY), (2, S.PLAYER)])
+def test_a_preemptive_side_acts_with_everyone_before_the_other(state, first):
+    fight = World(5).fight
+    P.opening(fight, lambda sid: K.load(Design(), sid), RULES, random.Random(1), first=P.FIRST[state])
+    sides = [fight["units"][o]["side"] for o, _ in fight["line"]]
+    n = sides.count(first)
+    assert 0 < n < len(sides) and sides[:n] == [first] * n and fight["line"][n - 1][1] < fight["line"][n][1]

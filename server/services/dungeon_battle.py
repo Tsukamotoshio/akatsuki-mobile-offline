@@ -1,21 +1,22 @@
-"""地城里碰到地图上的敌人开战时，战斗里的敌人编成（6c）。纯函数。
+"""开战时的敌人编成：地城里碰到地图上的敌人（6c），训练活动的关卡（stage_battles.json，W4c）。纯函数。
 
 编成按数据定，不写在代码里：
   - rules/dungeon_battles.json（入库，按攻略 wiki 配）：{"groups": {mob_group: {"enemies": [[角色, 只数], …], "lv": 等级}}}；
   - 没配的组用 data/dungeon_floors.json 的 groups（legacy_data/floors.py 生成：同战斗模型 HP 最低的角色 × 1，Lv1，自定的占位）。
 输出是旧战斗（legacy battle.run_auto_battle）要的 spec：
   {"roles", "uids"（第一只用地图上那只怪的 uid，其余加后缀）, "group", "lv", "spds", "hps"（角色表的基础值，旧战斗按等级再算）,
-   "atk" / "atk_list"（各只的普攻：旧战斗按 atk_list 逐只取，只给 atk 的话混编的敌人都用第一只的招，客户端没预载那招会卡死）, "cls"（mob_group._mobClass，≥2 是头目）, "scene"（和楼层信息 "4" 同一个战斗场景）}。
+   "atk" / "atk_list"（各只的普攻：旧战斗按 atk_list 逐只取，只给 atk 的话混编的敌人都用第一只的招，客户端没预载那招会卡死）, "cls"（mob_group._mobClass，≥2 是头目）, "deployment"（战场布局和音乐用哪一套，客户端 GetDeploymentCheckValue：_deployment，没有的话敵先制是 1）, "scene"（和楼层信息 "4" 同一个战斗场景）}。
 """
 import json
 import os
 
 RULES_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules", "dungeon_battles.json")
+STAGES = os.path.join(os.path.dirname(RULES_PATH), "stage_battles.json")
 _cache = {}
 
 
 def rules(path=None):
-    """rules/dungeon_battles.json 的 groups（读一次缓存）。"""
+    """编成文件的 groups（读一次缓存），默认是 rules/dungeon_battles.json。"""
     path = path or RULES_PATH
     if path not in _cache:
         with open(path, encoding="utf-8") as f:
@@ -41,4 +42,5 @@ def spec(design, group, uid, configured, placeholders, scene):
     mob_group = design.row("mob_group", group) or {}
     return {"roles": roles, "uids": [str(uid)] + ["%s-%d" % (uid, i) for i in range(1, len(roles))], "group": int(group), "lv": lv,
             "spds": [float(r["_spd"]) for r in rows], "hps": [float(r["_hp"]) for r in rows], "atk": int(rows[0]["_commonAtk"]), "atk_list": [int(r["_commonAtk"]) for r in rows],
-            "cls": int(mob_group.get("_mobClass") or 0), "scene": int(scene)}
+            "cls": int(mob_group.get("_mobClass") or 0), "scene": int(scene),
+            "deployment": int(mob_group.get("_deployment") or mob_group.get("_combatState") == 3)}
