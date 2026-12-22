@@ -11,12 +11,13 @@
 
 用法：python tools/jp_mobile/route_check.py [每条路由的请求数，默认 60]   有问题时列出并以 1 退出
 """
-import copy
 import json
 import logging
 import os
+import pickle
 import random
 import sys
+from concurrent.futures import ProcessPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from server.core.clock import SystemClock                        # noqa: E402
@@ -120,7 +121,8 @@ def request(index, cmd, bucket, rng):
 
 
 
-def main(per_route):
+def check(per_route, part, parts):
+    """第 part 份路由（按名字排好后每 parts 条取一条）→ (问题, 路由总数)。"""
     design = Design()
     with open(SAVE, encoding="utf-8") as f:
         save = json.load(f)
@@ -128,6 +130,7 @@ def main(per_route):
     register_all(router)
     # 先做一次角色同步：它会按现有角色整理编成（去掉已经不在的实例），这是存档本身的整理，不算乱填请求改的
     router.dispatch(Ctx(SystemClock(), save, design=design, legacy=Providers()), Rpc.make(MODULES["role"].up_index, u32=[[257], []], strs=[[]]))
+    blob = pickle.dumps(save)                                       # 每个请求还原一份，比深拷贝快
     buckets = {m.up_index: m.bucket for m in MODULES.values()}
     names = {m.up_index: n for n, m in MODULES.items()}
     errors = Errors()
@@ -135,12 +138,12 @@ def main(per_route):
     logging.getLogger("server").setLevel(logging.INFO)
     logging.getLogger("server").propagate = False
     problems = []
-    for index, cmd in sorted(router.routes(), key=lambda r: (names.get(r[0], ""), r[1])):
+    for index, cmd in sorted(router.routes(), key=lambda r: (names.get(r[0], ""), r[1]))[part::parts]:
         name = "%s/%d" % (names.get(index, index), cmd)
         found = {}
         rng = random.Random(name)                                  # 每条路由自己的随机序列：加了别的路由不影响这条
         for _ in range(per_route):
-            session = copy.deepcopy(save)
+            session = pickle.loads(blob)
             rpc = request(index, cmd, buckets.get(index, "u32"), rng)
             if not router.handles(rpc, session):                   # 不归这个处理器的（没有在打的战斗），真的不会送到
                 break
@@ -159,7 +162,14 @@ def main(per_route):
             if len(found) >= 3:
                 break
         problems += ["%s  %s  （例：u32=%s s32=%s strs=%s）" % (name, p, list(q.u32), list(q.s32), list(q.strs)) for p, q in sorted(found.items())]
-    print("\n".join(problems) or "%d 条路由都守住了" % len(router.routes()))
+    return problems, len(router.routes())
+
+
+def main(per_route, parts=4):
+    with ProcessPoolExecutor(parts) as pool:
+        done = list(pool.map(check, [per_route] * parts, range(parts), [parts] * parts))
+    problems = sorted(p for found, _ in done for p in found)
+    print("\n".join(problems) or "%d 条路由都守住了" % done[0][1])
     return 1 if problems else 0
 
 
