@@ -1,18 +1,19 @@
 """历史卡池封面：把 wiki 逐期小表里的卡池横幅（游戏里的封面，转载自游戏本体）配给目录里的组，做成客户端的图集包，一起装进客户端。
 
 做法（每张封面是一个单图集的预制件，和游戏自带的 ui_gacha_banner_* 同一种）：
-  1. 目录（services/gacha_catalog，用 wiki 总表核对出每个组的日期）给有日期的组配横幅：起始日差 ≤ 7 天、UP 名字对上至少一半，一张横幅只给一个组；
+  1. 目录（services/gacha_catalog，用 wiki 总表核对出每个组的日期）给每个组配横幅：先按日期和 UP 名字，再按角色完全相同；
+     没有横幅的组用游戏自己的招募卡面（gacha/card_*）拼一张，最多 5 个角色，不写字，也存在 --covers 目录；
   2. 下载这些横幅（520 x 158，存在 --covers 目录，已有的不再下）缩成 420 x 128（和自带封面同一个尺寸）放在 512 x 128 的 ETC 贴图里，
      另配一张全白的 alpha 贴图（自带的图集是 ETC1 + 单独的 alpha 贴图）；每个图集包放模板有的封面位那么多张（27 张） nguiatlases_gachacv_<序号>_<版本>.unity3d，
      用设备上现成的 nguiatlases_gacha_3 当模板（预制件、材质、着色器照抄，只换名字和贴图）；
   3. 图集包要登记进 assetbundleHolder（路径 → 包名、包的版本和大小），sprite_JAPAN 加一行 id → 图集（id = 1110000 + 组号 - 30000），
      gacha_box_JAPAN 里补的池的 _boxCover 换成这个 id（design/gacha_history.build 的 covers 参数）。
-没配上横幅的组继续用中性的占位封面（「現在、イベントはありません」）；横幅上写着活动名和日期，宁可不配也不猜。
+卡面和头像都取不到的组（没给 --obb 时设备拷贝里没有的那些）继续用中性的占位封面（「現在、イベントはありません」）。
 holder 读补丁服覆盖目录 data/overlay 里已有的（有的话），不冲掉地城背景、宝箱消失在里面的登记。
 输出目录（照设备上 files/ 的结构）：design/design_bin_1_*.unity3d、holder/assetbundleHolder.unity3d、ngui/atlases/nguiatlases_gachacv_*.unity3d，
   还有 gacha_box_JAPAN.json（服务器读，覆盖 data/design 里的同名文件）。全部装进去（设备上 files/ 对应目录，同名覆盖）才完整：设计包、holder、图集包、服务器 JSON 是一套。
 版权：横幅图本质上是游戏本体的图，可以进发布包；但仓库只放脚本，图和生成的包都不提交（data/ 和输出目录都在 .gitignore 里）。
-用法：python tools/jp_mobile/design/gacha_covers.py --files <设备 files/ 目录的拷贝（要有 design/ holder/ ngui/atlases/）> --out <输出目录> [--covers data/covers] [--no-fetch]
+用法：python tools/jp_mobile/design/gacha_covers.py --files <设备 files/ 目录的拷贝（要有 design/ holder/ ngui/atlases/）> --out <输出目录> [--obb <日服 main.360.com.userjoy.brcmjp.obb>] [--covers data/covers] [--no-fetch]
   先跑 gacha_wiki.py 得到 data/gacha_wiki.json 和 data/gacha_banners.json。
 """
 import argparse
@@ -54,9 +55,9 @@ def cover_name(group):
 
 
 def plan(items, banners):
-    """配上横幅的组 → [(组号, 横幅)]，按组号。items 是 services/gacha_catalog.build 的条目。"""
+    """每个组的封面 → [(组号, 横幅)]，按组号；要拼的是 {"file", "cast"}。items 是 services/gacha_catalog.build 的条目。"""
     by_file = {b["file"]: b for b in banners}
-    return sorted(((it["id"], by_file[it["cover"]]) for it in items if it["cover"]), key=lambda x: x[0])
+    return sorted(((it["id"], by_file.get(it["cover"]) or {"file": it["cover"], "cast": it["cast"]}) for it in items if it["cover"]), key=lambda x: x[0])
 
 
 def sprite_rows(chosen):
@@ -80,6 +81,123 @@ def fetch(banners, folder, pause=0.4):
             os.replace(path + ".part", path)
             time.sleep(pause)
         out[b["file"]] = path
+    return out
+
+
+CARD = (12, 70, 400, 494)                                             # 512 x 512 卡面贴图里画着人的部分：去掉边框和上面的名字
+
+
+def slices(count):
+    """封面横着分给 count 个角色，每个角色的 (左, 右)。"""
+    edges = [round(SIZE[0] * i / count) for i in range(count + 1)]
+    return list(zip(edges, edges[1:]))
+
+
+def window(width):
+    """卡面上取哪一块：和格子同比例，尽量宽，从上往下取（脸在上半部）。"""
+    left, top, right, bottom = CARD
+    w, h = right - left, bottom - top
+    ratio = width / SIZE[1]
+    if ratio >= w / h:
+        return left, top, right, top + round(w / ratio)
+    side = round((w - h * ratio) / 2)
+    return left + side, top, right - side, bottom
+
+
+class Cards:
+    """角色号 → 招募卡面图。包先在设备拷贝里找，再在 OBB 里找。"""
+
+    def __init__(self, design, holder, files, obb=None):
+        import zipfile
+        import UnityPy
+        env = UnityPy.load(holder)
+        mapping = next(o for o in env.objects if o.type.name == "MonoBehaviour").read_typetree()["_mappingPathSerializeDic"]
+        self.design, self.files = design, files
+        self.bundle = {k.lower(): v for k, v in zip(mapping["_keys"], mapping["_values"])}
+        self.obb = zipfile.ZipFile(obb) if obb else None
+        self.loaded = {}
+
+    def _open(self, key):
+        """包 → {贴图名: 贴图对象}"""
+        import re
+        import UnityPy
+        if key not in self.loaded:
+            stem, data = key[:-len(".unity3d")], None
+            found = sorted(glob.glob(os.path.join(self.files, stem + "_[0-9]*.unity3d")))
+            if found:
+                with open(found[-1], "rb") as f:
+                    data = f.read()
+            elif self.obb:
+                name = next((n for n in self.obb.namelist() if re.fullmatch(re.escape("assets/" + stem) + r"_\d+\.unity3d", n)), None)
+                data = self.obb.read(name) if name else None
+            env = UnityPy.load(data) if data else None
+            self.loaded[key] = {o.peek_name(): o for o in env.objects if o.type.name == "Texture2D"} if env else {}
+        return self.loaded[key]
+
+    def _texture(self, table, sid):
+        sprite = self.design.row(table, sid) if sid else None
+        key = self.bundle.get(("ngui/atlases/%s.prefab" % sprite["_atlas"]).lower()) if sprite else None
+        texture = self._open(key).get(sprite["_sprite"]) if key else None
+        return texture.read().image if texture else None
+
+    def image(self, rid):
+        """招募卡面；没有卡面的角色（みっしぃ、几个活动角色）把头像图放在同样大小的底上。"""
+        from PIL import Image
+        role = self.design.row("role", rid)
+        info = self.design.row("role_model_info", role["_modelInfo"]) if role else None
+        card = info and self._texture("sprite_JAPAN", info["_charGachaCard"])
+        if card:
+            return card.convert("RGB")
+        icon = info and self._texture("sprite", info["_portrait256"])
+        if not icon:
+            return None
+        left, top, right, _ = CARD
+        icon = icon.convert("RGBA")
+        icon = icon.crop(icon.getchannel("A").getbbox())                  # 头像在贴图里的位置和留白各不相同
+        side = right - left
+        scale = min(side / icon.width, side / icon.height)
+        icon = icon.resize((round(icon.width * scale), round(icon.height * scale)), Image.LANCZOS)
+        out = Image.new("RGB", (512, 512), (176, 196, 240))
+        out.paste(icon, (left + (side - icon.width) // 2, top), icon)
+        return out
+
+
+def paint(images):
+    """几张卡面 → 一张 420 x 128 的封面。"""
+    from PIL import Image, ImageDraw, ImageFilter
+    if len(images) == 1:                                              # 一个人不拉满：两边是同一张卡面的虚化
+        canvas = images[0].crop(window(SIZE[0])).resize(SIZE, Image.LANCZOS).filter(ImageFilter.GaussianBlur(16))
+        canvas.paste(images[0].crop(window(SIZE[0] // 2)).resize((SIZE[0] // 2, SIZE[1]), Image.LANCZOS), (SIZE[0] // 4, 0))
+        return canvas
+    canvas = Image.new("RGB", SIZE)
+    spans = slices(len(images))
+    for image, (left, right) in zip(images, spans):
+        canvas.paste(image.crop(window(right - left)).resize((right - left, SIZE[1]), Image.LANCZOS), (left, 0))
+    draw = ImageDraw.Draw(canvas)
+    for left, _ in spans[1:]:
+        draw.line((left, 0, left, SIZE[1]), fill=(255, 255, 255), width=2)
+    return canvas
+
+
+def paint_missing(chosen, cards, folder):
+    """拼要拼的封面，存进 folder；一张卡面都取不到的组去掉。返回留下的 chosen。
+    卡面没取齐（没给 --obb）而上次拼过的，用上次的，不拿缺人的盖掉。"""
+    os.makedirs(folder, exist_ok=True)
+    out, short = [], []
+    for group, b in chosen:
+        if "cast" in b:
+            images = [i for i in map(cards.image, b["cast"]) if i]
+            path = os.path.join(folder, b["file"])
+            if len(images) < len(b["cast"]):
+                short.append(group)
+            if len(images) == len(b["cast"]) or images and not os.path.exists(path):
+                paint(images).save(path + ".part", format="JPEG", quality=95)
+                os.replace(path + ".part", path)
+            elif not os.path.exists(path):
+                continue
+        out.append((group, b))
+    if short:
+        print("%d 个组的卡面没取齐（设备拷贝里没有的要用 --obb 从 OBB 取）：%s" % (len(short), short))
     return out
 
 
@@ -230,7 +348,7 @@ def holder_source(files):
     return OVERLAY_HOLDER if os.path.exists(OVERLAY_HOLDER) else os.path.join(files, "holder", "assetbundleHolder.unity3d")
 
 
-def build(files, out, covers_dir, no_fetch=False):
+def build(files, out, covers_dir, no_fetch=False, obb=None):
     sys.path.insert(0, ROOT)
     from server.data import Design
     from server.services import gacha_catalog
@@ -238,18 +356,19 @@ def build(files, out, covers_dir, no_fetch=False):
         wiki = json.load(f)
     with open(os.path.join(DATA, "gacha_banners.json"), encoding="utf-8") as f:
         banners = json.load(f)
-    chosen = plan(gacha_catalog.build(Design(), wiki, banners), banners)
+    design = Design()
+    chosen = plan(gacha_catalog.build(design, wiki, banners), banners)
     template = sorted(glob.glob(os.path.join(files, "ngui", "atlases", "nguiatlases_gacha_3_*.unity3d")))[-1:]
     holder = holder_source(files)
     if not template or not os.path.exists(holder):
         raise FileNotFoundError("%s 里要有 ngui/atlases/nguiatlases_gacha_3_*.unity3d 和 holder/assetbundleHolder.unity3d" % files)
+    chosen = paint_missing(chosen, Cards(design, holder, files, obb), covers_dir)
     paths = {b["file"]: os.path.join(covers_dir, b["file"]) for _, b in chosen}
     if not no_fetch:
-        fetch([b for _, b in chosen], covers_dir)
+        fetch([b for _, b in chosen if "url" in b], covers_dir)
     atlas_dir = os.path.join(out, "ngui", "atlases")
     os.makedirs(atlas_dir, exist_ok=True)
-    for old in glob.glob(os.path.join(atlas_dir, "nguiatlases_gachacv_*.unity3d")):
-        os.remove(old)
+    before = set(glob.glob(os.path.join(atlas_dir, "nguiatlases_gachacv_*.unity3d")))
     registered, per = [], capacity(template[0])
     for k in range(math.ceil(len(chosen) / per)):
         part = chosen[k * per:(k + 1) * per]
@@ -258,11 +377,14 @@ def build(files, out, covers_dir, no_fetch=False):
         name = os.path.basename(key)[:-len(".unity3d")] + "_%d.unity3d" % version
         path = os.path.join(atlas_dir, name)
         make_bundle(template[0], path, "ngui/atlases/" + name, images)
+        before.discard(path)
         registered.append({"key": key, "version": version, "size": math.ceil(os.path.getsize(path) / 1024), "prefabs": [cover_name(g) for g, _ in part]})
     os.makedirs(os.path.join(out, "holder"), exist_ok=True)
     with open(holder, "rb") as f:
         holder_bytes = f.read()                                         # 输出可能就是覆盖目录，先读进内存
     patch_holder(holder_bytes, os.path.join(out, "holder", "assetbundleHolder.unity3d"), registered)
+    for old in before:                                                  # 新的 holder 写好了才删上一次的包
+        os.remove(old)
     os.makedirs(os.path.join(out, "design"), exist_ok=True)
     added = history.build(os.path.join(files, "design"), os.path.join(out, "design"), covers=sprite_rows(chosen))
     os.replace(os.path.join(out, "design", "gacha_box_JAPAN.json"), os.path.join(out, "gacha_box_JAPAN.json"))
@@ -274,9 +396,10 @@ def main():
     ap.add_argument("--files", required=True, help="设备 files/ 目录的拷贝")
     ap.add_argument("--out", required=True)
     ap.add_argument("--covers", default=os.path.join(DATA, "covers"))
+    ap.add_argument("--obb", help="日服 OBB：设备拷贝里没有的角色卡面从这里取")
     ap.add_argument("--no-fetch", action="store_true", help="横幅不下载，用 --covers 里已有的")
     a = ap.parse_args()
-    chosen, added = build(a.files, a.out, a.covers, a.no_fetch)
+    chosen, added = build(a.files, a.out, a.covers, a.no_fetch, a.obb)
     print("%d 个组配上了封面（共补 %d 个池）→ %s" % (len(chosen), len(added), a.out))
 
 

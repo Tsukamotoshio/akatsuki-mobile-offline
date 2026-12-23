@@ -96,15 +96,25 @@ def test_covers_follow_date_and_names_and_each_banner_goes_to_one_group():
     items = {i["id"]: i for i in C.build(Design(ROWS), WIKI, banners)}
     assert [items[i]["cover"] for i in (30100, 30101, 30102)] == ["b2019-02-06.jpg", "b2020-02-14.jpg", "late.jpg"]          # 日期差 ≤ 7 天；差 2 天的也算
     assert items[30110]["cover"] == "duo.jpg"                                                                              # 两个 UP 都在横幅上
-    assert items[30120]["cover"] is None and items[30130]["cover"] is None and items[30140]["cover"] is None                # 没日期 / 整池等权重不配
+    assert [items[i]["cover"] for i in (30120, 30130, 30140)] == ["group_30120.jpg", "group_30130.jpg", "group_30140.jpg"]  # 没有同样角色的横幅：拼一张
+    assert items[30110]["cast"] == items[30110]["up"] and items[30130]["cast"]                                              # 画 UP；没有 UP 画池里最高稀有度的
     assert not any(i["cover"] == "far.jpg" for i in items.values())                                                        # 差一个月的不配
 
 
-def test_covers_need_half_of_the_names_and_never_reuse_a_banner():
+def test_covers_need_half_of_the_names_and_prefer_one_banner_per_group():
     names = ["バレンタイン・アネラス", "デュバリィ", "緋のローゼリア"]
     items = [{"id": 1, "up_names": names, "date": "2021-02-10", "cover": None}, {"id": 2, "up_names": names[:1], "date": "2021-02-10", "cover": None}]
     C.assign_covers(items, [banner("2021-02-10", names[:1], "one.jpg")])                                                   # 1/3 对上：不配；单 UP 全对上：配
     assert items[0]["cover"] is None and items[1]["cover"] == "one.jpg"
     items[1]["cover"] = None
     C.assign_covers(items + [{"id": 3, "up_names": names[:1], "date": "2021-02-11", "cover": None}], [banner("2021-02-10", names[:1], "one.jpg")])
-    assert items[1]["cover"] == "one.jpg"                                                                                  # 同一张横幅只给一个组（日期差小的先配）
+    assert items[1]["cover"] == "one.jpg"                                                                                  # 日期差小的先配
+
+
+def test_groups_left_over_share_the_banner_of_the_same_characters():
+    rerun = {"id": 2, "up_names": ["デュバリィ"], "pool_names": [], "date": "2022-05-01", "cover": None}
+    lone = {"id": 3, "up_names": [], "pool_names": ["緋のローゼリア"], "date": None, "cover": None}
+    pair = {"id": 4, "up_names": ["デュバリィ", "緋のローゼリア"], "pool_names": [], "date": None, "cover": None}
+    C.assign_covers([rerun, lone, pair], [banner("2020-01-01", ["デュバリィ"], "old.jpg"), banner("2021-12-01", ["デュバリィ"], "near.jpg"),
+                                          banner("2021-01-01", ["緋のローゼリア"], "lone.jpg")])
+    assert (rerun["cover"], lone["cover"], pair["cover"]) == ("near.jpg", "lone.jpg", None)                                  # 角色要一个不差

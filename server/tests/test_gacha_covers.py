@@ -21,6 +21,19 @@ def test_plan_pairs_groups_with_their_banners_in_group_order():
     assert [(g, b["file"]) for g, b in G.plan(items, BANNERS)] == [(30100, "a.jpg"), (30440, "b.jpg")]            # 没配上的不要，按组号排
 
 
+def test_plan_paints_groups_without_a_banner():
+    assert G.plan([{"id": 30100, "cover": "group_30100.jpg", "cast": [501, 502]}], BANNERS) == [(30100, {"file": "group_30100.jpg", "cast": [501, 502]})]
+
+
+def test_painted_covers_are_split_evenly_and_keep_the_card_proportions():
+    assert G.slices(1) == [(0, 420)] and G.slices(5)[-1] == (336, 420) and G.slices(4)[1] == (105, 210)
+    for count in range(1, 6):
+        for left, right in G.slices(count):
+            x0, y0, x1, y1 = G.window(right - left)
+            assert G.CARD[0] <= x0 < x1 <= G.CARD[2] and y0 == G.CARD[1] and y1 <= G.CARD[3]
+            assert abs((x1 - x0) / (y1 - y0) - (right - left) / G.SIZE[1]) < 0.02
+
+
 def test_sprite_rows_use_one_id_range_and_point_at_the_banner_atlas_of_the_same_name():
     rows = G.sprite_rows([(30100, BANNERS[0]), (30440, BANNERS[1])])
     assert rows["boxes"] == {30100: G.history.COVER_SPRITE + 100, 30440: G.history.COVER_SPRITE + 440}
@@ -41,3 +54,24 @@ def test_drop_registered_removes_only_our_entries_and_keeps_lists_parallel():
     dic = {"_keys": ["a/x", "ngui/atlases/gacha/banner_JP/ui_gacha_banner_h30100.prefab", "b/y"], "_values": [1, 2, 3]}
     G.drop_registered(dic, G.HOLDER_DIR + "ui_gacha_banner_h")
     assert dic == {"_keys": ["a/x", "b/y"], "_values": [1, 3]}
+
+
+def test_incomplete_casts_do_not_replace_a_cover_painted_before(tmp_path, monkeypatch, capsys):
+    class Cards:
+        image = {1: "a", 2: "b"}.get
+
+    class Painted:
+        def __init__(self, images):
+            self.images = images
+
+        def save(self, path, **_):
+            with open(path, "w") as f:
+                f.write("+".join(self.images))
+
+    monkeypatch.setattr(G, "paint", Painted)
+    (tmp_path / "old.jpg").write_text("whole")
+    (tmp_path / "gone.jpg").write_text("whole")
+    chosen = [(n, {"file": file, "cast": cast}) for n, file, cast in ((1, "full.jpg", [1, 2]), (2, "old.jpg", [1, 9]), (3, "gone.jpg", [9]), (4, "part.jpg", [1, 9]), (5, "none.jpg", [9]))]
+    assert [g for g, _ in G.paint_missing([*chosen, (6, {"file": "wiki.jpg", "url": "u"})], Cards, str(tmp_path))] == [1, 2, 3, 4, 6]
+    assert {p.name: p.read_text() for p in tmp_path.iterdir()} == {"full.jpg": "a+b", "old.jpg": "whole", "gone.jpg": "whole", "part.jpg": "a"}
+    assert "[2, 3, 4, 5]" in capsys.readouterr().out

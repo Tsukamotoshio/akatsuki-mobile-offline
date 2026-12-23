@@ -15,7 +15,8 @@
   event 对上的期只有 wiki 的「イベント」栏（活动奖励角色，不是常规卡池 UP；お祭り・ギルバート这类），是活动配的池，算有记录但不是卡池期。
   同一个 UP 组合有几个组、wiki 里有几期：组按组号、期按日期依次对应（给 date / column）；组多于期的，多出来的标 extra。
 封面（cover）：wiki 同一页的逐期小表给了每期的卡池横幅（文件名、起始日、UP 角色，design/gacha_wiki.py 的 gacha_banners.json）。
-  有日期的组按「起始日差 ≤ 7 天、UP 名字对上至少一半」找横幅，一张横幅只给一个组；对不上的组 cover 是空（用中性的占位图，不猜）。
+  有日期的组按「起始日差 ≤ 7 天、UP 名字对上至少一半」找横幅，一张横幅只给一个组；剩下的组角色和某张横幅一个不差就共用那张；
+  还没有的用角色卡面拼一张（design/gacha_covers.py 画，文件名 group_<组号>.jpg，cast 是画上去的角色）。
 局限：wiki 总表是游戏更新的逐周记录，不是卡池的设计数据；总表里有 2023-06 之后（我们的设计数据截止后）的期，我们没有组；
   近期上线的几个角色（如 Xmas・トワ）连 role 表里都没有，对应的池无从恢复。
 """
@@ -117,13 +118,17 @@ def build(design, wiki_rows=(), banners=()):
         out.append({"id": group, "group": group, "up": ups, "up_names": names, "pool_names": pool_names, "element": first["_element"] if first else 0,
                     "klass": first["_class"] if first else 0, "size": len({rid for r in rows for rid in r["_role"] if rid}),
                     "kind": "six" if any(r["_gachaRarity"] == 6 for r in rows) else "no_up" if not ups else "single_up" if len(ups) == 1 else "multi_up",
-                    "status": status, "hits": hits, "date": None, "column": None, "extra": False, "cover": None, "merged": []})
+                    "status": status, "hits": hits, "date": None, "column": None, "extra": False, "cover": None, "cast": (ups or list(weights))[:CAST], "merged": []})
     _assign_dates(out, entries)
     assign_covers(out, banners)
+    for it in out:
+        it["cover"] = it["cover"] or PAINTED % it["id"]
     return out
 
 
 COVER_DAYS = 7
+CAST = 5                                          # 拼的封面上最多画几个角色
+PAINTED = "group_%d.jpg"
 
 
 def _day(text):
@@ -131,7 +136,8 @@ def _day(text):
 
 
 def assign_covers(items, banners):
-    """给有日期的组配横幅：起始日差 ≤ COVER_DAYS 天、UP 名字对上至少一半；先配差得最小、对得最全的，一张横幅只给一个组（it["cover"] = 横幅的文件名）。"""
+    """给有日期的组配横幅：起始日差 ≤ COVER_DAYS 天、UP 名字对上至少一半；先配差得最小、对得最全的，一张横幅只给一个组（it["cover"] = 横幅的文件名）；
+    剩下的再由 _reuse_covers 按角色配。"""
     pairs = []
     for it in items:
         if not it["up_names"] or not it["date"]:
@@ -148,6 +154,27 @@ def assign_covers(items, banners):
             by_id[gid]["cover"] = banners[j]["file"]
             done.add(gid)
             used.add(j)
+    _reuse_covers(items, banners, used)
+
+
+def _reuse_covers(items, banners, used):
+    """按日期没配上的组：角色和横幅写的一个不差就用那张（没有 UP、最高稀有度只有一个角色的组，看那个角色），复刻的几期可以共用一张。
+    先用还没配给别的组的，再挑日期最近的；组没有日期的按组号前后有日期的组估（组号大致按时间排）。"""
+    dated = sorted((it["id"], _day(it["date"])) for it in items if it["date"])
+
+    def when(it):
+        near = sorted(dated, key=lambda d: abs(d[0] - it["id"]))[:5]
+        return _day(it["date"]) if it["date"] else sorted(d for _, d in near)[len(near) // 2] if near else 0
+
+    for it in items:
+        names = it["up_names"] or (it["pool_names"] if len(it["pool_names"]) == 1 else [])
+        if it["cover"] or not names:
+            continue
+        same = [j for j, b in enumerate(banners) if len(b["names"]) == len(names) and all(any(same_name(n, w) for w in b["names"]) for n in names)]
+        if same:
+            best = min(same, key=lambda j: (j in used, abs(_day(banners[j]["start"]) - when(it)), j))
+            it["cover"] = banners[best]["file"]
+            used.add(best)
 
 
 def _assign_dates(items, entries):
