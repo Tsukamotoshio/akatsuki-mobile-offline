@@ -17,13 +17,12 @@ import json
 import math
 import os
 import re
+import time
 import zipfile
-import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ATLASES = "ngui/atlases/"
 OURS = ATLASES + "nguiatlases_tc_"
-VERSION_BASE = 1700000000
 SETS = ("manual_ZHTW/", "gacha/card_ZHTW/")            # 整套换的目录（sprite_ZHTW 里的写法）
 # 日服横幅 → 内容相同的繁中横幅：フェスティバル、覚醒の道、巨大魔獣襲来、試練の道、地下城
 PICKED = {"banner_JAPAN/ad_001": "banner_ZHTW/ad_001", "banner_JAPAN/ad_009": "banner/ad_009", "banner_JAPAN/ad_012": "banner_ZHTW/ad_012",
@@ -132,6 +131,7 @@ def build(bundles, holder, tw_obb, out):
         raise FileNotFoundError("%s 的设计包里没有 %s" % (bundles, "、".join(names)))
     with open(holder, "rb") as f:
         env, obj, tree = holder_tree(f.read())
+    before = {k: list(v) for k, v in tree["_assetBundleVersionSerializeDic"].items()}
     drop_ours(tree)
     mapping, versions = tree["_mappingPathSerializeDic"], tree["_assetBundleVersionSerializeDic"]
     have = {k.lower() for k in mapping["_keys"]}
@@ -149,7 +149,8 @@ def build(bundles, holder, tw_obb, out):
             stem = os.path.basename(bundle)[:-len(".unity3d")]
             entry = next(n for n in z.namelist() if re.fullmatch(re.escape("assets/%s/%s" % (os.path.dirname(bundle), stem)) + r"_\d+\.unity3d", n))
             data = z.read(entry)
-            key, version = OURS + stem.removeprefix("nguiatlases_") + ".unity3d", VERSION_BASE + zlib.crc32(data) % 100000000
+            key = OURS + stem.removeprefix("nguiatlases_") + ".unity3d"
+            version = _sibling("gacha_covers").next_version(before, key, time.time())
             data = rename(data, "%s_%d.unity3d" % (key[:-len(".unity3d")], version))
             check(data, paths)
             made.append((key, version, data, paths))
@@ -159,6 +160,7 @@ def build(bundles, holder, tw_obb, out):
         versions["_keys"].append(key)
         versions["_values"].append({"_version": version, "_checksum": 0, "_fileSize": math.ceil(len(data) / 1024)})
     obj.save_typetree(tree)
+    holder_data = env.file.save(packer="original")
     for folder in ("design", "holder", ATLASES):
         os.makedirs(os.path.join(out, folder), exist_ok=True)
     for old in glob.glob(os.path.join(out, OURS + "*.unity3d")):
@@ -168,7 +170,7 @@ def build(bundles, holder, tw_obb, out):
             f.write(data)
     _sibling("pack").patch_bundle(source, os.path.join(out, "design", os.path.basename(source)), {names[0]: rows})
     with open(os.path.join(out, "holder", "assetbundleHolder.unity3d"), "wb") as f:
-        f.write(env.file.save(packer="original"))
+        f.write(holder_data)
     return used, lost, made
 
 

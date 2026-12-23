@@ -12,7 +12,7 @@
      自己或任一后代带渲染组件（各种 Renderer、ParticleSystem）的，m_IsActive = 0（路径哈希 = 子物体名的 CRC32，属性 m_IsActive 的 CRC32，
      typeID 1 = GameObject；和同一个控制器里 close 动画开关光效用的绑定一样）。骨骼不动。播完 open 进 open_idle，宝箱就不见了；
      重连时已开的宝箱直接进 open_idle，同样不显示；
-  3. 包保留原来的 CAB 名（别的包按 CAB 名引用它），换一个新版本号（= 基准 + 内容校验和），登记进 holder（只改这个包的版本和大小）。
+  3. 包保留原来的 CAB 名（别的包按 CAB 名引用它），换一个新版本号（比上一次登记的大），登记进 holder（只改这个包的版本和大小）。
 没有 open_idle、open_idle 复用了别的状态的动画（改它会连带改 open）、或者找不到带渲染的子物体的模型跳过并列出来
 （obj008–011 是这种，只在 PC 主线楼层出现，手游楼层用不到）。
 holder 要接在别的覆盖（卡池封面 gacha_covers.py）之后：读覆盖目录里现有的 holder，只改这几个包的版本，重跑覆盖上一次的。
@@ -21,10 +21,12 @@ holder 要接在别的覆盖（卡池封面 gacha_covers.py）之后：读覆盖
 """
 import argparse
 import glob
+import importlib.util
 import math
 import os
 import re
 import sys
+import time
 import zipfile
 import zlib
 
@@ -184,6 +186,13 @@ def verify(data, done):
             raise ValueError("%s 的 open_idle 不对：%s" % (ctree["m_Name"], got))
 
 
+def _next_version(versions, key):
+    spec = importlib.util.spec_from_file_location("chest_vanish_gacha_covers", os.path.join(HERE, "gacha_covers.py"))
+    covers = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(covers)
+    return covers.next_version(versions, key, time.time())
+
+
 def build(design, obb, cache, holder, out):
     env, obj, tree = holder_tree(holder)
     mapping = dict(zip(tree["_mappingPathSerializeDic"]["_keys"], tree["_mappingPathSerializeDic"]["_values"]))
@@ -201,7 +210,7 @@ def build(design, obb, cache, holder, out):
         skipped += skip
         if data is None:
             continue
-        version = VERSION_BASE + zlib.crc32(data) % 100000000
+        version = _next_version(versions, key)
         name = os.path.basename(key)[:-len(".unity3d")] + "_%d.unity3d" % version
         data = rename_bundle(data, os.path.dirname(key) + "/" + name)
         verify(data, done)
