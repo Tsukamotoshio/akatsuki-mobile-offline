@@ -6,7 +6,7 @@ Sync → 3 [地图, 城市, 是否重连] + JSON 能去的城市和地图（serv
 SwitchCity [城市]（任务面板的「前往」）→ 5 [城市, 地图]；没开放的回错误 65535。UpdateLocation [地图, 城市]：世界地图上到了一处之后发，没有应答；
 在「場所選択」里选了光点进城的手游不发，由光点本身（_actionTime 2）记下人在哪。
 点光点 [事件]（32 是 district_event 的行，128 是 world_event 的行）→ 4 / 7 [1 有事发生 / 0 没有]：任务的光点交给剧情引擎（services/story），
-没有任务可做的：商店执行它开店的触发器；「出航」（图标 515）推 SwitchMap 6 [地图]，客户端切到这张世界地图。
+没有任务可做的，商店执行它开店的触发器。「出航」（图标 515）推 SwitchMap 6 [地图]，客户端切到这张世界地图；它挂的任务号只管什么时候出现，不推进任务。
 命令号和错误码：proto.MODULES["exploration"]（从客户端枚举生成）。
 Reconnected [0 继续 / 1 放弃]：探索同步里「是否重连」为 1 时客户端进街区后发，规则见 services/resume。
 这里只管地城以外的战斗（世界、讨伐、任务等）；地城走 S_DUNGEON 的 RECONNECT（modules/dungeon）。
@@ -44,14 +44,15 @@ def register(router):
             try:
                 if ctx.session.get("story_battle_clearing"):
                     raise ST.Refused("刚打赢的剧情战还在收尾")            # 这时再点会把战前的剧情重放一遍
-                happened = ST.play(ctx, "click", row.get(column) or 0)
-                shop = ctx.legacy["event_shop"](event)
-                if not happened and row.get("_npc_icon") == SAIL_ICON:
+                if row.get("_npc_icon") == SAIL_ICON:
                     ctx.send(C_EXPLORATION, u32=[[M.down["SwitchMap"]], [row["_map_id"]]], strs=[[]])
                     happened = True
-                elif not happened and ctx.design.row("trigger", shop):
-                    ST.play(ctx, "server_trigger", shop)
-                    happened = True
+                else:
+                    happened = ST.play(ctx, "click", row.get(column) or 0)
+                    shop = ctx.legacy["event_shop"](event)
+                    if not happened and ctx.design.row("trigger", shop):
+                        ST.play(ctx, "server_trigger", shop)
+                        happened = True
             except ST.Refused as e:
                 log.info("光点 %s 没做成：%s", event, e)
                 happened = False

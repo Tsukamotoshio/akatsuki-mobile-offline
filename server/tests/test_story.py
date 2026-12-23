@@ -71,7 +71,7 @@ class Design:
             "quest": {q: {"_id": q, "_type": k, "_stepCount": n, "_stepTriggersOnCheck": c + [0] * (20 - len(c)), "_triggerOnQualify": 0,
                           "_triggerOnReward": r, "_expirable": False} for q, (k, n, c, r) in QUESTS.items()},
             "avg_link": {a: {"_id": a, "_trigger": AVGS.get(a, 0), "_optionAvgs": [], "_optionTriggers": []} for a in (100, 101, 102, 103, 104, 141, 142, 143)},
-            "district_event": {1000 + q: {"_quest_id": q, "_step_npc_enabled": 1, "_step_npc_closed": 9} for q in (1, 2, 3, 5, 41, 42)} | {7: {"_quest_id": 9, "_npc_icon": 515, "_map_id": 100, "_step_npc_enabled": 0, "_step_npc_closed": 0}},
+            "district_event": {1000 + q: {"_quest_id": q, "_step_npc_enabled": 1, "_step_npc_closed": 9} for q in (1, 2, 3, 5, 41, 42)} | {7: {"_quest_id": 1, "_npc_icon": 515, "_map_id": 100, "_step_npc_enabled": 0, "_step_npc_closed": 0}},
             "world_event": {1: {"_questID": 1, "_stepNpcEnabled": 0, "_stepNpcClosed": 0, "_actionTime": 1},
                             2: {"_questID": 4, "_stepNpcEnabled": 1, "_stepNpcClosed": 2, "_actionTime": 2}}, "giftbox": {}, "itemdrop": {}, "role": {r: {"_modelInfo": m, "_element": e} for r, (m, e) in ROLES.items()},
             "energy": {t: {"_id": t, "_energyAutoFillType": 0} for t in EN.TYPES}}
@@ -240,7 +240,7 @@ def test_routes_reply_first_and_refuse_with_the_client_codes():
     assert call(s, S_EXPLORATION, 32, 1001) == [(C_EXPLORATION, [4], [1]), (C_TRIGGER, [512], [1, 10])]
     assert call(s, S_EXPLORATION, 32, 1003) == [(C_EXPLORATION, [4], [0])]                        # 任务没接
     assert call(s, S_EXPLORATION, 32, 5555, event_shop=lambda e: 50)[:2] == [(C_EXPLORATION, [4], [1]), (C_TRIGGER, [512], [1, 50])]
-    assert call(s, S_EXPLORATION, 32, 7) == [(C_EXPLORATION, [4], [1]), (C_EXPLORATION, [6], [100])]      # 出航
+    assert call(s, S_EXPLORATION, 32, 7) == [(C_EXPLORATION, [4], [1]), (C_EXPLORATION, [6], [100])]      # 出航，不演任务 1 的剧情
     assert call(s, S_EXPLORATION, 128, 1) == [(C_EXPLORATION, [7], [1]), (C_TRIGGER, [512], [1, 10])]
     assert call({**s, "story_battle_clearing": 13}, S_EXPLORATION, 32, 1001) == [(C_EXPLORATION, [4], [0])]
 
