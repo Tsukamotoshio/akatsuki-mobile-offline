@@ -75,3 +75,8 @@ def test_incomplete_casts_do_not_replace_a_cover_painted_before(tmp_path, monkey
     assert [g for g, _ in G.paint_missing([*chosen, (6, {"file": "wiki.jpg", "url": "u"})], Cards, str(tmp_path))] == [1, 2, 3, 4, 6]
     assert {p.name: p.read_text() for p in tmp_path.iterdir()} == {"full.jpg": "a+b", "old.jpg": "whole", "gone.jpg": "whole", "part.jpg": "a"}
     assert "[2, 3, 4, 5]" in capsys.readouterr().out
+
+
+def test_bundle_versions_only_grow():
+    versions = {"_keys": ["a", "b"], "_values": [{"_version": 100}, {"_version": 900}]}
+    assert [G.next_version(versions, key, 500.7) for key in "abc"] == [500, 901, 500]

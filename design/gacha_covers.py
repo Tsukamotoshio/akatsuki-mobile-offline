@@ -26,7 +26,6 @@ import os
 import sys
 import time
 import urllib.request
-import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -35,7 +34,6 @@ SIZE, SHEET = (420, 128), (512, 128)
 SPRITE_DIR = "gacha/banner_JP"
 HOLDER_DIR = "ngui/atlases/gacha/banner_JP/"
 BUNDLE_KEY = "ngui/atlases/nguiatlases_gachacv_%d.unity3d"
-VERSION_BASE = 1700000000                     # 包的版本 = 这个 + 内容（封面图）的校验和：内容变了版本才变，设备上缓存的旧包才会被换掉
 
 
 def _sibling(name):
@@ -104,14 +102,17 @@ def window(width):
     return left + side, top, right - side, bottom
 
 
+def holder_tree(holder):
+    import UnityPy
+    return next(o for o in UnityPy.load(holder).objects if o.type.name == "MonoBehaviour").read_typetree()
+
+
 class Cards:
     """角色号 → 招募卡面图。包先在设备拷贝里找，再在 OBB 里找。"""
 
     def __init__(self, design, holder, files, obb=None):
         import zipfile
-        import UnityPy
-        env = UnityPy.load(holder)
-        mapping = next(o for o in env.objects if o.type.name == "MonoBehaviour").read_typetree()["_mappingPathSerializeDic"]
+        mapping = holder_tree(holder)["_mappingPathSerializeDic"]
         self.design, self.files = design, files
         self.bundle = {k.lower(): v for k, v in zip(mapping["_keys"], mapping["_values"])}
         self.obb = zipfile.ZipFile(obb) if obb else None
@@ -319,6 +320,12 @@ def drop_registered(dic, prefix):
     dic["_keys"], dic["_values"] = [dic["_keys"][i] for i in keep], [dic["_values"][i] for i in keep]
 
 
+def next_version(versions, key, now):
+    """包的新版本号：时间，但总比上一次登记的大——客户端只在版本变大时才重新下载，变小的话设备上留着旧包。versions 是 holder 的版本字典。"""
+    before = dict(zip(versions["_keys"], versions["_values"])).get(key)
+    return max(int(now), before["_version"] + 1 if before else 0)
+
+
 def patch_holder(src, dst, bundles):
     """assetbundleHolder 里登记图集包：bundles = [{"key", "version", "size", "prefabs": [名字]}]。重跑时先去掉上一次登记的（我们的路径前缀）。"""
     import UnityPy
@@ -369,19 +376,21 @@ def build(files, out, covers_dir, no_fetch=False, obb=None):
     atlas_dir = os.path.join(out, "ngui", "atlases")
     os.makedirs(atlas_dir, exist_ok=True)
     before = set(glob.glob(os.path.join(atlas_dir, "nguiatlases_gachacv_*.unity3d")))
-    registered, per = [], capacity(template[0])
+    with open(holder, "rb") as f:
+        holder_bytes = f.read()                                         # 输出可能就是覆盖目录，先读进内存
+    versions = holder_tree(holder_bytes)["_assetBundleVersionSerializeDic"]
+    registered, per, now = [], capacity(template[0]), time.time()
     for k in range(math.ceil(len(chosen) / per)):
         part = chosen[k * per:(k + 1) * per]
         images = [(cover_name(g), sheet(paths[b["file"]])) for g, b in part]
-        key, version = BUNDLE_KEY % (k + 1), VERSION_BASE + zlib.crc32(b"".join(n.encode() + i.tobytes() for n, i in images)) % 100000000
+        key = BUNDLE_KEY % (k + 1)
+        version = next_version(versions, key, now)
         name = os.path.basename(key)[:-len(".unity3d")] + "_%d.unity3d" % version
         path = os.path.join(atlas_dir, name)
         make_bundle(template[0], path, "ngui/atlases/" + name, images)
         before.discard(path)
         registered.append({"key": key, "version": version, "size": math.ceil(os.path.getsize(path) / 1024), "prefabs": [cover_name(g) for g, _ in part]})
     os.makedirs(os.path.join(out, "holder"), exist_ok=True)
-    with open(holder, "rb") as f:
-        holder_bytes = f.read()                                         # 输出可能就是覆盖目录，先读进内存
     patch_holder(holder_bytes, os.path.join(out, "holder", "assetbundleHolder.unity3d"), registered)
     for old in before:                                                  # 新的 holder 写好了才删上一次的包
         os.remove(old)
