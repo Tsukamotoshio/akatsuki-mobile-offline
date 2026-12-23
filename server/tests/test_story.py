@@ -51,6 +51,7 @@ TRIGGERS = {
     40: {**at(4, 3, 1), **act(3, 4, 2)}, 43: {**avg(141), **at(4, 3, 1)}, 44: {**avg(142), **at(4, 3, 1)}, 45: act(3, 41, 2), 46: act(3, 42, 2),
     47: {"_cQuestEnabled": True, "_cQuestId": 41, "_cQuestCtype": 1, "_cQuestStatus": 2, "_cQuestStep": 0, **act(2, 41)},
     48: {"_cQuestEnabled": True, "_cQuestId": 42, "_cQuestCtype": 1, "_cQuestStatus": 2, "_cQuestStep": 0, **act(2, 42)},
+    49: {**avg(143), **at(4, 3, 1)},                    # 子任务都做完了播，播完发 40
     50: {"_aCurrEnabled": True, "_aCurrType": GOLD, "_aCurrVal": 7},
     60: {"_clientTriggerable": False, **act(1, 1)},
     # 任务 5：钱够了第 1 步就算做到，检查触发器给经验；接下去的剧情也要有钱才放
@@ -59,7 +60,7 @@ TRIGGERS = {
     70: {"_aRoleEnabled": True, "_aRoleID": [302, 67], "_aRoleAmount": [1, 1], "_aRoleType": [3, 0]},
 }
 QUESTS = {1: (1, 3, [0, 14], 900), 2: (2, 1, [], 0), 3: (16, 1, [30], 0), 4: (1, 2, [], 0), 41: (32, 2, [], 0), 42: (32, 2, [], 0), 5: (1, 2, [80], 0)}
-AVGS = {100: 11, 101: 13, 104: 82, 141: 45, 142: 46}
+AVGS = {100: 11, 101: 13, 104: 82, 141: 45, 142: 46, 143: 40}
 ROLES = {700: (5, 1), 701: (5, 1), 702: (5, 2)}
 
 
@@ -69,9 +70,10 @@ class Design:
             "trigger": {t: {**BLANK, **ACTIONS, "_id": t, **r} for t, r in TRIGGERS.items()},
             "quest": {q: {"_id": q, "_type": k, "_stepCount": n, "_stepTriggersOnCheck": c + [0] * (20 - len(c)), "_triggerOnQualify": 0,
                           "_triggerOnReward": r, "_expirable": False} for q, (k, n, c, r) in QUESTS.items()},
-            "avg_link": {a: {"_id": a, "_trigger": AVGS.get(a, 0), "_optionAvgs": [], "_optionTriggers": []} for a in (100, 101, 102, 103, 104, 141, 142)},
+            "avg_link": {a: {"_id": a, "_trigger": AVGS.get(a, 0), "_optionAvgs": [], "_optionTriggers": []} for a in (100, 101, 102, 103, 104, 141, 142, 143)},
             "district_event": {1000 + q: {"_quest_id": q, "_step_npc_enabled": 1, "_step_npc_closed": 9} for q in (1, 2, 3, 5, 41, 42)} | {7: {"_quest_id": 9, "_npc_icon": 515, "_map_id": 100, "_step_npc_enabled": 0, "_step_npc_closed": 0}},
-            "world_event": {1: {"_questID": 1, "_stepNpcEnabled": 0, "_stepNpcClosed": 0}}, "giftbox": {}, "itemdrop": {}, "role": {r: {"_modelInfo": m, "_element": e} for r, (m, e) in ROLES.items()},
+            "world_event": {1: {"_questID": 1, "_stepNpcEnabled": 0, "_stepNpcClosed": 0, "_actionTime": 1},
+                            2: {"_questID": 4, "_stepNpcEnabled": 1, "_stepNpcClosed": 2, "_actionTime": 2}}, "giftbox": {}, "itemdrop": {}, "role": {r: {"_modelInfo": m, "_element": e} for r, (m, e) in ROLES.items()},
             "energy": {t: {"_id": t, "_energyAutoFillType": 0} for t in EN.TYPES}}
         self.story_links = SL.Links(self, {"after": {}, "scenes": {}})
 
@@ -190,7 +192,11 @@ def test_sub_quests_come_with_the_step_and_push_the_parent_on():
     assert play(s, "click", 41)[-1] == (512, 1, 43)
     play(s, "client_trigger", 45)
     assert state(s, 41) == (3, 2, 0) and state(s, 4) == (3, 1, 0)
-    play(s, "client_trigger", 46)
+    assert play(s, "client_trigger", 46)[-1] == (512, 1, 49) and state(s, 4) == (3, 1, 0)           # 进城的光点不算光点，直接播
+    assert play(s, "refresh") == []                                                               # 还没播完，不重播
+    s.pop("_story_pushed")
+    assert play(s, "click", 4) == [(512, 1, 49)] and play(s, "refresh") == []                     # 重新登录后从世界地图点光点进城，只播一遍
+    play(s, "client_trigger", 40)
     assert state(s, 4) == (3, 2, 0)
     s = {}
     play(s, "accept", 4)

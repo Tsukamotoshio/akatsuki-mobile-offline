@@ -18,12 +18,12 @@ from ..proto import MODULES
 from ..services import cities as CT
 from ..services import resume as RS
 from ..services import story as ST
+from ..services import story_link as SL
 
 M = MODULES["exploration"]
 SAVE_KEYS = (RS.KEY, *CT.SAVE_KEYS)
 GIVE_UP = 1
 SAIL_ICON = 515
-ENTER_CITY = 2                                       # world_event._actionTime：1 到了就播剧情，不进城；2 进城
 log = logging.getLogger(__name__)
 
 
@@ -39,7 +39,7 @@ def register(router):
         def click(ctx, rpc):
             event = rpc.u32[1][0] if len(rpc.u32) > 1 and rpc.u32[1] else 0
             row, at = ctx.design.row(table, event) or {}, len(ctx.out)
-            if row.get("_actionTime") == ENTER_CITY:
+            if row.get("_actionTime") == SL.ENTER_CITY:
                 arrive(ctx, row["_storyPoint"])
             try:
                 if ctx.session.get("story_battle_clearing"):

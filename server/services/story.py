@@ -28,6 +28,7 @@ from .rewards import Rewards
 GIVEN = "granted_giftbox_triggers"                          # 旧存档键，旧实现记的是 "触发器:礼盒"，这里记触发器号
 KEYS = ("quests", GIVEN, *EN.KEYS, *RI.GRANT_KEYS)
 READ = ("player_lv", "player_xp")
+PUSHED = "_story_pushed"                                    # 只在会话里，不进存档
 TRIGGERED = MODULES["trigger"].down["Trigger"]
 UPDATE_STEP = MODULES["quest"].down["UpdateStep"]
 TRAINING = 33                                               # QuestType
@@ -140,6 +141,8 @@ class Story:
     def click(self, qid):
         """点了任务的光点。返回有没有事发生。"""
         steps = SL.on_click(self.design, self.s, qid, self.view)
+        if steps:
+            self._pushed(qid)
         self._do(qid, steps)
         self._settle()
         return bool(steps)
@@ -257,7 +260,7 @@ class Story:
                 self._events(Q.complete_step(self.s, qid, n))
                 self._check(tid)
                 continue
-            changes = SL.child_changes(self.design, self.s, self.view)
+            changes = [c for c in SL.child_changes(self.design, self.s, self.view) if c[0] != "go on" or not self._pushed(c[1])]
             for what, value in changes:
                 if what == "accept":
                     self._events(Q.start_by_trigger(self.design, self.s, value))
@@ -267,6 +270,14 @@ class Story:
                     self._do(value, [(what, value)])
             if not changes and not self._tutorials():
                 return
+
+    def _pushed(self, qid):
+        """任务 qid 的这一步推过没有，并记下。播剧情不改任务状态，不记住会一直播；只记在会话里，重新登录后没播完的会再播。"""
+        q = Q.get(self.s, qid) or {}
+        mark, known = [qid, q.get("completed_step"), q.get("pending_step")], self.s.get(PUSHED) or []
+        if mark not in known:
+            self.s[PUSHED] = [m for m in known if m[0] != qid] + [mark]
+        return mark in known
 
     def _tutorials(self, only=("open", "mark", "finish")):
         """新手教学：该开的开、该完成的完成。返回有没有动。"""
@@ -360,7 +371,7 @@ class Story:
 def play(ctx, ask, *args, tell=True):
     """在请求 ctx 里让剧情引擎做一件事（ask 是 Story 的方法名），成功就写回、排好要发的消息；抛 Refused 时 ctx 没动。
     tell：假的时候不发任务和触发器的消息（接下来有整份任务同步），送的东西照发。"""
-    work, now = ctx.work(KEYS, READ), ctx.clock.now().timestamp()
+    work, now = ctx.work((*KEYS, PUSHED), READ), ctx.clock.now().timestamp()
     story = Story(ctx.design, work, Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop")), now,
                   lambda qid: Q.closed(ctx.design, work, qid, now), ctx.legacy["skip_quests"]())
     result = getattr(story, ask)(*args)

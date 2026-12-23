@@ -26,6 +26,7 @@ RULES_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.pat
 TR_STATUS, ON_STEP, STEP_DONE = 1, 2, 3    # QuestTriggerCtype：任务状态 / 当前步骤是 n / 完成到第 n 步、没有当前步骤
 FINISH, ACCEPT, STEP = 1, 2, 3             # QuestTriggerAtype
 TUTORIAL = 32                              # QuestType
+ENTER_CITY = 2                             # world_event._actionTime：1 到了就播剧情，不进城；2 进城
 
 
 def _flat(plays):
@@ -79,7 +80,7 @@ class Links:
             special = [t for t in sorted(set(tids)) if TR.has_conditions(self.design, t)]
             self.by_step[step] = special + own + [t for t in sorted(set(tids)) if t not in special]
         self.spots = {(r["_quest_id"], r["_step_npc_enabled"]) for r in design.table("district_event").values()}
-        self.spots |= {(r["_questID"], r["_stepNpcEnabled"]) for r in design.table("world_event").values()}
+        self.spots |= {(r["_questID"], r["_stepNpcEnabled"]) for r in design.table("world_event").values() if r["_actionTime"] != ENTER_CITY}  # 进城的光点，人已经在城里就点不到
         self.battles = {}                  # 战斗触发器 → {(任务, Ctype, 步)}
         for step, tids in self.by_step.items():
             for tid in tids:
