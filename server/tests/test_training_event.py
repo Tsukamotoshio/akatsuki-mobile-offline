@@ -75,10 +75,10 @@ def no_historic(monkeypatch):
     monkeypatch.setattr(TE, "HISTORIC_BEFORE", "000101010000")
 
 
-def call(session, rid=7, enter=lambda: None, tutorial=lambda: None):
+def call(session, rid=7, enter=lambda: None):
     router = Router()
     N.register(router)
-    ctx = Ctx(FixedClock(NOW), session, design=D, legacy={"training_enter": enter, "training_tutorial": tutorial})
+    ctx = Ctx(FixedClock(NOW), session, design=D, legacy={"training_enter": enter})
     return router.dispatch(ctx, Rpc.make(S_TRAINING_EVENT, u32=[[1]], u64=[[rid]]))
 
 
@@ -95,19 +95,6 @@ def test_sync_route_lets_the_old_code_settle_first_and_sees_what_it_changed():
     s = {"qb_entrance": {"6": 3}}
     [out] = call(s, enter=enter)
     assert json.loads(out.strs[0][0])["entrance"] == {}
-
-
-def test_a_failing_tutorial_trigger_does_not_swallow_the_sync_reply():
-    def broken():
-        raise RuntimeError("教学点火出错")
-    out = call({}, tutorial=broken)
-    assert [o.u32[0] for o in out] == [(17,)]
-
-
-def test_tutorial_runs_after_the_reply_is_queued():
-    ran = []
-    out = call({}, tutorial=lambda: ran.append(1))
-    assert ran == [1] and len(out) == 1
 
 
 def test_sync_execute_and_rush_are_the_taken_over_routes():
@@ -187,7 +174,7 @@ def execute(session, te, calls=None):
     router = Router()
     N.register(router)
     calls = calls if calls is not None else []
-    legacy = {"training_enter": lambda: calls.append("enter"), "training_tutorial": lambda: None,
+    legacy = {"training_enter": lambda: calls.append("enter"),
               "training_prepare": lambda t: calls.append(("prepare", t)), "training_run": lambda t: calls.append(("run", t))}
     ctx = Ctx(FixedClock(NOW), session, design=D, legacy=legacy)
     return router.dispatch(ctx, Rpc.make(S_TRAINING_EVENT, u32=[[2], [te]], u64=[[9]]))
@@ -561,7 +548,7 @@ def test_sync_remembers_what_it_sent_and_new_day_pushes_only_the_difference(hist
     from server.core.events import Events
     router = Router()
     N.register(router)
-    ctx = Ctx(FixedClock(NOW), {}, design=historic, legacy={"training_enter": lambda: None, "training_tutorial": lambda: None})
+    ctx = Ctx(FixedClock(NOW), {}, design=historic, legacy={"training_enter": lambda: None})
     [reply] = router.dispatch(ctx, Rpc.make(S_TRAINING_EVENT, u32=[[1]], u64=[[7]]))
     assert {"10", "11", "12"} <= set(json.loads(reply.strs[0][0])["hidden"])
     ctx.commit()

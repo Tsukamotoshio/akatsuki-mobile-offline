@@ -32,6 +32,7 @@ from .services import dungeon as DG                                   # noqa: E4
 from .services import dungeon_battle as DB                             # noqa: E402
 from .services import quest as QUEST                                  # noqa: E402
 from .services import resume as RS                                    # noqa: E402
+from .services import tutorial as TU                                  # noqa: E402
 from .services.battle import start as BS                              # noqa: E402
 from .services.battle import state as ST                              # noqa: E402
 from .services.battle.turn import END_BATTLE                          # noqa: E402
@@ -42,7 +43,6 @@ log = logging.getLogger(__name__)
 # 会话状态锁（离线只有一个玩家，一把就够）：请求处理（会话层）、旧代码的定时器回调、GM 命令排队执行，
 # 不然定时器改存档时新模块的工作副本会把它覆盖掉（修改丢失），或者两边同时改同一个字典改出半截状态。
 STATE_LOCK = threading.RLock()
-LOGIN_FIXES = []                # 登录后额外要做的存档修正（install_* 按配置加进来；LegacyConn.after_login 依次执行）
 
 
 class _LockedTimer(threading.Timer):
@@ -130,7 +130,7 @@ def start(design, skip_tutorials=False):
     install_story()
     install_quest(design)
     if skip_tutorials:
-        LegacyConn.skip_quests = frozenset(install_tutorial_skip(design))
+        LegacyConn.skip_quests = TU.guides(design)
     GS._backup_save("startup")
     threading.Timer = _LockedTimer                   # 旧代码都按 threading.Timer / 别名.Timer 取，换模块属性就都生效
     threading.Thread(target=_gm_watcher, daemon=True).start()
@@ -165,70 +165,6 @@ def install_energy(design):
     # 上限改按等级算以后，旧存档的 AP 可能高于上限，给旧代码的上限取两者较大的，免得回复反而变少
     E.get_cap = lambda conn: max(N.cap(conn.state, rules, N.ACTION), N.get(conn.state, rules, N.ACTION, time.time()))
     E.sync_payload = lambda conn: N.sync_payload(conn.state, rules, time.time())
-
-
-def install_tutorial_skip(design):
-    """跳过教学引导（配置 skip_tutorials，2026-11-04 用户要求先关掉）。
-    手游的新手教学是一条链：9018 成就 → 9046 鉴定 → 9004 抽卡 → 9047 训练 → 9013 → 9010 编成 → 9035 新人訓練，
-    另有 9050 → 9051、打开依頼面板时的 9021。每一环由服务器执行触发器接续（95461 等，客户端不发；手游表里有这一套，
-    旧实现的 quests.TUTORIAL_CASCADE 就是它）。旧实现照 PC 流程推进，手游上引导会卡住：例如 9046 的鉴定引导指向快捷栏，
-    而快捷栏启动时抛异常（训练活动数据）没建好，引导走不完、遮罩一直在。
-    这里只管这条链上的任务（不是整个 quest type 32：那里面还有剧情子任务和章节标记，提前完成会坏剧情）：
-      - 接取（start / start_tutorial_windowed）时先推 513（客户端 HasQuest 守卫，没接过就丢掉完成消息），紧接着照常
-        complete（完成推送、解锁）；complete 后旧实现照常接续下一环，下一环一接又直接完成，整条链自动走完，
-        后面依赖它的东西照常解锁（9013 → 编成按钮、9010 → 主线 160）；
-      - 旧代码有两处不经过接取、直接把链上任务写成进行中（exam_flags_apply、tutorial_chain_heal，都在任务同步里跑）：
-        跑完后把它们收掉；登录时（客户端同步之前）也收一次。这两种时机只改状态、不推包，接下来的同步会带上。
-    第 5 组按原版做好教学后把配置改成 false 就恢复。"""
-    import quests as Q
-    triggers = design.table("trigger")
-    chain = set(Q.TUTORIAL_CASCADE) | {triggers[t]["_aQuestId"] for ts in Q.TUTORIAL_CASCADE.values() for t in ts} | {9021}
-    start, windowed, heal, exam = Q.start, Q.start_tutorial_windowed, Q.tutorial_chain_heal, Q.exam_flags_apply
-
-    def start_or_finish(conn, qid):
-        if int(qid) not in chain:
-            return start(conn, qid)
-        if Q.done(conn, qid):
-            return False
-        Q._push_quest(conn, 513, int(qid))
-        return Q.complete(conn, int(qid))
-
-    def windowed_or_finish(conn, qid, tag=""):
-        return start_or_finish(conn, qid) if int(qid) in chain else windowed(conn, qid, tag)
-
-    def finish_quietly(conn):
-        """进行中的链上任务完成掉；上一环已完成、下一环还没接的（老存档、或以前关过接续）补接，接上即完成。不推包。"""
-        if getattr(conn, "silent", False):           # 嵌套（complete → 任务同步 → 又走到这里）：外层已经在收
-            return
-        before = {qid for qid in chain if Q.done(conn, qid)}
-        conn.push, conn.silent = lambda *a, **k: None, True
-        try:
-            for qid in sorted(chain):
-                if Q.started(conn, qid):
-                    Q.complete(conn, qid)            # complete 里会接续下一环
-            for prev in Q.TUTORIAL_CASCADE:
-                if Q.done(conn, prev):
-                    Q.tutorial_cascade(conn, prev)
-        finally:
-            del conn.push, conn.silent               # 恢复类上的
-        finished = sorted({qid for qid in chain if Q.done(conn, qid)} - before)
-        if finished:
-            log.info("跳过教学：完成教学任务 %s", finished)
-
-    def heal_then_finish(conn):
-        changed = heal(conn)
-        finish_quietly(conn)
-        return changed
-
-    def exam_then_finish(conn, push=True):
-        got = exam(conn, push=push)
-        finish_quietly(conn)
-        return got
-
-    Q.start, Q.start_tutorial_windowed = start_or_finish, windowed_or_finish
-    Q.tutorial_chain_heal, Q.exam_flags_apply = heal_then_finish, exam_then_finish
-    LOGIN_FIXES.append(finish_quietly)
-    return chain
 
 
 def install_rewards():
@@ -893,7 +829,7 @@ def install_story():
 
 
 def install_quest(design):
-    """旧实现里改任务、执行触发器的地方（训练关、无限之塔、教学接续、战斗收尾）换成交给剧情引擎（services/story）。要装在 install_tutorial_skip 之前。"""
+    """旧实现里改任务、执行触发器的地方（训练关、无限之塔、战斗收尾）换成交给剧情引擎（services/story）。"""
     import battle as B
     import design as D
     import handlers as H
@@ -923,6 +859,7 @@ def install_quest(design):
 
     Q.start, Q.complete, Q.on_enemy_killed, Q.after_story_battle = start, complete, killed, won
     Q.daily_quests_rollover = lambda conn: 0          # 换日由 modules/quest 管
+    Q.exam_flags_apply = Q.tutorial_chain_heal = Q._heal_9016 = Q._heal_9017 = lambda conn, push=True: False          # 教学由 services/tutorial 管
     Q.set_step = lambda conn, qid, n: conn.story("force_step", int(qid), int(n))
     D.exec_trigger = D.fire_trigger = D.fire_scene = fire
     B._post_battle_delay = lambda tid: STORY_DELAY
@@ -945,6 +882,7 @@ def _send_to_city(conn):
 
 
 STORY_DELAY = 1.5                                    # 秒。客户端收到战斗结算之后切回街区要一会儿，剧情晚一点发
+GACHA_DELAY = 20                                     # 秒。抽卡之后隔这么久才开下一个教学：翻卡动画约 10 秒，指引在抽到的角色那一页上开会挡住「確認」
 
 
 def install_retreat():
@@ -1254,15 +1192,10 @@ def install_role(design):
     from .net.frame import MSG_RPC
     from .net.rpc import Rpc, encode_rpcs
 
-    def quiet(conn):
-        return conn.silent                           # 跳过教学时的静默段（finish_quietly）：不推
-
     def send(conn, msgs):
         conn.out([(MSG_RPC, encode_rpcs([Rpc.make(index, u32=u32, strs=strs)])) for index, u32, strs in msgs])
 
     def push(conn):
-        if quiet(conn):
-            return
         teams, msgs = role.sync_messages(design, conn.state, conn.providers())
         if teams != conn.state.get("teams"):
             conn.state["teams"] = teams
@@ -1271,13 +1204,12 @@ def install_role(design):
 
     def push_update(conn, uids, source=role.NORMAL):
         msg = role.update_message(design, conn.state, uids, source, getattr(conn, "_role_extra", None))
-        if msg and not quiet(conn):
+        if msg:
             send(conn, [msg])
         return msg is not None
 
     def notify_full(conn):
-        if not quiet(conn):
-            send(conn, [role.full_message()])
+        send(conn, [role.full_message()])
 
     def grant_role(conn, role_id, join_team=False, push_level=True):
         rid = int(role_id)
@@ -1329,12 +1261,11 @@ ARRIVALS = [MODULES["exploration"].up[k] for k in ("Sync", "SwitchCity", "Update
 class LegacyConn(GS.Conn):
     design = None                                    # install_role 设（新模块拼同步数据要用）
     snapshot = False                                 # 这条请求处理完就存一份战斗，不等下一个 109
-    silent = False                                   # 只改状态、不推包（finish_quietly）
     quitting = False                                 # 強制終了了，客户端正在重启，旧实现的定时器也别再推
     book_battle = None                               # 旧实现开战时的记账（install_open_battle 设）
     store = None                                     # 登录的账号的 Store（会话层设）
     teller = None                                    # 会话层设的 fn(ask, *args)：剧情引擎做一件事
-    skip_quests = frozenset()                        # 不做的教学任务，接到就完成（install_tutorial_skip）
+    skip_quests = frozenset()                        # 不做的教学任务，接到就完成（配置 skip_tutorials）
     opener = None                                    # 会话层设的 fn(spec, side) → 开成没有：重写的战斗开场
 
     def __init__(self, addr, out):
@@ -1400,7 +1331,6 @@ class LegacyConn(GS.Conn):
             "airship_counts": self._airship_counts,
             "expedition_done": self._expedition_done,
             "training_enter": self._training_enter,
-            "training_tutorial": self._training_tutorial,
             "training_prepare": self._training_prepare,
             "training_run": self._training_run,
             "training_rushed": self._training_rushed,
@@ -1457,46 +1387,39 @@ class LegacyConn(GS.Conn):
             self._dungeon_mirror(None)
 
     def story(self, ask, *args):
-        """剧情引擎做一件事。不推包的时候（finish_quietly）只改状态。"""
-        return self.teller(ask, *args, tell=not self.silent)
+        """剧情引擎做一件事。"""
+        return self.teller(ask, *args)
 
-    def story_later(self):
-        """过一会儿看看有没有步骤的条件满足了（打够了魔兽、拿到了东西）：客户端回到街区以后才播得了剧情。"""
+    gacha_timer = None
+
+    def story_later(self, delay=STORY_DELAY):
+        """过一会儿看看有没有步骤的条件满足了（打够了魔兽、拿到了东西）、有没有教学该开：客户端回到街区以后才播得了剧情。"""
         def settle():
             busy = self.state.get("in_battle") or self.state.get(DG.RUN) or self.state.get("story_battle_clearing")
             if self in GS.ACTIVE_CONNS and self.store is not None and not self.quitting and not busy:       # 断线了的下次登录再说
                 self.story("refresh")
-        timer = threading.Timer(STORY_DELAY, settle)
+        timer = threading.Timer(delay, settle)
         timer.daemon = True
         timer.start()
+        return timer
 
     def _quest_heal(self):
-        """任务同步之前旧实现做的整理：教学接续（5d 迁走）。"""
-        import quests as Q
-        for fix in (lambda conn: Q.exam_flags_apply(conn, push=False), Q.tutorial_chain_heal, Q._heal_9016, Q._heal_9017):
-            try:
-                fix(self)
-            except Exception:
-                log.exception("任务同步前的整理出错")
+        """任务同步之前按进度补成就。"""
         self._achv(("sync_level", True), ("sync_tutorial", True), ("sync_progress", True))
 
     def _quests_finished(self, qids):
-        """任务完成之后旧实现管的连带：成就、扭蛋解锁、教学接续。"""
+        """任务完成之后旧实现管的连带：成就、扭蛋解锁。"""
         import achv
         import handlers as H
         import quests as Q
         for qid in qids:
-            hooks = [lambda: H.push_gacha_unlocks(self, qid), lambda: Q.tutorial_cascade(self, qid)]
+            hooks = [lambda: H.push_gacha_unlocks(self, qid)]
             if self.design.row("quest", qid)["_type"] == QUEST.DAILY:
                 hooks.append(lambda: achv.on_daily_quest(self))
             if qid in Q.QUEST_ACHV:
                 hooks.append(lambda: achv.grant(self, [Q.QUEST_ACHV[qid]]))
             if qid == Q.Q101:                                             # 序章剧情播完：客户端没有可以回的场景，要送进城
                 hooks.append(lambda: threading.Timer(STORY_DELAY, _send_to_city, (self,)).start())
-            if qid == Q.Q102:
-                hooks.append(lambda: Q.exam_flags_apply(self, push=True))
-            if qid == 201:
-                hooks.append(lambda: Q._heal_9016(self))
             for hook in hooks:
                 try:
                     hook()
@@ -1558,11 +1481,6 @@ class LegacyConn(GS.Conn):
                 log.exception("扫荡 %s 的成就计数失败", te)
         self._achv(("bump", "cum_rush", times))
         Q.persist(self)
-
-    def _training_tutorial(self):
-        """面板打开后战斗训练教学（9021 选关）的点火；幂等，条件没到自己跳过。"""
-        import quests as Q
-        Q.quickbattle_tutorial_open(self)
 
     def _training_prepare(self, te):
         """进训练关（Execute）之后旧实现要做的、必须赶在应答之前的：接这一关的任务（客户端要先认识它，之后的完成推送才不会被丢），记下进行中的是哪一关。"""
@@ -1964,8 +1882,7 @@ class LegacyConn(GS.Conn):
         Q.persist(self)
 
     def _gacha_drawn(self, rolled):
-        """抽卡之后旧实现管的计数：新人訓練「支援でキャラクターゲット」（抽到的角色数）、「ガチャでみっしぃ」、角色稀有度成就同步；
-        抽卡教学 9017 还在进行中时补推 95172 / 95179（原版是客户端抽完后自己上报，老客户端不报会让引导遮罩挂死，旧实现实机考证）。"""
+        """抽卡之后旧实现管的计数：新人訓練「支援でキャラクターゲット」（抽到的角色数）、「ガチャでみっしぃ」、角色稀有度成就同步。抽卡教学看的也是这里。"""
         import achv as A
         import design as D
         import quests as Q
@@ -1977,16 +1894,11 @@ class LegacyConn(GS.Conn):
             A.sync_progress(self)
         except Exception:
             log.exception("抽卡的成就计数失败")
-        try:
-            quest = (self.state.get("quests") or {}).get("9017") or {}
-            if int(quest.get("status") or 0) == 3:
-                if int(quest.get("pending_step") or 0) == 1:
-                    D.exec_trigger(self, 95172, fired_by="server")
-                if int(((self.state.get("quests") or {}).get("9017") or {}).get("status") or 0) == 3:
-                    D.exec_trigger(self, 95179, fired_by="server")
-        except Exception:
-            log.exception("抽卡教学 9017 补推失败")
         Q.persist(self)
+        self.story("happened", "event", "gacha")
+        if self.gacha_timer:                         # 接着又抽了：从这一次重新算
+            self.gacha_timer.cancel()
+        self.gacha_timer = self.story_later(GACHA_DELAY)
 
     def _ap_bought(self):
         """BC 买 AP 之后旧实现管的成就计数：日常「APチャージ 1 回」（登录同步的 264 查询不算）。"""
@@ -2292,8 +2204,7 @@ class LegacyConn(GS.Conn):
         import training as T
         self.logged_in = True
         self.resuming = RS.wanted(self.state, self.state.get(DG.RUN))
-        for fix in (T.backfill_stars, BS.backfill, BS.migrate_book_ids, PD.heal_stale_role_state, PD.heal_role_ownership,
-                    *LOGIN_FIXES):
+        for fix in (T.backfill_stars, BS.backfill, BS.migrate_book_ids, PD.heal_stale_role_state, PD.heal_role_ownership):
             try:
                 fix(self)
             except Exception:

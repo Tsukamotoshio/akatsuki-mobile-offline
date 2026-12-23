@@ -8,7 +8,7 @@
   - 同一个检查触发器一次请求只执行一次。训练关的任务（_type 33）完成由关卡结算决定，不看检查触发器。
   - 剧情固定加入的角色不查角色栏；礼盒里的物品包满了也照给（任务奖励只有这一次机会，自定）。
   - 客户端能随便发、没有条件又给东西的触发器（剧情里送的物品，重播也会再发）只给一次，自定。
-  - skip：不做的教学任务，接到就当场完成。
+  - 新手教学（tutorial）：别的都做完之后看有没有该开、该完成的。skip：不做的教学，接到就当场完成。
 """
 import json
 
@@ -21,6 +21,7 @@ from . import quest as Q
 from . import role_instances as RI
 from . import story_link as SL
 from . import trigger as TR
+from . import tutorial as TU
 from .mall import View as MallView
 from .rewards import Rewards
 
@@ -77,6 +78,7 @@ class Story:
         self.new_roles, self.gave_roles = [], False
         self.finished = []                                  # 这次完成的任务
         self.checked = set()
+        self.opened, self.seen = set(), []                  # 这次请求里开过的教学、教学要看的事
 
     # ---- 入口
     def accept(self, qid):
@@ -88,6 +90,8 @@ class Story:
         self._settle()
 
     def abort(self, qid):
+        if qid in TU.guides(self.design):                   # 放弃了马上又会开，练习用品会一直送
+            raise Q.Refused(Q.ABORT_ERROR)
         self._events(Q.abort(self.s, qid))
         self._settle()
 
@@ -102,8 +106,36 @@ class Story:
             if any(str(g).split(":")[0] == str(tid) for g in given):                    # 旧实现记的是 "触发器:礼盒"
                 return self.send(C_TRIGGER, [[TRIGGERED], [1, tid]])
             given.append(tid)
-        self.fire(tid)
+        self.seen.append(("trigger", tid))
+        starts = TU.started_by(self.design, tid)
+        if starts and not Q.get(self.s, starts):
+            self._open(starts)
+        else:
+            self.fire(tid)
+        again = TU.restart_trigger(self.design, tid)
+        if again:
+            self.fire(again)
         self._settle()
+
+    def skip_tutorials(self, tids):
+        """客户端的「Skip」：触发器 tids 说到的教学都做完。"""
+        for qid in TU.named_by(self.design, tids):
+            if not Q.get(self.s, qid):
+                self._open(qid)                             # 还没轮到的也照开：要发的东西照发；客户端没接过的任务收到完成会丢掉
+            self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
+        self._settle()
+
+    def happened(self, what, value):
+        """教学要看的事（抽了卡）。只完成等着它的教学，下一个等客户端的画面走开了再开（refresh）。"""
+        self.seen.append((what, value))
+        self._tutorials(("finish",))
+
+    def tutorials(self):
+        """登录时补上该开的教学（旧存档、换了设置）。"""
+        for qid in sorted(self.skip):                       # 换设置之前开着的
+            if Q.get(self.s, qid):
+                self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
+        self._tutorials()
 
     def click(self, qid):
         """点了任务的光点。返回有没有事发生。"""
@@ -233,8 +265,27 @@ class Story:
                     self._events(Q.abort_by_trigger(self.s, value))
                 else:
                     self._do(value, [(what, value)])
-            if not changes:
+            if not changes and not self._tutorials():
                 return
+
+    def _tutorials(self, only=("open", "mark", "finish")):
+        """新手教学：该开的开、该完成的完成。返回有没有动。"""
+        moved = False
+        while found := TU.due(self.design, self.s, self.opened, self.seen, only):
+            moved, (what, qid) = True, found
+            if what == "open":
+                self._open(qid)
+                continue
+            if what == "mark":
+                self._events(Q.start_by_trigger(self.design, self.s, qid))
+            self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
+        return moved
+
+    def _open(self, qid):
+        """开一个教学，连同练习要用的东西。"""
+        self.opened.add(qid)
+        for tid in TU.opening(self.design, qid):
+            self.fire(tid)
 
     # ---- 各种动作（trigger.SERVER_ACTIONS 的组）
     def _currency(self, kind, amount):
@@ -308,7 +359,7 @@ class Story:
 
 def play(ctx, ask, *args, tell=True):
     """在请求 ctx 里让剧情引擎做一件事（ask 是 Story 的方法名），成功就写回、排好要发的消息；抛 Refused 时 ctx 没动。
-    tell：假的时候不发消息（接下来有整份同步）。"""
+    tell：假的时候不发任务和触发器的消息（接下来有整份任务同步），送的东西照发。"""
     work, now = ctx.work(KEYS, READ), ctx.clock.now().timestamp()
     story = Story(ctx.design, work, Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop")), now,
                   lambda qid: Q.closed(ctx.design, work, qid, now), ctx.legacy["skip_quests"]())
@@ -320,8 +371,9 @@ def play(ctx, ask, *args, tell=True):
         ctx.defer(lambda: ctx.legacy["roles_sync"](None))       # 剧情加入的角色会编进队伍：提交之后才读得到新队伍
         ctx.defer(ctx.legacy["level_messages"])
         ctx.defer(lambda: ctx.legacy["roles_got"](story.new_roles) or [])
-    for index, u32, u64, s32, strs in story.out if tell else ():
-        ctx.send(index, u32=u32, u64=u64, s32=s32, strs=strs)
+    for index, u32, u64, s32, strs in story.out:
+        if tell or index not in (C_QUEST, C_TRIGGER):
+            ctx.send(index, u32=u32, u64=u64, s32=s32, strs=strs)
     if story.exp:
         ctx.after_send(lambda: ctx.legacy["player_exp"](story.exp))
     if story.finished:

@@ -88,6 +88,7 @@ NO_REPLY = {
     "star_stone/1": "失败时推的是请求里那颗星石的当前状态；星石不存在就没有可推的（客户端发的都是自己列表里的 uid）",
     "star_stone/2": "同上", "star_stone/3": "同上",
     "star_plate/1": "同上（星盘）", "star_plate/2": "同上（星盘）",
+    "trigger/257": "新手教学的 Skip：应答就是各教学完成的消息，没有说到教学的什么都不做",
     "dungeon/22": "BEGIN_TRIGGER 只是告诉服务器楼层建好了，原版没有应答；没有进行中的一局什么都不扣",
     "guild/306": "没有公会时不回（客户端登录后不看有没有公会就问，回错误会弹窗）", "guild/307": "同上",
     "exploration/144": "断线续玩的选择：放弃没有应答；继续时没有可续的，由旧实现重发一次探索同步（这里是替身，看不到）",
@@ -137,8 +138,9 @@ def check(per_route, part, parts):
         save = json.load(f)
     router = Router()
     register_all(router)
-    # 先做一次角色同步：它会按现有角色整理编成（去掉已经不在的实例），这是存档本身的整理，不算乱填请求改的
-    router.dispatch(Ctx(SystemClock(), save, design=design, legacy=Providers()), Rpc.make(MODULES["role"].up_index, u32=[[257], []], strs=[[]]))
+    # 先做一次登录时的角色同步和任务同步：按现有角色整理编成（去掉已经不在的实例）、补上该开的教学，这是存档本身的整理，不算乱填请求改的
+    for module, cmd in (("role", 257), ("quest", 256)):
+        router.dispatch(Ctx(SystemClock(), save, design=design, legacy=Providers()), Rpc.make(MODULES[module].up_index, u32=[[cmd], []], strs=[[]]))
     blob = pickle.dumps(save)                                       # 每个请求还原一份，比深拷贝快
     buckets = {m.up_index: m.bucket for m in MODULES.values()}
     names = {m.up_index: n for n, m in MODULES.items()}

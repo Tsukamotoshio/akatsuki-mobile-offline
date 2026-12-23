@@ -13,8 +13,7 @@ Execute：按客户端的规则校验（services/training_event.startable），�
 Rush [关卡, 回数]：扫荡，规则和应答见 services/training_event.rush；应答 20 [错误码, 关卡, 总分队经验, 现在的进入次数, 购买次数]，strs[0] 是 GiftBoxResultInfo 的 JSON
 {"currency": {...}, "item": {...}, "role": {...}}（反汇编 HandleRushReplyCmd：整数读到下标 4，写进 entrance 和 purchase；三个键都要有，缺了客户端报告界面空引用）；
 分队经验、成就计数（戦闘訓練 3471 系 / 週間 9212）在旧代码里（provider training_rushed，应答之后 ctx.defer）。
-Sync：进面板要先做旧实现一直在这里做的几件事：结算上一场战斗挂起的奖励、每日次数复位（provider training_enter，应答要看到它们改完的状态），
-应答之后点火战斗训练教学（provider training_tutorial，用 ctx.defer：它出错只记日志，不能让同步没有应答、面板转圈）。
+Sync：进面板要先做旧实现一直在这里做的几件事：结算上一场战斗挂起的奖励、每日次数复位（provider training_enter，应答要看到它们改完的状态）。
 training_cleared：战斗关由桥记（legacy_bridge.install_training，胜利收尾时），宝箱关由 Execute 里的 TE.open_chest 记。
 """
 import json
@@ -65,11 +64,6 @@ def register(router):
         ctx.put(SENT_KEY, sorted(hidden))
         ctx.send(C_TRAINING_EVENT, u32=[[M.down["Sync"]], [0, TE.panel_seconds(now)]], u64=[[rid]],
                  strs=[[json.dumps(TE.sync_data(work, hidden), separators=(",", ":"))]])
-
-        def tutorial():
-            ctx.legacy["training_tutorial"]()
-            return []
-        ctx.defer(tutorial)
 
     @router.route(S_TRAINING_EVENT, M.up["Rush"])
     def rush(ctx, rpc):

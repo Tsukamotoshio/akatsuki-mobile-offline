@@ -9,7 +9,7 @@ DEFAULT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 DEFAULTS = {
     "bind": "127.0.0.1",      # 真机连局域网时改成 0.0.0.0
     "port": 22710,            # local_server.py 下发给客户端的游戏服端口要和它一致
-    "skip_tutorials": True,   # 跳过教学引导（新手教学任务一接就直接完成）；第 5 组按原版做好教学后改成 false
+    "skip_tutorials": False,  # 跳过教学引导（新手教学任务一开就直接完成，送的东西照送）
     "admin_port": 22711,      # 管理页（选开放哪些历史卡池）的端口，只听 127.0.0.1；0 = 不开
     # 以下三项只有 run_servers.py（一键启动 / 开机常驻）用，路径相对 tools/jp_mobile
     "game_host": "10.0.2.2",  # 下发给客户端的电脑地址（模拟器里是 10.0.2.2；真机填电脑的局域网地址，同时把 bind 改成 0.0.0.0）

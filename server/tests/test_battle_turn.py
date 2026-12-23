@@ -700,9 +700,9 @@ def test_settlement_writes_the_ledgers_back_and_holds_only_the_end_message(monke
         u["hp"] = 0 if u["side"] == S.ENEMY else u["hp"]
     fight["turns"] = 6
     conn, sent = bridge(monkeypatch, {}, end_battle)
-    conn.teller = lambda ask, *args, tell: told.append(tell)
+    conn.teller = lambda ask, *args: told.append(ask)
     assert conn._battle_over(fight) == ["true"] and [index for index, _ in sent] == [5] and "push" not in vars(conn)
-    assert told == [True]                                                                          # 结算时剧情引擎的消息照发
+    assert told == ["refresh"]                                                                          # 结算时剧情引擎的消息照发
     everyone = [u for _, u in sorted(BS.members(fight).items())]
     assert conn.state["role_hp"] == [u["hp"] for u in everyone] and conn.state["cp"] == {i: u["cp"] for i, u in enumerate(everyone)}
     assert conn.state["mob_hp"] == [u["hp"] for u in fight["units"].values() if u["side"] == S.ENEMY]

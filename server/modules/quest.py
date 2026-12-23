@@ -36,13 +36,17 @@ def new_day(ctx, day, previous):
 
 def subscribe(events):
     events.on("new_day", new_day)
-    events.on("story", lambda ctx, ask, args, tell: ST.play(ctx, ask, *args, tell=tell))
+    events.on("story", lambda ctx, ask, args: ST.play(ctx, ask, *args))
 
 
 def register(router):
     @router.route(S_QUEST, M.up["Sync"])
     def sync(ctx, rpc):
-        ctx.legacy["quest_heal"]()                          # 旧实现的教学接续（5d 迁走）
+        try:
+            ST.play(ctx, "tutorials", tell=False)
+        except Exception:                                   # 教学开不了不能让玩家拿不到任务
+            log.exception("登录补教学失败")
+        ctx.legacy["quest_heal"]()                          # 按进度补的成就（旧实现）
         book = ctx.state("quests", {})
         if len(marked := Q.marked(book)) > len(book):
             ctx.put("quests", marked)

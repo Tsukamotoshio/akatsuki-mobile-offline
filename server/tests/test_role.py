@@ -213,8 +213,8 @@ def test_unchanged_sync_does_not_dirty_the_save():
     assert g.session["teams"] is before                                     # 内容没变就不写回（也就不落盘）
 
 
-def test_bridge_push_sends_whole_sync_at_once_and_respects_quiet_mode():
-    """旧代码中途重推角色同步（handlers.push_role_sync）：整套同步一次发出、编成有变化就写回并落盘；静默段不推。"""
+def test_bridge_push_sends_whole_sync_at_once():
+    """旧代码中途重推角色同步（handlers.push_role_sync）：整套同步一次发出、编成有变化就写回并落盘。"""
     import pytest
     try:
         from server import legacy_bridge as B
@@ -247,9 +247,6 @@ def test_bridge_push_sends_whole_sync_at_once_and_respects_quiet_mode():
         assert conn.state["teams"] == T(1, 1, [A, E, E, E, E]) and conn.saved == 1
         H.push_role_sync(conn)
         assert conn.saved == 1                                              # 编成没变不落盘
-        conn.silent = True                                                  # 跳过教学的静默段
-        H.push_role_sync(conn)
-        assert len(conn.sent) == 2
     finally:
         H.push_role_sync, Q.persist = old_push, old_persist
 

@@ -101,10 +101,10 @@ class Session:
             ctx.emit("battle_open", spec=spec, side=side)
         return self._run(battle_open)
 
-    def story(self, ask, *args, tell=True):
+    def story(self, ask, *args):
         """剧情引擎做一件事，单独一个事务（见 core/events 的 story）。返回成没成功。"""
         def story(ctx):
-            ctx.emit("story", ask=ask, args=args, tell=tell)
+            ctx.emit("story", ask=ask, args=args)
         return self._run(story)
 
     def _refuse(self, errno):
