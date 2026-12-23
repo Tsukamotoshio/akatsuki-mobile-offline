@@ -247,3 +247,14 @@ def test_after_story_quests_open_once_the_main_story_is_over():
     assert Q.closed(Rows(), {}, 48081, now)
     s = {"quests": {"932": {"status": TR.COMPLETED}}}
     assert not Q.closed(Rows(), s, 48081, now) and Q.closed(Rows(), s, 5, now) and len(Q.date_overrides(Rows(), s["quests"])) == 8
+
+
+def test_open_cities_are_sent_again_only_when_a_quest_moved():
+    s, sent = {}, []
+    again = {"exploration_sync": lambda: sent.append(1)}
+    play(s, "accept", 1, **again)
+    assert sent == [1]
+    play(s, "click", 1, **again)                                   # 只播剧情
+    assert sent == [1]
+    play(s, "client_trigger", 11, **again)                         # 到了下一步
+    assert sent == [1, 1]

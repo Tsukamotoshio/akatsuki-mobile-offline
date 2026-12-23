@@ -23,16 +23,15 @@ import game_server as GS                                              # noqa: E4
 from . import legacy_resume as LR                                     # noqa: E402
 from . import rewrite as RW                                           # noqa: E402
 from .core.dispatch import command                                   # noqa: E402
-from .ids import C_ARENA, C_BATTLE, C_CONQUERING, S_EXPLORATION            # noqa: E402
+from .ids import C_ARENA, C_BATTLE, C_CONQUERING, C_EXPLORATION, S_EXPLORATION   # noqa: E402
 from .proto import MODULES                                           # noqa: E402
 from .services import level as LV                                      # noqa: E402
 from .services.craft import apply_extra                               # noqa: E402
+from .services import cities as CT                                    # noqa: E402
 from .services import dungeon as DG                                   # noqa: E402
 from .services import dungeon_battle as DB                             # noqa: E402
 from .services import quest as QUEST                                  # noqa: E402
 from .services import resume as RS                                    # noqa: E402
-from .services import story as STORY                                  # noqa: E402
-from .services import trigger as TR                                   # noqa: E402
 from .services.battle import start as BS                              # noqa: E402
 from .services.battle import state as ST                              # noqa: E402
 from .services.battle.turn import END_BATTLE                          # noqa: E402
@@ -929,7 +928,7 @@ def install_quest(design):
     B._post_battle_delay = lambda tid: STORY_DELAY
     to_city = B._should_push_switchcity
     B._should_push_switchcity = lambda conn: not conn.state.get("battle_won") and to_city(conn)        # 序章打赢后接着播剧情，播完（任务 101 完成）才进城
-    end, sync = B.push_end_reward, H.send_exploration_sync
+    end = B.push_end_reward
 
     def push_end_reward(conn):
         out = end(conn)
@@ -937,7 +936,7 @@ def install_quest(design):
         return out
 
     B.push_end_reward = push_end_reward
-    H.send_exploration_sync = lambda conn, quests=None: sync(conn, quests=conn.open_quests())       # 能接的和进行中的任务所在的城市要能去
+    H.send_exploration_sync = lambda conn, quests=None: conn._exploration_sync()
 
 
 def _send_to_city(conn):
@@ -1413,6 +1412,7 @@ class LegacyConn(GS.Conn):
             "resume_battle": self._resume_battle,
             "team_condition": lambda: LR.condition(self),
             "exploration_sync": self._exploration_sync,
+            "liberl_entered": self._liberl_entered,
             "skip_quests": lambda: self.skip_quests,
             "quest_heal": self._quest_heal,
             "quests_finished": self._quests_finished,
@@ -1470,15 +1470,6 @@ class LegacyConn(GS.Conn):
         timer.daemon = True
         timer.start()
 
-    def open_quests(self):
-        """{任务: {"status", "pending_step"}}，能接的主线 / 支线 / 每日，和进行中的。"""
-        view = STORY.View(self.state, lambda: 0, lambda qid: QUEST.closed(self.design, self.state, qid, time.time()))
-        out = {k: q for k, q in (self.state.get("quests") or {}).items() if q.get("status") == QUEST.PENDING}
-        for qid, row in self.design.table("quest").items():
-            if row["_type"] in QUEST.BOARD and str(qid) not in (self.state.get("quests") or {}) and TR.quest_status(self.design, view, qid) == QUEST.STARTABLE:
-                out[str(qid)] = {"status": QUEST.STARTABLE}
-        return out
-
     def _quest_heal(self):
         """任务同步之前旧实现做的整理：教学接续（5d 迁走）。"""
         import quests as Q
@@ -1490,7 +1481,7 @@ class LegacyConn(GS.Conn):
         self._achv(("sync_level", True), ("sync_tutorial", True), ("sync_progress", True))
 
     def _quests_finished(self, qids):
-        """任务完成之后旧实现管的连带：成就、扭蛋解锁、教学接续；任务变了，能去的城市也重算。"""
+        """任务完成之后旧实现管的连带：成就、扭蛋解锁、教学接续。"""
         import achv
         import handlers as H
         import quests as Q
@@ -1517,7 +1508,6 @@ class LegacyConn(GS.Conn):
             except Exception:
                 log.exception("新人訓練成就出错")
             Q.persist(self)
-        self._exploration_sync()
 
     def _story_battle(self, tid):
         """剧情触发器开战：等客户端收到触发器应答、收掉剧情再开。"""
@@ -1534,8 +1524,9 @@ class LegacyConn(GS.Conn):
         return shops.event_shop_trigger(event)
 
     def _exploration_sync(self):
-        import handlers as H
-        H.send_exploration_sync(self)
+        import resume_state
+        u32, strs = CT.sync(self.design, self.state, time.time(), resume_state.should_reconnect(self))
+        self.push(C_EXPLORATION, uint32=u32, strings=strs)
 
     def _training_enter(self):
         """打开训练活动面板（同步）时旧实现先做的事：结算上一场战斗挂起的奖励和任务、每日次数复位（落盘）。"""
@@ -2114,6 +2105,11 @@ class LegacyConn(GS.Conn):
     def _team_power(self):
         import achv
         return achv._team_power(self)
+
+    def _liberl_entered(self):
+        import quests as Q
+        self._achv(("on_move_continent",))
+        Q.persist(self)
 
     def _guild_progress(self, level, techs, exp=0, tech_exp=0):
         """公会的成就：等级、几项技术到几级记历来最高的，投资的经验累加。没有变化就不动。"""

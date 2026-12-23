@@ -313,6 +313,7 @@ def play(ctx, ask, *args, tell=True):
     story = Story(ctx.design, work, Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop")), now,
                   lambda qid: Q.closed(ctx.design, work, qid, now), ctx.legacy["skip_quests"]())
     result = getattr(story, ask)(*args)
+    moved = work.get("quests") != ctx.state("quests")
     ctx.put_work(work)
     if story.gave_roles:
         ctx.put("_orbment_dirty", True)
@@ -323,8 +324,10 @@ def play(ctx, ask, *args, tell=True):
         ctx.send(index, u32=u32, u64=u64, s32=s32, strs=strs)
     if story.exp:
         ctx.after_send(lambda: ctx.legacy["player_exp"](story.exp))
-    if story.finished or ask in ("accept", "abort"):
+    if story.finished:
         ctx.after_send(lambda: ctx.legacy["quests_finished"](story.finished))
+    if moved or story.exp:                                  # 任务走到新的地方、升级后能接的任务变了：能去的城市重发一次
+        ctx.after_send(lambda: ctx.legacy["exploration_sync"]())
     if story.battle:
         ctx.after_send(lambda: ctx.legacy["story_battle"](story.battle))
     return result
