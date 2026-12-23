@@ -57,6 +57,13 @@ def test_levels_cover_the_player_and_every_role_instance(call):
         "role-local-201": (111, 1, 0), "role-local-302": (111, 40, 7), "role-local-201#1": (111, 5, 3)}      # 超过上限的钳住
 
 
+def test_squad_level_update_carries_the_extra_number():
+    """手游客户端多读 u32[1][0]，没有就抛越界、顶栏不刷新。"""
+    index, u32, strs = LV.player_update({"player_lv": 6, "player_xp": 440})
+    assert index == C_LEVEL and u32 == [[513], [0]]
+    assert json.loads(strs[0][0]) == {"id": 1, "type": 1, "uid": LV.PLAYER_UID, "lv": 6, "xp": 440}
+
+
 def test_friend_lists_are_empty_and_nobody_is_found(call):
     for cmd, reply, strs in ((273, 529, [[], []]), (274, 530, [[], []]), (342, 593, [["NIL"], []]), (338, 65535, [["139"], []])):
         out, = call(S_FRIEND, [[cmd], []], [["ティオ"]])

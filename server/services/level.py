@@ -8,15 +8,27 @@ from ..ids import C_LEVEL
 from ..proto import MODULES
 from .role_data import RoleData, instances
 
-SYNC = MODULES["level"].down["Sync"]
+SYNC, UPDATE = (MODULES["level"].down[n] for n in ("Sync", "Update"))
 PLAYER, BRACER, ROLE = 1, 16, 32                       # LevelType
 PLAYER_UID, BRACER_UID = "d1e613d6-ae76-4002-8429-f3c188a936a8", "7a7bad35-be9d-4980-b98b-77779d83cd94"
 PLAYER_ROW, BRACER_ROW = 1, 3                          # level 表的行
 
 
+def entry(row, kind, uid, lv, xp):
+    return {"id": row, "type": kind, "uid": uid, "lv": lv, "xp": xp}
+
+
+def player(state):
+    return entry(PLAYER_ROW, PLAYER, PLAYER_UID, int(state.get("player_lv") or 1), int(state.get("player_xp") or 0))
+
+
+def player_update(state):
+    """分队等级 / 经验变了：Update 513。手游比 PC 多读 u32[1][0]（角色升了几级，分队用不到，给 0），缺了客户端抛越界、顶栏不刷新。"""
+    return C_LEVEL, [[UPDATE], [0]], [[json.dumps(player(state), separators=(",", ":"))]]
+
+
 def levels(design, state):
-    entry = lambda row, kind, uid, lv, xp: {"id": row, "type": kind, "uid": uid, "lv": lv, "xp": xp}
-    out = {PLAYER_UID: entry(PLAYER_ROW, PLAYER, PLAYER_UID, int(state.get("player_lv") or 1), int(state.get("player_xp") or 0)),
+    out = {PLAYER_UID: player(state),
            BRACER_UID: entry(BRACER_ROW, BRACER, BRACER_UID, 1, 0)}
     roles = RoleData(design)
     for _, uid, rid in instances(state):

@@ -1,15 +1,26 @@
-"""触发器：骨架，还没有路由。现状：旧实现处理。
+"""触发器（PlayerTrigger）：客户端发来「触发器 X 发生了」（剧情播完、按了按钮、条件满足）。条件和动作见 services/trigger，执行见 services/story。
 
-步骤：本地 docs/mobile/07-进度与实施手册.md 的 5b。
-Trigger 256、TutorialSkipTriggers 257。条件（_c<组>…）和动作（_a<组>…）各写成「组名 → 函数」的注册表，
-表现类动作客户端自己做，服务器只做状态类。
-命令号和错误码：proto.MODULES["trigger"]（从客户端枚举生成）。
+上行 256 Trigger：u32 [[256], [触发器]] → 512：u32 [[512], [成没成功, 触发器]]。成功时客户端自己读表做表现类动作（剧情、面板、商店）；
+不成功时，这一行写了 _triggerFailTriggerId 的，客户端自己接着发那一个。两种回法剧情播放器都会收尾，不回就一直停在剧情里。
+257 TutorialSkipTriggers：客户端里没有发它的地方，不接。
 """
+import logging
+
+from ..ids import C_TRIGGER, S_TRIGGER
 from ..proto import MODULES
+from ..services import story as ST
 
 M = MODULES["trigger"]
 SAVE_KEYS = ()
+log = logging.getLogger(__name__)
 
 
 def register(router):
-    pass
+    @router.route(S_TRIGGER, M.up["Trigger"])
+    def trigger(ctx, rpc):
+        tid = rpc.u32[1][0] if len(rpc.u32) > 1 and rpc.u32[1] else 0
+        try:
+            ST.play(ctx, "client_trigger", tid)
+        except ST.Refused as e:
+            log.info("触发器 %s 不执行：%s", tid, e)
+            ctx.send(C_TRIGGER, u32=[[M.down["Trigger"]], [0, tid]])

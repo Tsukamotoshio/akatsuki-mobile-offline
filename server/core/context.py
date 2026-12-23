@@ -104,6 +104,7 @@ class Ctx:
     legacy: dict = field(default_factory=dict)
     events: object = None                            # core.events.Events；测试里可以不给（emit 就什么都不做）
     _work: dict = field(default_factory=dict)
+    later: list = field(default_factory=list)       # 发完以后做的事，见 after_send
 
     def send(self, index, u32=(), u64=(), s32=(), strs=()):
         self.out.append(Rpc.make(index, u32, u64, s32, strs))
@@ -113,6 +114,17 @@ class Ctx:
         在这里拼就能看到这次请求提交后的样子；顺序和别的 send 一样（排在哪就发在哪）。出错只记日志，别的消息照发。
         fn 也可以拿来做提交后的善后（返回空列表）。"""
         self.out.append(_Later(fn))
+
+    def after_send(self, fn):
+        """提交、消息都发出去以后再做 fn()：旧实现的连带自己推包，先推的话会被这次请求里更早算好的旧值盖掉（例：任务奖励之后又加的 BC）。"""
+        self.later.append(fn)
+
+    def run_later(self):
+        for fn in self.later:
+            try:
+                fn()
+            except Exception:
+                log.exception("发完应答之后的连带出错")
 
     def emit(self, name, **data):
         """发事件（见 core/events.py）。订阅者在同一个事务里执行。"""
@@ -136,8 +148,8 @@ class Ctx:
         self._work[key] = value
 
     def work(self, keys, read=()):
-        """取一份工作副本（WorkCopy）：服务在上面算，成功了 put_work 写回，失败丢掉。"""
-        return WorkCopy(self.session, keys, read)
+        """取一份工作副本（WorkCopy）：服务在上面算，成功了 put_work 写回，失败丢掉。这次请求里前面已经改了的，从改过的拷。"""
+        return WorkCopy({**self.session, **self._work}, keys, read)
 
     def put_work(self, work):
         for key, value in work.writable():

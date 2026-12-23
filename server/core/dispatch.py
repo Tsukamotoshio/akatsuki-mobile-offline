@@ -51,9 +51,11 @@ class Router:
             fn(ctx, rpc)
         except GameError as e:
             log.info("%s 失败：%s", fn.__qualname__, e)
+            ctx.later.clear()
             return list(e.replies)
         except Exception:
             log.exception("%s 出错，请求：%r", fn.__qualname__, rpc)
+            ctx.later.clear()
             return []
         ctx.commit()
         return ctx.out

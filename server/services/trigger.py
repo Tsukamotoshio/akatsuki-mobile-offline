@@ -3,6 +3,7 @@
 trigger 表一行 = 若干条件组（列名 _c<组>…）+ 若干动作组（_a<组>…），每组有一个开关列。
 条件照客户端自己的判断写（客户端用它决定按钮显不显示、任务能不能接，服务器的结果要和它一致；
 依据见本地 docs/mobile/07-进度与实施手册.md 第 5 节、附录 A.12）：
+  - 客户端发来条件不满足的触发器时回 0，它自己会接着发 _triggerFailTriggerId（19 行都指向 3001，一条提示）。
   - 一行里所有启用的条件都满足才算满足；没有条件的行恒满足；表里没有的触发器不满足。
   - 比较符（…Cmp 列）：1 ≥、2 <、3 =、4 ≠。
   - Quest：_cQuestCtype 1 看状态（要求「不可接 / 可接」时用 quest_status 算出来的状态，要求别的状态时任务得在存档里）；
@@ -140,15 +141,15 @@ def check(design, tid, view):
     return all(fn(design, row, view) for column, fn in CONDITIONS.values() if row.get(column))
 
 
-def resolve(design, tid, view, from_client=True):
-    """客户端发来触发器 tid 时真正该执行哪一行：返回触发器 id，不能执行返回 None。
-    客户端不能主动发的（_clientTriggerable 为假）拒绝；条件不满足时改成 _triggerFailTriggerId（19 行都指向 3001，一条提示）。"""
-    row = design.row("trigger", tid)
-    if not row or (from_client and not row["_clientTriggerable"]):
-        return None
-    if check(design, tid, view):
-        return tid
-    return row["_triggerFailTriggerId"] or None
+def has_conditions(design, tid):
+    row = design.row("trigger", tid) or {}
+    return any(row.get(column) for column, _ in CONDITIONS.values())
+
+
+def is_silent(design, tid):
+    """触发器 tid 什么都不做（没有这一行，或者一个动作也没开）。"""
+    row = design.row("trigger", tid) or {}
+    return not any(row.get("_a%sEnabled" % name) for name in CLIENT_ACTIONS) and not server_actions(design, tid)
 
 
 def _pairs(ids, vals):

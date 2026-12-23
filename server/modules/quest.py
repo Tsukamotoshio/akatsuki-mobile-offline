@@ -1,14 +1,54 @@
-"""任务：骨架，还没有路由。现状：旧实现处理。
+"""任务（PlayerQuest）：同步、接取、报告、放弃。规则见 services/quest（状态机）和 services/story（剧情引擎，任务和触发器一起跑）。
 
-步骤：本地 docs/mobile/07-进度与实施手册.md 的 5a。
-Sync 256、Start 257、Complete 258、Abort 259 和各步骤推送；存档键 quests 沿用。
-命令号和错误码：proto.MODULES["quest"]（从客户端枚举生成）。
+上行 u32 [[命令], [任务]]：256 Sync、257 Start、258 Complete（「報告」）、259 Abort。
+下行 u32 [[命令], 参数] + strs [字符串…]：
+  512 任务表（DataSegment 分片，{"quests": {任务号: Quest}}）；513 / 514 / 516 / 517 [任务]；528 / 530 [任务, 步]；
+  529 [任务] + [pending_step_data 的 JSON]；544 [任务, 时区, 周期分钟] + [开始, 结束]（覆盖表里的期限，要在 512 之前到，客户端收到 512 就按期限重算列表）；
+  65535 [16 / 17 / 18] 接取 / 报告 / 放弃失败。
+能接的任务客户端自己按表算，512 只发存档里有的。
+没有请求的事（打赢战斗、训练关完成任务……）由旧实现那边发 story 事件进来，在自己的事务里做。
 """
+import json
+import logging
+
+from ..ids import C_QUEST, S_QUEST
 from ..proto import MODULES
+from ..services import quest as Q
+from ..services import story as ST
 
 M = MODULES["quest"]
 SAVE_KEYS = ()
+log = logging.getLogger(__name__)
+
+
+def subscribe(events):
+    events.on("story", lambda ctx, ask, args, tell: ST.play(ctx, ask, *args, tell=tell))
 
 
 def register(router):
-    pass
+    @router.route(S_QUEST, M.up["Sync"])
+    def sync(ctx, rpc):
+        ctx.legacy["quest_heal"]()                          # 旧实现的教学接续和每日重置（5b-3、5d 迁走）
+        book = ctx.state("quests", {})
+        if len(marked := Q.marked(book)) > len(book):
+            ctx.put("quests", marked)
+        for qid, start, end in Q.date_overrides(ctx.design, ctx.state("quests", {})):
+            ctx.send(C_QUEST, u32=[[Q.DATE], [qid, 9, 0]], strs=[[start, end]])
+        ctx.send_segment(C_QUEST, M.down["Sync"], json.dumps(Q.sync_data({"quests": ctx.state("quests", {})}), separators=(",", ":")))
+        ctx.defer(lambda: ctx.legacy["exploration_sync"]() or [])
+
+    def command(name, ask, errno):
+        @router.route(S_QUEST, M.up[name])
+        def run(ctx, rpc):
+            qid = rpc.u32[1][0] if len(rpc.u32) > 1 and rpc.u32[1] else 0
+            try:
+                ST.play(ctx, ask, qid)
+            except (Q.Refused, ST.Refused) as e:
+                log.info("任务 %s %s 没成功：%s", qid, name, e)
+                return ctx.send(C_QUEST, u32=[[M.down["Error"]], [errno]], strs=[[]])
+            log.info("任务 %s：%s", qid, name)
+
+    command("Start", "accept", Q.START_ERROR)
+    command("Complete", "report", Q.COMPLETE_ERROR)
+    command("Abort", "abort", Q.ABORT_ERROR)
+

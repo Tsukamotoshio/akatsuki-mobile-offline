@@ -167,8 +167,8 @@ def fill_all(s, rules, value, now):
 
 
 def level_up(s, rules, now):
-    """分队升级（s["player_lv"] 已经是新等级）：AP 回满到新上限。"""
-    new_cap = cap(s, rules, ACTION)
+    """分队升级（s["player_lv"] 已经是新等级）：AP 回满到新上限，已经超过的不往下压。"""
+    new_cap = max(cap(s, rules, ACTION), get(s, rules, ACTION, now))
     s.setdefault("energies", {})[str(ACTION)] = new_cap
     s.setdefault("energy_cycle", {}).pop(str(ACTION), None)
     return new_cap, [_json(s, rules, ACTION, now)]

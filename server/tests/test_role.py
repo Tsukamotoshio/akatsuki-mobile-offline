@@ -226,6 +226,8 @@ def test_bridge_push_sends_whole_sync_at_once_and_respects_quiet_mode():
     legacy.orbments = '{"orbments":{}}'
 
     class Conn:
+        silent = False
+
         def __init__(self):
             self.state, self.sent, self.saved = {"teams": None}, [], 0
 
@@ -245,7 +247,7 @@ def test_bridge_push_sends_whole_sync_at_once_and_respects_quiet_mode():
         assert conn.state["teams"] == T(1, 1, [A, E, E, E, E]) and conn.saved == 1
         H.push_role_sync(conn)
         assert conn.saved == 1                                              # 编成没变不落盘
-        conn.push = lambda *a, **k: None                                    # 跳过教学的静默段
+        conn.silent = True                                                  # 跳过教学的静默段
         H.push_role_sync(conn)
         assert len(conn.sent) == 2
     finally:

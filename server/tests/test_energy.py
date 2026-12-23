@@ -73,6 +73,8 @@ def test_ap_cap_follows_squad_level():
     s = {"energies": {"1": 12}, "player_lv": 5}
     assert N.cap(s, R, 1) == 58
     assert N.level_up(s, R, T0)[0] == 58 and s["energies"]["1"] == 58
+    s = {"energies": {"1": 101}, "player_lv": 5}
+    assert N.level_up(s, R, T0)[0] == 101                         # 溢出的 AP 不压掉
     s = {"energies": {"1": 101}, "player_lv": 2}                   # 旧实现的上限 100+1：超过上限的照留，不回复
     assert N.get(s, R, 1, T0 + 3600) == 101
     N.fill_all(s, R, None, T0)

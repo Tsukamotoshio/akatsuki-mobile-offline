@@ -143,13 +143,10 @@ def test_comparisons_on_level_item_currency_energy_platform():
     assert not T.check(d, 7, View()) and T.check(d, 8, View())
 
 
-def test_resolve_checks_who_may_fire_and_falls_back():
-    d = Design({1: {}, 2: {"_clientTriggerable": False}, 3: dict(cquest(1, 1, T.COMPLETED), _triggerFailTriggerId=1),
-                4: cquest(1, 1, T.COMPLETED)})
-    v = View()
-    assert T.resolve(d, 1, v) == 1 and T.resolve(d, 2, v) is None and T.resolve(d, 2, v, from_client=False) == 2
-    assert T.resolve(d, 3, v) == 1 and T.resolve(d, 4, v) is None and T.resolve(d, 99, v) is None
-    assert T.resolve(d, 3, View({1: {"status": T.COMPLETED}})) == 3
+def test_silent_and_conditional_rows():
+    d = Design({1: {}, 2: {"_aAvgEnabled": True}, 3: cquest(1, 1, T.COMPLETED), 4: {"_aQuestEnabled": True, "_aQuestAtype": 1, "_aQuestId": 1, "_aQuestStep": 0}})
+    assert [T.is_silent(d, t) for t in (1, 2, 3, 4, 99)] == [True, False, True, False, True]
+    assert [T.has_conditions(d, t) for t in (1, 3, 99)] == [False, True, False]
 
 
 def test_server_actions_put_costs_first_and_leave_client_groups_out():

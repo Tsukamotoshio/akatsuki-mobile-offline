@@ -11,6 +11,7 @@
   - 开始第 n 步：当前步骤 = n。这一步有检查触发器（_stepTriggersOnCheck[n-1]）就等它的条件满足；**没有就当场完成**（completed = n、
     没有当前步骤）。依据：开始一个没有检查触发器的步骤后，表里等它的触发器全是「完成到第 n 步、没有当前步骤」（Ctype 3，640 处），
     没有一处等「当前步骤是 n」（Ctype 2）；最后一步同样（403 处，等的都是 Ctype 3）。有检查触发器的步骤才有人等 Ctype 2。
+  - 检查触发器没写条件的，等服务器自己判断的事（打赢剧情战、点光点，story_link），不在 due_steps 里。
   - 检查触发器满足了（due_steps 找出来）：这一步完成，再执行这个触发器的动作（多是开始下一步、完成任务）。
   - 完成任务：客户端「報告」（Complete 258）要求进行中且所有步骤完成（没有当前步骤、completed ≥ 步数）；
     触发器动作完成（Atype 1）不查步骤。都会把 completed 设成步数，返回奖励触发器（_triggerOnReward）给调用方执行。
@@ -18,12 +19,21 @@
 推送（返回的 events，元组第一项是下行命令号）：(513 Start, 任务)、(514 Complete, 任务)、(516 Abort, 任务)、(517 Reset, 任务)、
   (528 StartStep, 任务, 步)、(530 CompleteStep, 任务, 步)。客户端收到 513 自己把当前步骤设成 1，所以接取不另推 528。
 """
+from datetime import datetime, timedelta, timezone
+
 from . import trigger as TR
 
 NONE, UNSTARTABLE, STARTABLE, PENDING, COMPLETED, FAILED = TR.NONE, TR.UNSTARTABLE, TR.STARTABLE, TR.PENDING, TR.COMPLETED, TR.FAILED
 START, COMPLETE, ABORT, RESET, START_STEP, COMPLETE_STEP = 513, 514, 516, 517, 528, 530
 START_ERROR, COMPLETE_ERROR, ABORT_ERROR = 16, 17, 18
+DATE = 544
 SAVE_KEYS = ("quests",)
+MAIN, SIDE, DAILY = BOARD = 1, 2, 16           # QuestType：任务面板上列的主线、支线、每日
+# アフターストーリー / 未来（活动书）的 8 个任务：表里的期限早就过了，改成一直开着，主线最终话完成后才开（2026-10-18 用户定）
+EXTRA, EXTRA_START, EXTRA_END, EXTRA_AFTER = range(48081, 48089), "202610180600", "205010180600", 932
+EVENT_STEPS = {(657, 4)}                     # 表里没有检查触发器、剧情里却有战斗的步骤：等这场战斗打赢
+
+MARKERS = (42999,)                           # 没有名字、没有触发器会完成的标记，原版由服务器在活动期打上：42999 开大乱闘各章
 
 
 class Refused(Exception):
@@ -33,8 +43,35 @@ class Refused(Exception):
         self.errno = errno
 
 
+def _stamp(text, tz):
+    return datetime.strptime(text, "%Y%m%d%H%M").replace(tzinfo=timezone(timedelta(hours=tz))).timestamp()
+
+
+def date_overrides(design, quests):
+    """和表里不一样的期限：[(任务, 开始, 结束)]。"""
+    if (quests.get(str(EXTRA_AFTER)) or {}).get("status") != COMPLETED:
+        return []
+    return [(q, EXTRA_START, EXTRA_END) for q in EXTRA if design.row("quest", q)]
+
+
+def closed(design, s, qid, now):
+    """任务有期限且现在不在期限内（和客户端 QuestUtil.GetStatusWithoutTriggerCheck 一样）。"""
+    row = design.row("quest", qid)
+    if not row or not row["_expirable"]:
+        return False
+    start, end = row["_dateStart"], row["_dateEnd"]
+    if int(qid) in EXTRA:
+        start, end = next(((a, b) for q, a, b in date_overrides(design, s.get("quests") or {}) if q == int(qid)), (start, end))
+    return not _stamp(start, row["_dateTimeZone"]) <= now <= _stamp(end, row["_dateTimeZone"])
+
+
 def get(s, qid):
     return (s.get("quests") or {}).get(str(qid))
+
+
+def marked(book):
+    """{任务号: Quest} 补上还没打的标记。"""
+    return {**{str(q): {"id": q, "status": COMPLETED, "completed_step": 1, "pending_step": 0, "pending_step_data": {}} for q in MARKERS}, **book}
 
 
 def _book(s):
@@ -73,7 +110,7 @@ def _begin(design, s, qid):
 
 def _settle(design, s, qid, n):
     """第 n 步刚开始：没有检查触发器就当场完成。"""
-    return [] if check_trigger(design, qid, n) else complete_step(s, qid, n)
+    return [] if check_trigger(design, qid, n) or (qid, n) in EVENT_STEPS else complete_step(s, qid, n)
 
 
 def start(design, s, qid, view):
@@ -107,15 +144,27 @@ def complete_step(s, qid, n):
     return [(COMPLETE_STEP, int(qid), n)]
 
 
+def count_kills(s, qid, mobs):
+    """当前步骤的击杀数加上 {怪: 只数}，返回新的 pending_step_data（529 UpdateStep 的内容）。"""
+    data = dict(get(s, qid).get("pending_step_data") or {})
+    killed = dict(data.get("killed_mobs") or {})
+    for mob, count in mobs.items():
+        killed[str(mob)] = int(killed.get(str(mob)) or 0) + count
+    data["killed_mobs"] = killed
+    _put(s, qid, pending_step_data=data)
+    return data
+
+
 def due_steps(design, s, view):
-    """当前步骤的检查触发器已经满足的任务：[(任务, 步, 检查触发器)]。调用方对每一项 complete_step，再执行触发器的动作。"""
+    """当前步骤的检查触发器已经满足的任务：[(任务, 步, 检查触发器)]。调用方对每一项 complete_step，再执行触发器的动作。
+    没有检查触发器的步骤一开始就会完成（_settle），还停在上面的是旧实现存下的，也算（检查触发器给 0）。"""
     out = []
     for key, q in sorted((s.get("quests") or {}).items(), key=lambda kv: int(kv[0])):
         n = q.get("pending_step") or 0
         if q.get("status") != PENDING or not n or not design.row("quest", int(key)):
             continue
         tid = check_trigger(design, int(key), n)
-        if tid and TR.check(design, tid, view):
+        if (TR.has_conditions(design, tid) and TR.check(design, tid, view)) if tid else (int(key), n) not in EVENT_STEPS:
             out.append((int(key), n, tid))
     return out
 

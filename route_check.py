@@ -101,7 +101,7 @@ class Providers(dict):
         super().__init__(
             capacity=lambda: (-750, 800), deployment=lambda: R.DEFAULT_DEPLOY, team=lambda: R.EMPTY_TEAM, craft_data=lambda: {},
             roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY), behavior=lambda uid, rid: 0,
-            achv_progress=lambda: {}, team_power=lambda: 0, role_extra=lambda rid, uid, data: None, orbment_resync=lambda: None,
+            achv_progress=lambda: {}, team_power=lambda: 0, event_shop=lambda event: 0, role_extra=lambda rid, uid, data: None, orbment_resync=lambda: None,
             save_team=lambda raw: None, save_deployment=lambda slots: None)          # 旧实现收不下（真的会校验队员）
 
     def __missing__(self, key):

@@ -175,3 +175,8 @@ def test_refused_calls_leave_the_save_alone():
     with pytest.raises(Q.Refused):
         Q.report(D, s, 2)
     assert s["quests"] == before
+
+
+def test_server_side_markers_are_added_once():
+    book = Q.marked({"101": {"id": 101}})
+    assert book["42999"]["status"] == Q.COMPLETED and book["101"] == {"id": 101} and Q.marked(book) == book

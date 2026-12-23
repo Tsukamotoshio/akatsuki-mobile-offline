@@ -38,6 +38,7 @@ class Session:
         self.addr = writer.get_extra_info("peername")[:2]
         self.legacy = make_legacy(self.addr, self.send)
         self.legacy.opener = self.open_battle
+        self.legacy.teller = self.story
         self._rec = record.Recorder(self.addr) if record.DIR else None
 
     def send(self, msgs):
@@ -91,6 +92,7 @@ class Session:
             return False
         ctx.commit()
         self._send_rpcs(ctx.out)
+        ctx.run_later()
         return True
 
     def open_battle(self, spec, side):
@@ -98,6 +100,12 @@ class Session:
         def battle_open(ctx):
             ctx.emit("battle_open", spec=spec, side=side)
         return self._run(battle_open)
+
+    def story(self, ask, *args, tell=True):
+        """剧情引擎做一件事，单独一个事务（见 core/events 的 story）。返回成没成功。"""
+        def story(ctx):
+            ctx.emit("story", ask=ask, args=args, tell=tell)
+        return self._run(story)
 
     def _refuse(self, errno):
         """登录失败。连接留着让客户端读到应答、自己关（马上断开它会显示成通信错误）。"""
@@ -165,6 +173,8 @@ class Session:
             return
         for r in rpcs:
             if self._router.handles(r, self.legacy.state):
-                self._send_rpcs(self._router.dispatch(self._ctx(), r))
+                ctx = self._ctx()
+                self._send_rpcs(self._router.dispatch(ctx, r))
+                ctx.run_later()
             else:
                 self.legacy.feed(MSG_RPC, encode_rpcs([r]))

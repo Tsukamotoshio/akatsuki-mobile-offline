@@ -54,7 +54,7 @@ def test_chain_only_and_cascades():
         c = Conn({"9018": {"id": 9018, "status": 4, "completed_step": 1},
                   "9046": {"id": 9046, "status": 3, "completed_step": 1}})   # 旧代码直接写成的进行中
         B.LOGIN_FIXES[-1](c)
-        assert Q.done(c, 9010) and c.pushed == [] and "push" not in vars(c)  # 只改状态，不推包
+        assert Q.done(c, 9010) and c.pushed == [] and not {"push", "silent"} & set(vars(c))  # 只改状态，不推包
     finally:
         for n, f in saved.items():
             setattr(Q, n, f)

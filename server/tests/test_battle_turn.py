@@ -694,12 +694,15 @@ def test_settlement_writes_the_ledgers_back_and_holds_only_the_end_message(monke
     def end_battle(conn, win):
         conn.push(C_BATTLE, uint32=[[202], []], sint32=[[]], strings=[["true" if win else "false"]])
         conn.push(5, uint32=[[1]], strings=[[]])
-    fight = World(1).fight
+        conn.story("refresh")
+    fight, told = World(1).fight, []
     for u in fight["units"].values():
         u["hp"] = 0 if u["side"] == S.ENEMY else u["hp"]
     fight["turns"] = 6
     conn, sent = bridge(monkeypatch, {}, end_battle)
+    conn.teller = lambda ask, *args, tell: told.append(tell)
     assert conn._battle_over(fight) == ["true"] and [index for index, _ in sent] == [5] and "push" not in vars(conn)
+    assert told == [True]                                                                          # 结算时剧情引擎的消息照发
     everyone = [u for _, u in sorted(BS.members(fight).items())]
     assert conn.state["role_hp"] == [u["hp"] for u in everyone] and conn.state["cp"] == {i: u["cp"] for i, u in enumerate(everyone)}
     assert conn.state["mob_hp"] == [u["hp"] for u in fight["units"].values() if u["side"] == S.ENEMY]

@@ -50,9 +50,9 @@ def _remove_all(lst, value):
         lst.remove(value)
 
 
-def grant(s, rid, story=False):
+def grant(s, rid, story=False, join=None):
     """发一个新角色的本体。已经有了给 OWNED（调用方改加複製体），栏位满给 FULL（什么都不改）。
-    story：剧情固定加入，不查栏位，并编进出战队伍（还有空位的话）。"""
+    story：剧情给的，不查栏位。join：编进出战队伍（还有空位的话），不写就和 story 一样。"""
     owned = s.setdefault("roles_owned", list(STARTER_ROLES))
     if rid in owned:
         return OWNED
@@ -71,7 +71,7 @@ def grant(s, rid, story=False):
     for key in ("deploy", "team_sub"):                   # 旧队伍里残留的这个角色先拿掉
         _remove_all(s.get(key), rid)
     owned.append(rid)
-    if story:
+    if story if join is None else join:
         team = s.get("deploy")
         if team is None:
             team = s["deploy"] = [r for r in STARTER_ROLES if r in owned]

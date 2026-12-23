@@ -126,6 +126,8 @@ def test_bridge_grant_role_rejects_when_full_and_runs_legacy_hooks_on_new():
     calls = []
 
     class Conn:
+        silent = False
+
         def __init__(self, state):
             self.state, self.sent = state, []
 

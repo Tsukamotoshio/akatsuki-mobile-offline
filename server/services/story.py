@@ -1,0 +1,330 @@
+"""剧情引擎：任务和触发器合在一起跑。接取、报告、点光点、剧情播完发来的触发器、打赢战斗、打倒魔兽，都从这里进，
+一次请求里能接着发生的事（步骤完成 → 检查触发器 → 下一步 → 子任务……）一直做到没有为止。
+
+规则在 quest（状态机）、trigger（条件和动作）、story_link（剧情怎么接）；这里管执行顺序和动作的结果。改的是工作副本 s，抛 Refused 时调用方丢掉。
+  - 触发器：先告诉客户端 [512] [1, 触发器]（它自己播剧情、开面板），再做状态动作。花费不够整个请求作废。
+  - 客户端发来的触发器只在自己的条件满足时执行；条件不满足回 0，客户端自己会接着发 _triggerFailTriggerId（GlobalTriggerFailChecker）。
+  - 剧情重复上报时任务可能已经走到后面了：「开始第 n 步」不会把任务往回拉。
+  - 同一个检查触发器一次请求只执行一次。训练关的任务（_type 33）完成由关卡结算决定，不看检查触发器。
+  - 剧情固定加入的角色不查角色栏；礼盒里的物品包满了也照给（任务奖励只有这一次机会，自定）。
+  - 客户端能随便发、没有条件又给东西的触发器（剧情里送的物品，重播也会再发）只给一次，自定。
+  - skip：不做的教学任务，接到就当场完成。
+"""
+import json
+
+from ..ids import C_BACKPACK, C_ENERGY, C_QUEST, C_TRIGGER
+from ..proto import MODULES
+from . import bag as B
+from . import currency as CUR
+from . import energy as EN
+from . import quest as Q
+from . import role_instances as RI
+from . import story_link as SL
+from . import trigger as TR
+from .mall import View as MallView
+from .rewards import Rewards
+
+GIVEN = "granted_giftbox_triggers"                          # 旧存档键，旧实现记的是 "触发器:礼盒"，这里记触发器号
+KEYS = ("quests", GIVEN, *EN.KEYS, *RI.GRANT_KEYS)
+READ = ("player_lv", "player_xp")
+TRIGGERED = MODULES["trigger"].down["Trigger"]
+UPDATE_STEP = MODULES["quest"].down["UpdateStep"]
+TRAINING = 33                                               # QuestType
+FINISH, ACCEPT, STEP, DROP, SKIP = 1, 2, 3, 4, 5            # QuestTriggerAtype
+PLAYER = 1                                                  # LevelType
+JOINS = 3                    # 触发器的 _aRoleType：3 的编进队伍（序章的クロエ）；0 和礼物盒里的（练级用的みっしぃ）只入库
+GIFTS = ("currency", "energy", "item", "giftbox", "role", "level_xp")
+
+
+class Refused(Exception):
+    """做不了：条件不满足、花费不够。"""
+
+
+class View(MallView):
+    """触发器条件要看的玩家状态（trigger.py 开头的约定）。"""
+    platform = 0
+
+    def __init__(self, s, energy, closed=lambda qid: False):
+        super().__init__(s)
+        self._energy, self._closed = energy, closed
+
+    def quest(self, qid):
+        q = Q.get(self.s, qid)
+        if not q:
+            return None
+        killed = (q.get("pending_step_data") or {}).get("killed_mobs") or {}
+        return {"status": int(q["status"]), "completed_step": int(q.get("completed_step") or 0), "pending_step": int(q.get("pending_step") or 0),
+                "killed_mobs": {int(k): int(v) for k, v in killed.items()}}
+
+    def quest_closed(self, qid):
+        return self._closed(qid)
+
+    def energy(self):
+        return self._energy()
+
+    def level(self, ltype):
+        return (int(self.s.get("player_lv") or 1), int(self.s.get("player_xp") or 0)) if ltype == PLAYER else None
+
+
+class Story:
+    def __init__(self, design, s, rewards, now, closed=lambda qid: False, skip=()):
+        self.design, self.s, self.rewards, self.now, self.skip = design, s, rewards, now, skip
+        self.ap = EN.Rules(design)
+        self.view = View(s, lambda: EN.get(s, self.ap, EN.ACTION, now)[0], closed)
+        self.out = []                                       # 要发的消息 (模块, u32, u64, s32, strs)，按顺序
+        self.battle = 0                                     # 要开战的触发器
+        self.exp = 0                                        # 分队经验
+        self.new_roles, self.gave_roles = [], False
+        self.finished = []                                  # 这次完成的任务
+        self.checked = set()
+
+    # ---- 入口
+    def accept(self, qid):
+        self._events(Q.start(self.design, self.s, qid, self.view))
+        self._settle()
+
+    def report(self, qid):
+        self._finish(qid, Q.report(self.design, self.s, qid))
+        self._settle()
+
+    def abort(self, qid):
+        self._events(Q.abort(self.s, qid))
+        self._settle()
+
+    def client_trigger(self, tid):
+        """客户端发来的触发器。"""
+        row = self.design.row("trigger", tid)
+        if not row or not row["_clientTriggerable"] or not TR.check(self.design, tid, self.view):
+            raise Refused("触发器 %s 的条件不满足" % tid)
+        gifts = [1 if a[0] == "role" else a[-1] for a in TR.server_actions(self.design, tid) if a[0] in GIFTS]
+        if gifts and min(gifts) > 0 and not TR.has_conditions(self.design, tid):        # 要花东西的（兑换）有花费挡着，不限次数
+            given = self.s.setdefault(GIVEN, [])
+            if any(str(g).split(":")[0] == str(tid) for g in given):                    # 旧实现记的是 "触发器:礼盒"
+                return self.send(C_TRIGGER, [[TRIGGERED], [1, tid]])
+            given.append(tid)
+        self.fire(tid)
+        self._settle()
+
+    def click(self, qid):
+        """点了任务的光点。返回有没有事发生。"""
+        steps = SL.on_click(self.design, self.s, qid, self.view)
+        self._do(qid, steps)
+        self._settle()
+        return bool(steps)
+
+    def refresh(self):
+        """条件可能变了（拿到物品、回到街区）：该完成的步骤完成掉。"""
+        self._settle()
+
+    def won(self, tid):
+        """打赢了触发器 tid 开的剧情战。"""
+        steps = SL.on_win(self.design, self.s, tid, self.view)
+        for qid, step in steps:
+            self._do(qid, [step])
+        self._settle()
+        return bool(steps)
+
+    def killed(self, mobs):
+        """打倒的魔兽 {角色号: 只数}，记到正在数它们的步骤上。同一种魔兽在各地是不同的角色行（等级不同），模型和属性都一样的算同一种。
+        只计数，够了的步骤等回到街区再完成（refresh）：地城和战斗里播不了剧情。"""
+        kinds = {}
+        for mob, count in mobs.items():
+            kinds[self._kind(mob)] = kinds.get(self._kind(mob), 0) + count
+        for key, q in (self.s.get("quests") or {}).items():
+            n = q.get("pending_step") or 0
+            tid = Q.check_trigger(self.design, int(key), n) if n and q["status"] == Q.PENDING else 0
+            row = self.design.row("trigger", tid) if tid else None
+            if not row or not row["_cQuestMobEnabled"]:
+                continue
+            wanted = [row["_cQuestMob%dId" % i] for i in (1, 2, 3) if row["_cQuestMob%dId" % i] > 0]
+            hit = {mob: kinds[self._kind(mob)] for mob in wanted if self._kind(mob) in kinds}
+            if hit:
+                data = Q.count_kills(self.s, int(key), hit)
+                self.send(C_QUEST, [[UPDATE_STEP], [int(key)]], strs=[[json.dumps(data, separators=(",", ":"))]])
+
+    def _kind(self, rid):
+        row = self.design.row("role", rid)
+        return (row["_modelInfo"], row["_element"]) if row else rid
+
+    def force_accept(self, qid):
+        self._events(self._take(qid))
+        self._settle()
+
+    def force_finish(self, qid, reward=True):
+        self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid), reward)
+        self._settle()
+
+    def server_trigger(self, tid):
+        self.fire(tid)
+        self._settle()
+
+    def force_step(self, qid, n):
+        self._quest(STEP, qid, n)
+        self._settle()
+
+    # ---- 执行
+    def send(self, index, u32=(), u64=(), s32=(), strs=()):
+        self.out.append((index, u32, u64, s32, strs))
+
+    def _events(self, events):
+        for command, *args in events:
+            self.send(C_QUEST, [[command], args], strs=[[]])
+
+    def _take(self, qid):
+        events = Q.start_by_trigger(self.design, self.s, qid)
+        if events and qid in self.skip:
+            self._events(events)
+            self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
+            return []
+        return events
+
+    def _finish(self, qid, result, reward=True):
+        events, tid = result
+        if not events:
+            return
+        self._events(events)
+        self.finished.append(qid)
+        if reward and tid:
+            self.fire(tid, tell=False)                      # 客户端报告时自己读奖励触发器弹出内容，不用告诉它
+
+    def fire(self, tid, tell=True):
+        """执行一个触发器，不查条件。"""
+        if tell:
+            self.send(C_TRIGGER, [[TRIGGERED], [1, tid]])
+        for kind, *args in TR.server_actions(self.design, tid):
+            if kind == "battle":
+                self.battle = tid
+            else:
+                getattr(self, "_" + kind)(*args)
+        for t in [] if self.battle == tid else SL.after(self.design, tid, self.view):
+            self.fire(t)
+
+    def _do(self, qid, steps):
+        for what, value in steps:
+            if what == "fire":
+                self.fire(value)
+            elif what == "start":
+                self._events(Q.start_step(self.design, self.s, qid, value))
+            elif what == "step":
+                self._events(Q.complete_step(self.s, qid, value))
+                self._check(Q.check_trigger(self.design, qid, value))
+            elif what == "go on":
+                self._do(value, SL.on_click(self.design, self.s, value, self.view))
+
+    def _check(self, tid):
+        if tid and tid not in self.checked:
+            self.checked.add(tid)
+            self.fire(tid)
+
+    def _settle(self):
+        while True:
+            due = [d for d in Q.due_steps(self.design, self.s, self.view)
+                   if d[2] not in self.checked and self.design.row("quest", d[0])["_type"] != TRAINING]
+            if due:
+                qid, n, tid = due[0]
+                self._events(Q.complete_step(self.s, qid, n))
+                self._check(tid)
+                continue
+            changes = SL.child_changes(self.design, self.s, self.view)
+            for what, value in changes:
+                if what == "accept":
+                    self._events(Q.start_by_trigger(self.design, self.s, value))
+                elif what == "drop":
+                    self._events(Q.abort_by_trigger(self.s, value))
+                else:
+                    self._do(value, [(what, value)])
+            if not changes:
+                return
+
+    # ---- 各种动作（trigger.SERVER_ACTIONS 的组）
+    def _currency(self, kind, amount):
+        if amount < 0:
+            ok, updates = CUR.spend(self.s, [(kind, -amount)])
+            if not ok:
+                raise Refused("货币 %s 不够 %s" % (kind, -amount))
+        else:
+            updates = CUR.grant(self.s, kind, amount)[1]
+        for update in updates:
+            index, u32, s32, strs = CUR.update_rpc(update)
+            self.send(index, u32, s32=s32, strs=strs)
+
+    def _energy(self, amount):
+        if amount < 0:
+            if self.view.energy() < -amount:
+                raise Refused("AP 不够 %s" % -amount)
+            updates = EN.spend(self.s, self.ap, EN.ACTION, -amount, self.now)[1]
+        else:
+            updates = EN.grant(self.s, self.ap, EN.ACTION, amount, self.now)[1]
+        for update in updates:
+            self.send(C_ENERGY, [[EN.UPDATE], []], strs=[[update]])
+
+    def _item(self, iid, amount):
+        equipped = B.equipped_slots(self.s.get("orbments"))
+        if amount < 0:
+            ok, changes = B.take(self.s, iid, -amount, equipped)
+            if not ok:
+                raise Refused("物品 %s 不够 %s" % (iid, -amount))
+        else:
+            changes = B.grant(self.s, B.Rules(self.design), iid, amount, False, None, equipped)
+        if changes:
+            u32, u64, strs = B.change_rpcs(self.s, changes, equipped)
+            self.send(C_BACKPACK, u32, u64, strs=strs)
+
+    def _level_xp(self, kind, amount):
+        if kind == PLAYER:
+            self.exp += amount                              # 别的等级（游击士）表里只有 4 行，客户端没有显示的地方
+
+    def _giftbox(self, gid):
+        got = self.rewards.resolve(gid) or {}
+        for kind, amount in (got.get("currency") or {}).items():
+            self._currency(kind, amount)
+        for iid, amount in (got.get("items") or {}).items():
+            self._item(iid, amount)
+        for rid, amount in (got.get("roles") or {}).items():
+            self._role(rid, amount)
+
+    def _role(self, rid, amount, kind=0):
+        for _ in range(max(1, amount)):
+            if RI.grant(self.s, rid, story=True, join=kind == JOINS) == RI.NEW:
+                self.new_roles.append(rid)
+            else:
+                RI.add_dupes(self.s, rid)
+            self.gave_roles = True
+
+    def _quest(self, action, qid, n):
+        if not self.design.row("quest", qid):
+            return
+        if action == ACCEPT:
+            self._events(self._take(qid))
+        elif action == STEP:
+            q = Q.get(self.s, qid)
+            if not q or (q.get("completed_step") or 0) < n:
+                self._events(Q.start_step(self.design, self.s, qid, n))
+        elif action == DROP:
+            self._events(Q.abort_by_trigger(self.s, qid))
+        elif action in (FINISH, SKIP):
+            self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
+
+
+def play(ctx, ask, *args, tell=True):
+    """在请求 ctx 里让剧情引擎做一件事（ask 是 Story 的方法名），成功就写回、排好要发的消息；抛 Refused 时 ctx 没动。
+    tell：假的时候不发消息（接下来有整份同步）。"""
+    work, now = ctx.work(KEYS, READ), ctx.clock.now().timestamp()
+    story = Story(ctx.design, work, Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop")), now,
+                  lambda qid: Q.closed(ctx.design, work, qid, now), ctx.legacy["skip_quests"]())
+    result = getattr(story, ask)(*args)
+    ctx.put_work(work)
+    if story.gave_roles:
+        ctx.put("_orbment_dirty", True)
+        ctx.defer(lambda: ctx.legacy["roles_sync"](None))       # 剧情加入的角色会编进队伍：提交之后才读得到新队伍
+        ctx.defer(ctx.legacy["level_messages"])
+        ctx.defer(lambda: ctx.legacy["roles_got"](story.new_roles) or [])
+    for index, u32, u64, s32, strs in story.out if tell else ():
+        ctx.send(index, u32=u32, u64=u64, s32=s32, strs=strs)
+    if story.exp:
+        ctx.after_send(lambda: ctx.legacy["player_exp"](story.exp))
+    if story.finished or ask in ("accept", "abort"):
+        ctx.after_send(lambda: ctx.legacy["quests_finished"](story.finished))
+    if story.battle:
+        ctx.after_send(lambda: ctx.legacy["story_battle"](story.battle))
+    return result
