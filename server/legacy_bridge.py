@@ -1180,7 +1180,7 @@ def install_role(design):
     - 同步：旧代码发角色、觉醒之后会自己重推一遍（handlers.push_role_sync，二十多处调用），换成用同一个函数拼、直接发出去；
     - 单个角色的刷新 561（push_role_update / push_role_update_uid / push_role_got）也由新模块拼；
     - 角色实例的增减（player_data 的 grant_role / add_role_dupe / consume_role_instance）和栏位满的提示换成新实现。
-      发新角色时旧实现管的连带动作（男女主默认石英、等级同步、成就）还在这里调旧代码。
+      发新角色时旧实现管的连带动作（等级同步、成就）还在这里调旧代码。
     旧代码按模块名调这些函数，换掉模块属性就全换了。GM 工具的批量发角色（grant_roles_bulk）不动。"""
     LegacyConn.design = design
     import achv
@@ -1219,11 +1219,6 @@ def install_role(design):
             PD.notify_role_full(conn)
         if result != role.NEW:
             return False
-        if rid in PD.DEFAULT_SLOT_QUARTZ:            # 男女主设计自带的槽 1 石英补成真实物品
-            try:
-                PD.ensure_default_quartz(conn, [rid])
-            except Exception:
-                log.exception("默认石英补发失败：%d", rid)
         if push_level:                               # 新角色要有等级实体，否则点训练面板客户端抛 LevelException
             try:
                 H.push_level_sync(conn)
@@ -1299,6 +1294,7 @@ class LegacyConn(GS.Conn):
             "save_deployment": self._save_deployment,
             "off_ship": self._off_ship,
             "orbment_resync": self._orbment_resync,
+            "fit_quartz": self._fit_quartz,
             "behavior": self._behavior,
             "level_messages": self._level_messages,
             "trained": self._trained,
@@ -1924,7 +1920,7 @@ class LegacyConn(GS.Conn):
         return set(A._manual_reward_ids())
 
     def _achv_claimed(self, results):
-        """领奖之后旧实现管的连带：玩家经验、体力、「报酬可领取」通知移出、新角色的默认石英 / 成就、存档。"""
+        """领奖之后旧实现管的连带：玩家经验、体力、「报酬可领取」通知移出、新角色的成就、存档。"""
         import achv as A
         import energy as E
         import leveling as LV
@@ -1942,16 +1938,10 @@ class LegacyConn(GS.Conn):
         Q.persist(self)
 
     def _roles_got(self, rids):
-        """新角色入账之后旧实现管的连带（旧 grant_role 做的）：男女主设计自带的槽 1 石英补成真实物品、成就计数。"""
+        """新角色入账之后旧实现管的连带（旧 grant_role 做的）：成就计数。"""
         import achv
-        import player_data as PD
         import quests as Q
         for rid in rids:
-            if rid in PD.DEFAULT_SLOT_QUARTZ:
-                try:
-                    PD.ensure_default_quartz(self, [rid])
-                except Exception:
-                    log.exception("默认石英补发失败：%d", rid)
             for hook in (lambda: achv.on_daily(self, "d_role_get"), lambda: achv.on_role_get(self, rid)):
                 try:
                     hook()
@@ -2130,6 +2120,27 @@ class LegacyConn(GS.Conn):
             self._ship_changed()
             Q.persist(self)
             log.info("船员下船：%s", ", ".join(drop))
+
+    def _fit_quartz(self):
+        """给新角色装上自带的石英，推背包变化。"""
+        import quests as Q
+        from .ids import C_BACKPACK
+        from .net.frame import MSG_RPC
+        from .net.rpc import Rpc, encode_rpcs
+        from .services import bag
+        from .services.orbment import Orbments
+        try:
+            slots = Orbments(self.design).fit_defaults(self.state, bag.Rules(self.design))
+        except Exception:
+            log.exception("自带石英装不上")
+            return
+        if not slots:
+            return
+        self.state["_orbment_dirty"] = True
+        equipped = bag.equipped_slots(self.state["orbments"])
+        u32, u64, strs = bag.change_rpcs(self.state, bag.slot_changes(self.state, slots, equipped), equipped)
+        self.out([(MSG_RPC, encode_rpcs([Rpc.make(C_BACKPACK, u32=u32, u64=u64, strs=strs)]))])
+        Q.persist(self)
 
     def _orbment_resync(self):
         """角色有增减后要补发的导力器同步；没有就 None。拼不出来只记日志，不连累角色同步（旧处理器也是这样）。"""

@@ -246,9 +246,10 @@ def _segment(index, cmd, payload, tail=None):
 
 
 def sync_messages(design, state, legacy, teams=None):
-    """整套角色同步 → (teams, [(模块哈希, u32, strs)])。state 是会话状态（只读）。
+    """整套角色同步 → (teams, [(模块哈希, u32, strs)])。state 是会话状态（除了给新角色装自带石英，只读）。
     会话中途重推（发角色、觉醒之后）也用它。teams 给了就用它（调用方已经读过、要在同一个事务里存）。"""
     teams = teams or load_teams(state.get("teams"), legacy["team"](), legacy["deployment"]())
+    legacy["fit_quartz"]()                           # 新角色自带的石英，要在算属性之前装好
     max_number, additional = legacy["capacity"]()     # 旧实现会在这里做一次性的栏位迁移，所以先调它再读存档
     roles = RoleData(design).payload(state, legacy["role_extra"])
     data = {"roles_data": roles, "craft_data": legacy["craft_data"](),

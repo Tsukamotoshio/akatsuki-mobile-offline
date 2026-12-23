@@ -101,6 +101,7 @@ def role_return(design, s, uid, behavior, crafts, rewards=None):
     if not paid:
         raise RuntimeError("费用校验过了却扣不掉")                               # 不该发生；调用方丢掉工作副本
     changes = release_gear(design, s, uid)
+    s["orbments"][uid] = {"iids": {}}                    # 人还在，不是新入队的：自带的石英不再发
     group = row["_craftGroup"]
     for key in ("craft_swap", "craft_extra"):
         (s.get(key) or {}).pop(str(group), None)

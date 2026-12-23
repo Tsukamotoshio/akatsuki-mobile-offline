@@ -43,7 +43,7 @@ class Legacy:
 
     def providers(self):
         return {"role_extra": lambda rid, uid, data: None, "craft_data": lambda: {},
-                "capacity": lambda: (-750, 800), "deployment": lambda: self.deploy,
+                "fit_quartz": lambda: None, "capacity": lambda: (-750, 800), "deployment": lambda: self.deploy,
                 "save_deployment": lambda slots: setattr(self, "deploy", list(slots)), "off_ship": self.off.extend,
                 "team": lambda: self.team, "save_team": self.save_team,
                 "orbment_resync": lambda: self.orbments}

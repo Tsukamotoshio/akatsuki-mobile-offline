@@ -9,6 +9,7 @@ from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_BACKPACK, C_ORBMENT, C_ROLE, S_ORBMENT    # noqa: E402
 from server.modules import orbment as N                            # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
+from server.services import bag as B                              # noqa: E402
 from server.services.orbment import Orbments                       # noqa: E402
 
 HP1, HP2, ATK1, ATK1B, FIRE1, MASTER, MASTER2, ORE = 300001, 300002, 300101, 300102, 300201, 94000, 94001, 501
@@ -228,3 +229,20 @@ def test_sync_payload_skips_missing_quartz_and_relocates_moved_ones():
     assert data == {"id": 7, "master_quartz_sid": 7, "slot_ranks": {"1": 1, "2": 0, "3": 0, "4": 1, "5": 1, "6": 1},
                     "slot_quartz_iids": {"1": HP1, "3": ATK1}, "slot_quartz_sids": {"1": 5, "3": 12}}
     assert g.mine["slots"]["3"] == 12 and g.mine["master_sid"] == 7 and g.calls == ["star"]
+
+
+def test_a_new_role_comes_with_its_own_quartz_once():
+    s = {"roles_owned": [201], "role_dupes": {"201": [UID + "#1"]}, "items": {"300001": q(5, a=3)}, "item_slot_next": 6}
+    slots = O.fit_defaults(s, B.Rules(Design()))
+    assert len(slots) == 2 and s["items"]["300001"]["a"] == 3                                        # 各装各的，不动背包里原有的一叠
+    assert [s["orbments"][u]["slots"]["1"] for u in (UID, UID + "#1")] == slots
+    assert set(json.loads(O.payload(s)[0])["orbments"][UID]["slot_quartz_iids"].values()) == {HP1}
+    assert N.remove(s["orbments"], UID, 1) == slots[0] and O.fit_defaults(s, B.Rules(Design())) == []  # 拔掉的不再送
+
+
+def test_own_quartz_is_not_given_again_after_awakening_or_return():
+    rules, s = B.Rules(Design()), {"roles_owned": [201], "items": {}, "item_slot_next": 1}
+    s["orbments"] = {UID: {"iids": {"5": HP1}, "slots": {"5": 9}}}                                      # 觉醒前的形态自带石英在槽 5，新形态在槽 1
+    assert O.fit_defaults(s, rules) == [] and s["orbments"][UID]["iids"] == {"5": HP1, "1": 0} and not s["items"]
+    s["orbments"] = {UID: {"iids": {}}}                                                               # 强化返还之后
+    assert O.fit_defaults(s, rules) == [] and s["orbments"][UID]["iids"] == {"1": 0} and not s["items"]

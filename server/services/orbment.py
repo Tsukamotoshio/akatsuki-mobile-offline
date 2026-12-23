@@ -1,4 +1,4 @@
-"""导力器（戦術オーブメント）的规则和同步数据。纯计算，不改存档；扣费、改账由 modules/orbment.py 做。
+"""导力器（戦術オーブメント）的规则和同步数据。除了 fit_defaults 都是纯计算，不改存档；扣费、改账由 modules/orbment.py 做。
 
 规则照客户端自己的检查（PC 源码 Orbment.TestInsertQuartz / TestUnlockSlot / TestUpgradeSlot、Quartz.TestUpgrade，
 和手游同一套代码；服务器的结果要和客户端按钮能不能点一致）：
@@ -15,7 +15,7 @@
 
 存档（沿用旧实现，按角色实例 uid）：orbments[uid] = {"ranks": {槽: 等级}（只记改过的，其余是表里的默认），
   "master_iid" / "master_sid"（核心回路的物品 id / 背包槽），"iids" / "slots": {槽: 物品 id / 背包槽}}。
-  拔掉的记 0（master_iid 0、iids[槽] 0）：角色数据（RoleData.quartz）按它盖掉表里的默认石英。
+  角色自带的石英（orbment._slotDefaultQuartzs）是真的物品，入队时装好（fit_defaults）；拔掉的记 0（master_iid 0、iids[槽] 0）：角色数据（RoleData.quartz）按它盖掉表里的默认石英。
 石英放在背包里：装着的只在石英页签（客户端 8），没装的另在倉庫（或リュック）显示一份（旧实现的做法，背包模块的 push_types）。
 原版是没装的只在倉庫、装上才进石英页签；客户端看到的一样，存法留到切 SQLite 时统一（3e 装备同样处理）。
 
@@ -25,7 +25,7 @@
 """
 import json
 
-from .bag import QUARTZ, find, key_iid
+from .bag import QUARTZ, find, grant, key_iid
 from .role_data import instances, slot_max_rank
 
 SLOTS = 6
@@ -107,6 +107,24 @@ class Orbments:
         if q["_type"] == MASTER and xp < q["_xpOnUpgrade"]:
             return None
         return q["_rankOnUpgrade"], q["_costOnUpgrade"]
+
+    def fit_defaults(self, s, rules):
+        """还没有石英记录的角色（新入队的）：发自带的石英装上。改 s 的 items、orbments，返回新的背包槽。
+        一只只发一次：觉醒换了形态、强化返还之后，表里的默认石英槽只补记 0（没装）。"""
+        slots, books = [], s.setdefault("orbments", {})
+        for _, uid, rid in instances(s):
+            mine, defaults = books.setdefault(uid, {}), (self.of_role(rid) or {}).get("_slotDefaultQuartzs", ())
+            joined = "iids" not in mine
+            iids = mine.setdefault("iids", {})
+            for n, iid in enumerate(defaults, 1):
+                if not self.quartz(iid) or str(n) in iids:
+                    continue
+                iids[str(n)] = iid if joined else 0
+                if joined:
+                    slot = grant(s, rules, iid, 1, False, attr={})[0][1]
+                    mine.setdefault("slots", {})[str(n)] = slot
+                    slots.append(slot)
+        return slots
 
     def payload(self, state):
         """同步 512 的 JSON，和要回写的背包槽修正 {uid: {"master_sid": 槽, "slots": {槽: 背包槽}}}。"""

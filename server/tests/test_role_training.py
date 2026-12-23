@@ -157,7 +157,7 @@ class Legacy:
 
     def providers(self):
         return {"role_extra": lambda rid, uid, data: None, "craft_data": lambda: {"500": {"craft_group": 500, "crafts": [101]}},
-                "capacity": lambda: (-750, 800), "deployment": lambda: N.DEFAULT_DEPLOY, "team": lambda: N.EMPTY_TEAM,
+                "fit_quartz": lambda: None, "capacity": lambda: (-750, 800), "deployment": lambda: N.DEFAULT_DEPLOY, "team": lambda: N.EMPTY_TEAM,
                 "orbment_resync": lambda: None, "behavior": self.behavior, "level_messages": lambda: [(77, [[512], []], [["levels"]])],
                 "trained": self.trained.append}
 
