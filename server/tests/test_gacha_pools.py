@@ -21,7 +21,7 @@ NOW_TEXT = "202611171200"
 
 
 def box(i, start="201501010000", end="205001010000", unlock=0, limit=0, last_one=0, reset=0):
-    return {"_id": i, "_startTime": start, "_endTime": end, "_unlockNotify": unlock, "_boxLimited": limit, "_lastOne": last_one, "resetCost": reset}
+    return {"_id": i, "_boxType": 0, "_startTime": start, "_endTime": end, "_unlockNotify": unlock, "_boxLimited": limit, "_lastOne": last_one, "resetCost": reset}
 
 
 def quest_trigger(tid, qid):
@@ -112,3 +112,13 @@ def test_routes_reply_in_the_client_shapes():
     later = call(s, N.VALID_IDS, at=NOW + timedelta(days=-1))
     assert later[0].u32[1][0] == 0 and 31 in later[0].u32[1]
     assert s == {"roles_owned": [1], "gacha_draws": {"11": 2}, "quests": {"206": {"status": 4}}}       # 只读，不改存档
+
+
+def test_a_closed_limited_box_starts_full_the_next_time_it_opens(monkeypatch):
+    used = {"gacha_draws": {"30464": 55, "30600": 3, "1": 1}, "gacha_role_draws": {"30464": {"5": 1}}, "gacha_box_taken": {"30464": {"1,5": 1}, "30600": {"1,5": 3}}, "gacha_last_one": [30464, 11]}
+    session = json.loads(json.dumps(used))
+    call(session, N.VALID_IDS)
+    assert session["gacha_draws"] == {"30600": 3, "1": 1} and session["gacha_role_draws"] == {} and session["gacha_last_one"] == [11]
+    monkeypatch.setattr(schedule, "config", lambda: {"gacha_limited": [30464], "event_dungeon": [], "training_event": [], "campaign": []})
+    assert GP.stale_boxes(D, used, NOW.date()) == []                                                     # 开着的不动
+    assert GP.stale_boxes(D, {"gacha_draws": {"30464": 30}}, NOW.date()) == [30464]                      # 有次数没有箱子记录：还不是 BOX 时抽的

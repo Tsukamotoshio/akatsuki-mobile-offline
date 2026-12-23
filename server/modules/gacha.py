@@ -53,6 +53,16 @@ def register(router):
         at = ctx.clock.now()
         return at.astimezone(JST).strftime("%Y%m%d%H%M"), business_day(at)
 
+    def tidy(ctx):
+        """回清单和记录之前，把关了的限定箱子的抽取记录清掉。返回清过的存档视图（这次请求结束才写回）。"""
+        stale = GP.stale_boxes(ctx.design, ctx.session, stamp(ctx)[1])
+        if stale:
+            work = ctx.work(GP.BOX_RECORDS)
+            for box_id in stale:
+                GP.forget(work, box_id)
+            ctx.put_work(work)
+        return {**ctx.session, **{k: ctx.state(k) for k in GP.BOX_RECORDS}}
+
     def run(ctx, reply, op, label, error_reply):
         """抽和最后一个奖励共用：工作副本上算，成功才写回；发角色 / 背包 / 货币的更新，先同步角色表再回包。
         op(work) → result；reply(ctx, errno, result) 发应答；error_reply(ctx, errno) 发失败应答。"""
@@ -127,18 +137,17 @@ def register(router):
 
     @router.route(S_GACHA, VALID_IDS)
     def valid_ids(ctx, rpc):
-        at = ctx.clock.now()
-        ids = GP.valid_ids(ctx.design, ctx.session, at.astimezone(JST).strftime("%Y%m%d%H%M"), business_day(at))
+        ids = GP.valid_ids(ctx.design, tidy(ctx), *stamp(ctx))
         ctx.send(C_GACHA, u32=[[VALID_IDS_REPLY], [0, *ids]], strs=[[]])
 
     @router.route(S_GACHA, DATA)
     def data(ctx, rpc):
-        ctx.send(C_GACHA, u32=[[DATA_REPLY], [0, 1]], strs=[[GP.data_json(ctx.design, ctx.session)]])
+        ctx.send(C_GACHA, u32=[[DATA_REPLY], [0, 1]], strs=[[GP.data_json(ctx.design, tidy(ctx))]])
 
     @router.route(S_GACHA, HISTORY)
     def history(ctx, rpc):
-        ctx.send(C_GACHA, u32=[[HISTORY_REPLY], [0, 1]], strs=[[GP.history_json(ctx.session)]])
+        ctx.send(C_GACHA, u32=[[HISTORY_REPLY], [0, 1]], strs=[[GP.history_json(tidy(ctx))]])
 
     @router.route(S_GACHA, TIMES_RECORD)
     def times_record(ctx, rpc):
-        ctx.send(C_GACHA, u32=[[TIMES_RECORD_REPLY], [0, 1]], strs=[[GP.times_record_json(ctx.session)]])
+        ctx.send(C_GACHA, u32=[[TIMES_RECORD_REPLY], [0, 1]], strs=[[GP.times_record_json(tidy(ctx))]])

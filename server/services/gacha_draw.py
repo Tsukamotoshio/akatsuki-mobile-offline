@@ -213,6 +213,5 @@ def reset_box(design, s, box_id, now, day):
     paid, updates = CUR.spend(s, [(BC, box["resetCost"])])
     if not paid:
         raise GachaError(WITHDRAW, "BC 不够")
-    for key in ("gacha_draws", "gacha_role_draws", "gacha_box_taken", "gacha_last_one"):
-        (s.get(key) or {}).pop(str(box_id), None)
+    GP.forget(s, box_id)
     return {"updates": updates}

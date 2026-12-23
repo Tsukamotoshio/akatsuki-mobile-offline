@@ -14,7 +14,7 @@ holder 读补丁服覆盖目录 data/overlay 里已有的（有的话），不�
   还有 gacha_box_JAPAN.json（服务器读，覆盖 data/design 里的同名文件）。全部装进去（设备上 files/ 对应目录，同名覆盖）才完整：设计包、holder、图集包、服务器 JSON 是一套。
 版权：横幅图本质上是游戏本体的图，可以进发布包；但仓库只放脚本，图和生成的包都不提交（data/ 和输出目录都在 .gitignore 里）。
 用法：python tools/jp_mobile/design/gacha_covers.py --files <设备 files/ 目录的拷贝（要有 design/ holder/ ngui/atlases/）> --out <输出目录> [--obb <日服 main.360.com.userjoy.brcmjp.obb>] [--covers data/covers] [--no-fetch]
-  先跑 gacha_wiki.py 得到 data/gacha_wiki.json 和 data/gacha_banners.json。
+  先跑 gacha_wiki.py 得到 data/gacha_wiki.json 和 data/gacha_banners.json，再跑 gacha_extra.py 把缺的池补进 data/design/gacha_JAPAN.json（export.py 会重写这个文件，重导后要再补）。
 """
 import argparse
 import glob

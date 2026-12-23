@@ -61,6 +61,29 @@ def _drained(box, s):
     return box["_boxLimited"] > 0 and not box["_lastOne"] and not box["resetCost"] and drawn(s, box["_id"]) >= box["_boxLimited"]
 
 
+BOX_RECORDS = ("gacha_draws", "gacha_role_draws", "gacha_box_taken", "gacha_last_one")
+
+
+def stale_boxes(design, s, day):
+    """该清掉抽取记录的限定 BOX 池：已经关了的（以后再开放是新的一箱，原版复刻也是另开一个池），和有次数却没有箱子记录的（还不是 BOX 时抽的）。"""
+    out = []
+    for key in (s.get("gacha_draws") or {}):
+        box = design.row("gacha_box", int(key))
+        if box and box["_boxType"] == BOX and is_limited(box) and (
+                not schedule.is_active(design, "gacha_limited", int(key), day) or key not in (s.get("gacha_box_taken") or {})):
+            out.append(int(key))
+    return out
+
+
+def forget(s, box_id):
+    """清掉一个 BOX 池的抽取记录（重置，或换新的一箱）。"""
+    for key in BOX_RECORDS:
+        if isinstance(s.get(key), list):
+            s[key] = [i for i in s[key] if i != box_id]
+        else:
+            (s.get(key) or {}).pop(str(box_id), None)
+
+
 def valid_ids(design, s, now, day):
     """现在能打开的卡池 id（排好序）。now：JST 的 yyyymmddhhmm 字符串；day：业务日，限定池看排期配置。"""
     out = []

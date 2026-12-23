@@ -111,7 +111,7 @@ class Pools:
     def view(self, it, active):
         has_cover = bool(it["cover"]) and os.path.exists(os.path.join(self.covers_dir, it["cover"]))
         keep = {k: it[k] for k in ("id", "boxes", "up_names", "element", "klass", "kind", "status", "date", "column", "extra", "merged", "size")}
-        head = it["pool_names"][0] if not it["up_names"] and len(it["pool_names"]) == 1 else None       # 没有 UP、最高稀有度只有一个角色：显示这个角色的名字
+        head = it["pool_names"][0] if not it["up_names"] and len(it["pool_names"]) == 1 else None       # 没有 UP、最高稀有度只有一个角色：BOX 池的头奖
         return dict(keep, head=head, cover=it["cover"] if has_cover else None, active=any(b in active for b in it["boxes"]))
 
     def search(self, query):

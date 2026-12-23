@@ -6,6 +6,8 @@
   - 概率：★5 5% / ★4 13% / ★3 82%（终版常规活动池 500 / 1300 / 8200）；组里有 ★6 的用 30096 那样的 800 / 1700 / 7000 / 500；
   - 价格：BC 单抽 250 / 十连 2250（抽法 20）；组号 ≥ 30374（2022-08 起）的再带券付费（抽法 30005，186 号券）、每日特价（抽法 76）、保底券（170 / 171），
     和 30374 同一套；十连限定格由组里的 _limitedSectionCheck 行决定（services/gacha_draw）；
+  - BOX 池（最高稀有度只有一个角色、没有 UP 的 46 种组，内容除头奖外都一样，55 份）：照原表留下来的 30464 不放回、抽完为止，只有付费换成 BC 250 / 2250
+    （30464 收的 101 号道具现在没有来源；那些横幅上写的也是 BC）；
   - UP：组里最高稀有度中权重最大的几个角色放进 _gachaTarget（客户端显示 UP 头像），第一格 101 是标题占位（和现有卡池一致）；
   - 封面：现有的 45 张 ui_gacha_banner_* 都是某期的整张图（上面写着活动名和日期），补的池没有自己的图，用 ui_gacha_banner_00（「現在、イベントはありません」）这张中性的；
     有封面的组（wiki 的横幅，或者用角色卡面拼的，design/gacha_covers.py 给 covers 参数）用它自己的，图集和 sprite 行由那个脚本生成；
@@ -43,6 +45,7 @@ COVER_SPRITE, COVER_SPAN = 1110000, 10000     # 自己有封面的组的 sprite 
 PLAIN = {"_gachaMethod": 20, "_gachaMethod2": 0, "_dailyGachaMethod": 0, "_spTicket4": 0, "_spTicket5": 0, "_spTicket6": 0}
 RECENT = {"_gachaMethod": 20, "_gachaMethod2": 30005, "_dailyGachaMethod": 76, "_spTicket4": 170, "_spTicket5": 171, "_spTicket6": 0}
 RECENT_FROM = 30374
+EXTRA_FROM = 31000                            # 这个组号起是 design/gacha_extra.py 补的组：价格用 PLAIN，排在别的池后面
 ORDER_BASE = 100
 START, END = "202001010000", "202301010000"
 
@@ -58,6 +61,25 @@ def _catalog():
 def ups(rows):
     """UP 角色（最多 3 个放进 _gachaTarget）：和目录（services/gacha_catalog.ups_of，那边没有依赖，按路径加载）同一个选法，免得目录里的第一个 UP 和客户端显示的不一致。"""
     return _catalog().ups_of(rows)[:3]
+
+
+def box_units(rows):
+    """BOX 池（最高稀有度 ★5 只有一个角色、没有 UP）的 {稀有度: 份数}；不是 BOX 池返回 None。"""
+    if ups(rows) or max(r["_gachaRarity"] for r in rows) != 5 or len(_catalog().top_weights(rows)) != 1:
+        return None
+    out = collections.Counter()
+    for r in rows:
+        out[r["_gachaRarity"]] += sum(n for rid, n in zip(r["_role"], r["_roleNumber"]) if rid)
+    return dict(out) if out[5] else None                     # 头奖没有份数的箱子抽不到头奖，不当箱子
+
+
+def box_columns(rows, units):
+    """BOX 池的列，照原表留下来的 30464：_boxType 0（不放回）、_boxLimited = 一箱的份数、展示头奖；比例列按份数算，零头并给最低的稀有度。"""
+    total = sum(units.values())
+    share = {k: v * 10000 // total for k, v in units.items()}
+    share[min(share)] += 10000 - sum(share.values())
+    head = next(iter(_catalog().top_weights(rows)))
+    return dict({COLUMNS[k]: v for k, v in share.items()}, _boxType=0, _boxLimited=total, _gachaTarget=[head, 0, 0, 0, 0], _gachaTargetInfo=[1, 0, 0, 0, 0])
 
 
 def ratios(rows):
@@ -88,18 +110,23 @@ def history_rows(gacha_rows, gacha_box_rows, template_row, covers=None):
     for r in gacha_rows:
         by_group[r["_gachaGroupId"]].append(r)
     out = []
+    newest = max((g for g in by_group if g < EXTRA_FROM), default=FIRST_ID)
     for group in sorted(by_group):
         rows = by_group[group]
         if group < FIRST_ID or group in used_groups or group in used_ids or not any(rid for r in rows for rid in r["_role"]):
             continue
         row = dict(template_row)
-        row.update(RECENT if group >= RECENT_FROM else PLAIN)
-        row.update(_id=group, _gachaGroupId=group, _order=ORDER_BASE + (max(by_group) - group), _gachaType=2, _boxType=1, resetCost=0, _boxLimited=0, _lastOne=0,
+        row.update(RECENT if RECENT_FROM <= group < EXTRA_FROM else PLAIN)
+        row.update(_id=group, _gachaGroupId=group, _order=ORDER_BASE + (newest - group if group < EXTRA_FROM else group - FIRST_ID), _gachaType=2, _boxType=1, resetCost=0, _boxLimited=0, _lastOne=0,
                    _fastGacha=0, _pregachaVersion=0, _mallId=0, _progressPrice=0, _dailyLimited=0, _unlockNotify=0, _dateTz=9, _startTime=START, _endTime=END,
                    _boxCover=(covers or {}).get(group, COVER), **{c: 0 for c in COLUMNS.values()})
         row.update({COLUMNS[k]: v for k, v in ratios(rows).items()})
         up = ups(rows)
         row.update(_gachaTarget=[101, *up, *([0] * 4)][:5], _gachaTargetPic=[0] * 5, _gachaTargetInfo=[0, *([1] * len(up)), *([0] * 4)][:5])
+        units = box_units(rows)
+        if units:
+            row.update({c: 0 for c in COLUMNS.values()})
+            row.update(PLAIN, **box_columns(rows, units))
         out.append(row)
     return out
 
@@ -134,10 +161,11 @@ def build(bundle_dir, out_dir, data_dir=DATA, covers=None):
     with open(os.path.join(data_dir, "gacha.json"), encoding="utf-8") as f:
         gacha_rows = json.load(f)
     with open(os.path.join(data_dir, "gacha_JAPAN.json"), encoding="utf-8") as f:
-        gacha_rows = list({r["_id"]: r for r in gacha_rows + json.load(f)}.values())
+        gacha_japan = json.load(f)
+    gacha_rows = list({r["_id"]: r for r in gacha_rows + gacha_japan}.values())
     added = history_rows(gacha_rows, list(base.values()), base[30471], covers["boxes"])
     japan = original["gacha_box_JAPAN"] + added
-    pack.patch_bundle(src, os.path.join(out_dir, os.path.basename(src)), {"gacha_box_JAPAN": japan, "sprite_JAPAN": sprites})
+    pack.patch_bundle(src, os.path.join(out_dir, os.path.basename(src)), {"gacha_box_JAPAN": japan, "sprite_JAPAN": sprites, "gacha_JAPAN": gacha_japan})
     with open(os.path.join(out_dir, "gacha_box_JAPAN.json"), "w", encoding="utf-8") as f:
         json.dump(japan, f, ensure_ascii=False, separators=(",", ":"))
     return added

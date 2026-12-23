@@ -43,6 +43,21 @@ def test_history_rows_follow_the_group_table_and_skip_taken_or_empty_groups():
     assert recent["_gachaMethod2"] == 30005 and recent["_dailyGachaMethod"] == 76 and (recent["_spTicket4"], recent["_spTicket5"]) == (170, 171)
 
 
+def test_a_group_with_one_top_prize_is_a_box_that_empties():
+    box = [dict(row(30410, 5, [551, 0]), _roleNumber=[1, 0]), dict(row(30410, 4, [451, 452]), _roleNumber=[1, 1]), dict(row(30410, 2, [251, 0]), _roleNumber=[3, 0])]
+    got = H.history_rows(box, EXISTING, TEMPLATE)[0]
+    assert (got["_boxType"], got["_boxLimited"], got["_gachaMethod"], got["_gachaMethod2"], got["_dailyGachaMethod"]) == (0, 6, 20, 0, 0)       # 箱子收 BC，不带券和特价
+    assert got["_gachaTarget"] == [551, 0, 0, 0, 0] and got["_gachaTargetInfo"] == [1, 0, 0, 0, 0]
+    assert (got["_ssr_ratio"], got["_sr_ratio"], got["_r_ratio"], got["_hn_ratio"]) == (1666, 3333, 0, 5001)
+
+
+def test_extra_groups_use_plain_prices_sort_last_and_do_not_move_the_others():
+    before = {r["_id"]: r["_order"] for r in H.history_rows(GACHA, EXISTING, TEMPLATE)}
+    rows = {r["_id"]: r for r in H.history_rows(GACHA + [row(31001, 5, [501, 502], [5, 1]), row(31001, 4, [401])], EXISTING, TEMPLATE)}
+    assert {g: r["_order"] for g, r in rows.items() if g != 31001} == before
+    assert rows[31001]["_order"] > max(before.values()) and rows[31001]["_gachaMethod2"] == 0 and rows[31001]["_gachaTarget"][1] == 501
+
+
 def test_ratios_only_cover_rarities_the_group_has_and_always_sum_to_10000():
     rows = lambda *rs: [row(1, r, [1]) for r in rs]                                             # noqa: E731
     assert H.ratios(rows(3, 4, 5)) == {5: 500, 4: 1300, 3: 8200}

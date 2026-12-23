@@ -138,8 +138,8 @@
   <div class="bar"><button value="ok">确定</button><button value="" class="plain" formnovalidate>取消</button></div></form></dialog>
 <script>
 const ELEM = {0:'-',1:'地',2:'水',3:'火',4:'风',5:'时',6:'空',7:'幻'};
-const KIND = {single_up:'单 UP', multi_up:'多 UP', no_up:'整池等权重', six:'带 ★6'};
-const STATUS = {full:'全对上 wiki 同一期', partial:'对上一半以上', weak:'只对上一部分', event:'活动配的池', none:'wiki 里没有这些 UP', wide:'UP 太多，无法核对', unverifiable:'整池等权重，无法核对'};
+const KIND = {single_up:'单 UP', multi_up:'多 UP', no_up:'没有 UP', six:'带 ★6'};
+const STATUS = {full:'全对上 wiki 同一期', partial:'对上一半以上', weak:'只对上一部分', event:'活动配的池', none:'wiki 里没有这些 UP', wide:'UP 太多，无法核对', unverifiable:'没有 UP，无法核对'};
 const $ = id => document.getElementById(id);
 let active = [], saved = [], rows = [];   // active: 要保存的 [{id, boxes, ...}]（没保存的改动也在里面）；saved：上次保存的卡池号
 
@@ -151,7 +151,7 @@ function ask(text, value) {
   box.showModal();
   return new Promise(done => box.addEventListener('close', () => { const ok = box.returnValue === 'ok'; done(typed ? (ok ? $('ask-value').value.trim() : null) : ok); }, {once: true}));
 }
-function title(r) { return r.up_names.length ? r.up_names.join('、') : r.head ? r.head : '整池 ' + r.size + ' 人'; }
+function title(r) { return r.up_names.length ? r.up_names.join('、') : r.head ? r.head + '（BOX）' : '整池 ' + r.size + ' 人'; }
 function label(r) { return r.id + ' · ' + title(r) + ' · ' + (ELEM[r.element] || '-') + ' · ' + (r.date || '无日期') + (r.merged.length ? '（合并 ' + r.merged.length + '）' : ''); }
 function img(r) { return r.cover ? '<img src="/cover/' + encodeURIComponent(r.cover) + '" alt="">' : '<div class="noimg">无封面图</div>'; }
 function detail(r) {

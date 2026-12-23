@@ -44,7 +44,7 @@ def test_sprite_rows_use_one_id_range_and_point_at_the_banner_atlas_of_the_same_
 
 def test_history_rows_give_covered_groups_their_own_cover_and_the_rest_the_placeholder():
     H = G.history
-    gacha = [{"_id": 1, "_gachaGroupId": 30100, "_gachaRarity": 5, "_role": [501], "_roleRatio": [1]}, {"_id": 2, "_gachaGroupId": 30200, "_gachaRarity": 5, "_role": [502], "_roleRatio": [1]}]
+    gacha = [{"_id": 1, "_gachaGroupId": 30100, "_gachaRarity": 5, "_role": [501], "_roleRatio": [1], "_roleNumber": [1]}, {"_id": 2, "_gachaGroupId": 30200, "_gachaRarity": 5, "_role": [502], "_roleRatio": [1], "_roleNumber": [1]}]
     template = {"_id": 0, "_order": 0, "_gachaGroupId": 0, "_gachaTarget": [0] * 5, "_gachaTargetPic": [0] * 5, "_gachaTargetInfo": [0] * 5, "_startTime": "", "_endTime": ""}
     rows = {r["_id"]: r for r in H.history_rows(gacha, [], template, {30100: 1110100})}
     assert rows[30100]["_boxCover"] == 1110100 and rows[30200]["_boxCover"] == H.COVER

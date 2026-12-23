@@ -64,6 +64,18 @@ def test_groups_outnumbering_the_wiki_weeks_are_marked_extra():
     assert [items[i]["extra"] for i in (30100, 30101, 30102, 30103)] == [False, False, False, True] and items[30103]["date"] is None
 
 
+def test_box_banners_only_go_to_groups_without_a_pickup():
+    def group(gid, ups):
+        return {"id": gid, "up_names": ups, "pool_names": ["レン"], "date": "2020-01-01" if ups else None, "cover": None}
+    box, up = ({"file": f, "column": c, "start": "2020-01-01", "names": ["レン"]} for f, c in (("box.png", "BOX支援ガチャ"), ("up.png", "特設ガチャ")))
+    items = [group(1, ["レン"]), group(2, [])]
+    C.assign_covers(items, [box, up])
+    assert [it["cover"] for it in items] == ["up.png", "box.png"]
+    alone = [group(1, ["レン"])]
+    C.assign_covers(alone, [box])
+    assert alone[0]["cover"] is None
+
+
 def test_dedupe_keeps_the_newest_group_and_filter_combines_conditions():
     items = C.build(Design(ROWS), WIKI)
     merged = {i["id"]: i for i in C.dedupe(items)}
@@ -116,5 +128,11 @@ def test_groups_left_over_share_the_banner_of_the_same_characters():
     lone = {"id": 3, "up_names": [], "pool_names": ["緋のローゼリア"], "date": None, "cover": None}
     pair = {"id": 4, "up_names": ["デュバリィ", "緋のローゼリア"], "pool_names": [], "date": None, "cover": None}
     C.assign_covers([rerun, lone, pair], [banner("2020-01-01", ["デュバリィ"], "old.jpg"), banner("2021-12-01", ["デュバリィ"], "near.jpg"),
-                                          banner("2021-01-01", ["緋のローゼリア"], "lone.jpg")])
+                                          dict(banner("2021-01-01", ["緋のローゼリア"], "lone.jpg"), column="BOX支援ガチャ")])
     assert (rerun["cover"], lone["cover"], pair["cover"]) == ("near.jpg", "lone.jpg", None)                                  # 角色要一个不差
+
+
+def test_a_pickup_group_is_not_dated_by_the_box_run_of_the_same_character():
+    entries = [{"date": "2017-10-05", "column": "70BOX", "names": ["レン"]}, {"date": "2017-12-20", "column": "特設ガチャ", "names": ["レン"]}]
+    assert C.verify(["レン"], False, entries) == ("full", [1])
+    assert C.verify(["レン"], False, entries[:1]) == ("none", [])

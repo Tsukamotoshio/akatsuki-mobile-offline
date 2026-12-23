@@ -82,6 +82,11 @@ def _overlap(names, entry):
     return sum(1 for n in names if any(same_name(n, w) for w in entry["names"]))
 
 
+def _is_box(entry):
+    """BOX 池的期或横幅：只配给没有 UP 的组，UP 池不用它（同一个角色两种池都开过）。"""
+    return "BOX" in entry.get("column", "")
+
+
 def verify(names, uniform, entries):
     """→ (status, 对上的期的下标列表)。entries 是 wiki 的期：{"date", "column", "names": [...]}。"""
     if uniform:                                       # 整池等权重：wiki 只列 UP 或 BOX 头奖，池越大越容易「恰好」对上某一期，没有区分度，不下结论
@@ -90,7 +95,7 @@ def verify(names, uniform, entries):
         return "none", []
     if len(names) >= WIDE:
         return "wide", []
-    scored = [(_overlap(names, e) / len(names), j) for j, e in enumerate(entries)]
+    scored = [(_overlap(names, e) / len(names), j) for j, e in enumerate(entries) if not _is_box(e)]           # BOX 栏的期是另一种池
     best = max((s for s, _ in scored), default=0)
     status = "full" if best >= 1 else "partial" if best >= 0.5 else "weak" if best > 0 else "none"
     hits = [j for s, j in scored if s >= best and best > 0]
@@ -145,6 +150,8 @@ def assign_covers(items, banners):
         if not it["up_names"] or not it["date"]:
             continue
         for j, b in enumerate(banners):
+            if _is_box(b):
+                continue
             gap = abs(_day(b["start"]) - _day(it["date"]))
             hit = sum(1 for n in it["up_names"] if any(same_name(n, w) for w in b["names"])) / max(len(it["up_names"]), len(b["names"]), 1)
             if gap <= COVER_DAYS and hit >= 0.5:
@@ -172,7 +179,7 @@ def _reuse_covers(items, banners, used):
         names = it["up_names"] or (it["pool_names"] if len(it["pool_names"]) == 1 else [])
         if it["cover"] or not names:
             continue
-        same = [j for j, b in enumerate(banners) if len(b["names"]) == len(names) and all(any(same_name(n, w) for w in b["names"]) for n in names)]
+        same = [j for j, b in enumerate(banners) if _is_box(b) == (not it["up_names"]) and len(b["names"]) == len(names) and all(any(same_name(n, w) for w in b["names"]) for n in names)]
         if same:
             best = min(same, key=lambda j: (j in used, abs(_day(banners[j]["start"]) - when(it)), j))
             it["cover"] = banners[best]["file"]
