@@ -22,6 +22,7 @@ import game_server as GS                                              # noqa: E4
 from . import legacy_resume as LR                                     # noqa: E402
 from . import rewrite as RW                                           # noqa: E402
 from .ids import C_ARENA, C_BATTLE, C_CONQUERING            # noqa: E402
+from .services import level as LV                                      # noqa: E402
 from .services.craft import apply_extra                               # noqa: E402
 from .services import dungeon as DG                                   # noqa: E402
 from .services import dungeon_battle as DB                             # noqa: E402
@@ -107,6 +108,7 @@ def start(design, skip_tutorials=False):
     install_battle_start()
     install_retreat()
     install_endless_tower(design)
+    install_level(design)
     install_challenge(design)
     install_kit_battles()
     install_leveling(design)
@@ -460,6 +462,17 @@ def install_transmute(design):
         log.info("装備錬成：目标 %s 素材 %s keep=%s → %s，错误码 %d", uids[1:2], [m[1] for m in mats], keep, result, err)
 
     EQ._enhance, EQ._recreate = enhance, recreate
+
+
+def install_level(design):
+    """等级同步 512 统一由 services/level 拼：旧代码升级、发角色后推的也走它。"""
+    import handlers as H
+
+    def h_level(conn, u32=(), u64=(), s32=(), strs=()):
+        for index, body, texts in LV.messages(design, conn.state):
+            conn.push(index, uint32=body, strings=texts)
+
+    H.h_level, H.push_level_sync = h_level, h_level
 
 
 def install_identify(design):
@@ -1446,15 +1459,7 @@ class LegacyConn(GS.Conn):
         return int(info["id"]) if info else 0
 
     def _level_messages(self):
-        """等级同步 512（玩家、游击士、每个角色实例一条 Level 实体，旧处理器拼）：让它推进一个临时的收集器，原样取回。"""
-        import handlers as H
-        got = []
-        self.push = lambda index, uint32=None, uint64=None, sint32=None, strings=None: got.append((index, uint32 or [], strings or []))
-        try:
-            H.h_level(self, [[256]], [], [], [])
-        finally:
-            del self.push                            # 回到类上的 push
-        return got
+        return LV.messages(self.design, self.state)
 
     def _trained(self, result):
         """训练做完后旧实现管的连带：成就计数（训练次数、用咪西训练、角色升级）和存档。"""

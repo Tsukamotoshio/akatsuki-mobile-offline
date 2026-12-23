@@ -1,14 +1,14 @@
-"""分队等级：骨架，还没有路由。现状：旧实现处理。
-
-步骤：本地 docs/mobile/07-进度与实施手册.md 的 1b（附录 K.4）。
-只有同步 256；排在角色发放（3a-4）迁完之后。
-命令号和错误码：proto.MODULES["level"]（从客户端枚举生成）。
-"""
+"""分队等级（PlayerLevel）：只有同步 256 → 512（分片）。内容见 services/level。"""
+from ..ids import S_LEVEL
 from ..proto import MODULES
+from ..services import level as LV
 
 M = MODULES["level"]
 SAVE_KEYS = ()
 
 
 def register(router):
-    pass
+    @router.route(S_LEVEL, M.up["Sync"])
+    def sync(ctx, rpc):
+        for index, u32, strs in LV.messages(ctx.design, ctx.session):
+            ctx.send(index, u32=u32, strs=strs)

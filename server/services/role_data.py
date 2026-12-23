@@ -91,13 +91,16 @@ class RoleData:
                 self._avatar_group.setdefault(row["_avatarId"], row["_roleGroup"])
 
     def level(self, state, row, rid, uid):
+        return self.level_xp(state, row, rid, uid)[0]
+
+    def level_xp(self, state, row, rid, uid):
         lv_table = state.get("role_lv") or {}
         rec = lv_table.get(uid)
         if rec is None and uid == base_uid(state, rid):
             rec = lv_table.get(str(rid))                 # 很老的存档：按角色 id 记
         lv = int((rec or {}).get("lv") or 1)
         group = self._level.get(row["_levelGroup"])
-        return min(max(lv, group["_lvMin"]), group["_lvMax"]) if group else lv
+        return min(max(lv, group["_lvMin"]), group["_lvMax"]) if group else lv, int((rec or {}).get("xp") or 0)
 
     def orbment(self, row, mine):
         orb = self._orb.get(row["_orbment"])
