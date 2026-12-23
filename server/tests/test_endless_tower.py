@@ -210,8 +210,8 @@ def test_the_floor_rules_follow_the_floor_and_who_is_there(monkeypatch, tmp_path
 def test_party_is_the_tower_team_split_into_starters_and_bench():
     saved = {"2": {"members": ["role-local-%d" % i for i in (5, 1, 2, 3, 4)], "deploy": [1] * 8}}
     rid_of = {"role-local-%d" % i: i for i in range(1, 6)}
-    assert ET.party(saved, 2, DEFAULT, OWNED, rid_of) == {"starters": [5, 1, 2, 3], "subs": [4], "slots": [1] * 8}
-    assert ET.party({}, 0, DEFAULT, OWNED, rid_of)["starters"] == [1, 2, 3, 4]      # 没存过：当前那套编成
+    assert ET.party(saved, 2, DEFAULT, OWNED, rid_of) == {"starters": [(i, "role-local-%d" % i) for i in (5, 1, 2, 3)], "bench": [(4, "role-local-4")], "slots": [1] * 8}
+    assert ET.party({}, 0, DEFAULT, OWNED, rid_of)["starters"] == [(i, "role-local-%d" % i) for i in (1, 2, 3, 4)]      # 没存过：当前那套编成
 
 
 def test_route_start_stage_spends_the_key_replies_then_starts_the_battle(monkeypatch):
@@ -220,8 +220,8 @@ def test_route_start_stage_spends_the_key_replies_then_starts_the_battle(monkeyp
     energy, reply = call(s, 1, (1, 0), battles=battles)
     assert energy.index == C_ENERGY and json.loads(energy.strs[0][0])["energy"] == 9
     assert reply.index == C_ENDLESS_TOWER and reply.s32 == ((4097,), (0, 1, 0))
-    [(tid, quest, team, spec)] = battles
-    assert (tid, quest, team["starters"], team["subs"], spec["roles"]) == (1, 601, [1, 2, 3, 4], [5], [800002, 800002, 800001])
+    [(quest, team, spec)] = battles
+    assert (quest, *([rid for rid, _ in team[row]] for row in ("starters", "bench")), spec["roles"]) == (601, [1, 2, 3, 4], [5], [800002, 800002, 800001])
     [locked] = call(s, 1, (2, 0), battles=battles)
     assert locked.s32 == ((4097,), (ET.INVALID_TOWER_ID, 2, 0)) and len(battles) == 1
     s2 = {"quests": done(601), "energies": {"4096": 0}}
@@ -246,79 +246,6 @@ def test_wipe_out_needs_all_stars_and_gives_the_wipe_gift():
         assert nostar.s32 == ((4097,), (ET.CAN_NOT_WIPE_OUT, 2, 1))
     finally:
         TABLES["endless_tower"][2]["_wipeOutGift"] = 0
-
-
-def fake_legacy(monkeypatch):
-    import types
-    log = {"quests": [], "gifts": [], "stars": [], "runs": [], "persist": 0}
-    done_ = set()
-
-    def complete(conn, q, run_reward=True):
-        assert run_reward is False
-        done_.add(q)
-        log["quests"].append(("complete", q))
-    monkeypatch.setitem(sys.modules, "quests", types.SimpleNamespace(
-        done=lambda conn, q: q in done_, start=lambda conn, q: log["quests"].append(("start", q)), complete=complete,
-        persist=lambda conn: log.__setitem__("persist", log["persist"] + 1)))
-    monkeypatch.setitem(sys.modules, "rewards", types.SimpleNamespace(grant_result=lambda conn, res, tag="": log["gifts"].append(res["currency"])))
-    monkeypatch.setitem(sys.modules, "achv", types.SimpleNamespace(grant=lambda conn, ids: log["stars"].append(list(ids))))
-    monkeypatch.setitem(sys.modules, "endless_tower", types.SimpleNamespace(is_tower_trigger=None, after_battle=None))
-    log["exp"] = []
-
-    def reward_json(conn, win):                                               # 旧结算：一场只算一次
-        if not win:
-            return {"items": {}}
-        if conn.state.get("battle_rewarded"):
-            return conn.state["battle_reward_json"]
-        out = {"items": {"5": 1}, "sepiths": {}, "exps": {}, "death": 0}
-        conn.state.update(battle_rewarded=True, battle_reward_json=out)
-        return out
-    monkeypatch.setitem(sys.modules, "battle", types.SimpleNamespace(
-        player_starter_roles=lambda conn=None: ["main"], bench_roles=lambda conn=None: ["sub"],
-        _ally_battle_slots=lambda conn: conn.state.get("deploy_slots"), run_auto_battle=lambda conn, mobs=None: log["runs"].append(mobs),
-        push_start_battle=lambda conn: log["runs"].append("开场"), reward_json=reward_json))
-    monkeypatch.setitem(sys.modules, "leveling", types.SimpleNamespace(
-        add_xp=lambda conn, n: log["exp"].append(n), push_update=lambda conn: log["exp"].append("推送")))
-    return log
-
-
-class Conn:
-    def __init__(self, state):
-        self.state = state
-
-
-def test_bridge_settles_only_the_floor_being_fought_and_gives_the_first_clear_gift_once(monkeypatch):
-    from server import legacy_bridge as LB
-    log = fake_legacy(monkeypatch)
-    LB.install_endless_tower(D)
-    import endless_tower as LT
-    assert LT.is_tower_trigger(2201) and not LT.is_tower_trigger(200001)     # 认的是表里的触发器，不是 PC 版的号段
-    conn = Conn({})
-    LT.after_battle(conn, 2001)
-    assert log["quests"] == [] and log["stars"] == []                          # 没在打这一层：不结算
-    conn.state[LB.TOWER_BATTLE] = {"tower": 1}
-    LT.after_battle(conn, 2001)
-    assert log["quests"] == [("start", 601), ("complete", 601)] and log["gifts"] == [{16: 150}] and log["stars"] == [[71, 72]]
-    assert LB.TOWER_BATTLE not in conn.state and log["persist"] == 1
-    conn.state[LB.TOWER_BATTLE] = {"tower": 1}
-    LT.after_battle(conn, 2001)                                                # 再打一次：任务已完成，不再发初回奖励；星照给
-    assert len(log["quests"]) == 2 and len(log["gifts"]) == 1 and len(log["stars"]) == 2
-
-
-def test_bridge_battle_uses_the_tower_party_until_another_battle_starts(monkeypatch):
-    from server import legacy_bridge as LB
-    log = fake_legacy(monkeypatch)
-    LB.install_endless_tower(D)
-    import battle as B
-    conn = Conn({"deploy_slots": [0] * 8})
-    party = {"starters": [5, 1], "subs": [2], "slots": [3, 2, 1, 2, 2, 2, 0, 2]}
-    conn.state.update({LB.TOWER_PARTY: party, LB.TOWER_ARMED: True})
-    B.run_auto_battle(conn, "塔")
-    assert B.player_starter_roles(conn) == [5, 1] and B.bench_roles(conn) == [2] and B._ally_battle_slots(conn) == party["slots"]
-    assert LB.TOWER_ARMED not in conn.state                                   # 标记用掉了，队伍留到结算之后
-    B.run_auto_battle(conn, "别的战斗")
-    assert LB.TOWER_PARTY not in conn.state and B.player_starter_roles(conn) == ["main"] and B._ally_battle_slots(conn) == [0] * 8
-    assert log["runs"] == ["塔", "别的战斗"]
 
 
 def test_progressive_price_follows_the_client_sequence_rules():
@@ -419,23 +346,3 @@ def test_route_start_counts_the_daily_challenge_only_for_the_main_tower(monkeypa
         router.dispatch(ctx, Rpc.make(S_ENDLESS_TOWER, s32=[[1], [tower, 0]], strs=[[]]))
         ctx.commit()
     assert counted == [1]                                                    # 属性塔不算
-
-
-def test_bridge_gives_the_clear_reward_once_and_lists_the_drops(monkeypatch):
-    from server import legacy_bridge as LB
-    log = fake_legacy(monkeypatch)
-    TABLES["endless_tower"][1]["_rExp"] = "50"
-    TABLES["giftbox"][901] = {"_typeData": [1, 2], "_pidData": [16, 300011], "_amountData": [1100, 1], "_id": 901}
-    try:
-        LB.install_endless_tower(D)
-        import battle as B
-        conn = Conn({"battle_mobs": {"trigger_id": 2001}})
-        assert B.reward_json(conn, True)["items"] == {"5": 1} and log["gifts"] == [] and log["exp"] == []   # 没在打塔
-        conn = Conn({"battle_mobs": {"trigger_id": 2001}, LB.TOWER_BATTLE: {"tower": 1}})
-        out = B.reward_json(conn, True)
-        assert out["items"] == {"5": 1, "300011": 1} and log["gifts"] == [{16: 1100}] and log["exp"] == [50] and conn.state["player_level_push_pending"]
-        assert B.reward_json(conn, True) is out and len(log["gifts"]) == 1      # 同一场再取：不再发
-        assert B.reward_json(Conn({"battle_mobs": {"trigger_id": 2001}, LB.TOWER_BATTLE: {"tower": 1}}), False) == {"items": {}}
-    finally:
-        TABLES["endless_tower"][1].pop("_rExp")
-        TABLES["giftbox"][901] = {"_typeData": [1], "_pidData": [16], "_amountData": [1100], "_id": 901}

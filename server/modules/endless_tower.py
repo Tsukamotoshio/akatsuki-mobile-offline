@@ -112,12 +112,12 @@ def register(router):
         for update in updates:
             ctx.send(C_ENERGY, u32=[[EN.UPDATE], []], strs=[[update]])
         _start_reply(ctx, 0, tower, False)
-        log.info("无限之塔第 %s 层开战：敌人 %s（Lv%s），队伍 %s", tower, spec["roles"], spec["lv"], team["starters"] + team["subs"])
+        log.info("无限之塔第 %s 层开战：敌人 %s（Lv%s），队伍 %s", tower, spec["roles"], spec["lv"], team["starters"] + team["bench"])
 
         def run():
             if ET.counts_daily(row):
                 ctx.legacy["tower_challenged"]()
-            ctx.legacy["tower_battle"](row["_id"], row["_quest"], team, spec)
+            ctx.legacy["tower_battle"](row["_quest"], team, spec)
             return []
         ctx.defer(run)
 

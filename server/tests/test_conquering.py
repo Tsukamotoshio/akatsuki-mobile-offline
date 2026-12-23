@@ -271,7 +271,7 @@ def conn(monkeypatch):
     from server import legacy_bridge as LB
     c = LB.LegacyConn.__new__(LB.LegacyConn)
     fight = {**battle([unit(S.PLAYER, (5, 5))], [unit(S.ENEMY, (6, 5))]), "bench": [], "waves": [{"source": "conquering", "kits": [], "stage": 2, "team": 1}]}
-    c.state = {LB.KIT_BATTLE: CQ.KEY, "in_battle": True, "battle_mobs": {"party": {}}, BS.FIGHT: fight}
+    c.state = {"in_battle": True, "battle_mobs": {"source": CQ.KEY}, BS.FIGHT: fight}
     c.settled = []
     monkeypatch.setattr(LB.LegacyConn, "_kit_settle", lambda self, b: self.settled.append(b["waves"][0]["stage"]))
     return c
@@ -288,7 +288,7 @@ def test_a_fight_that_cannot_be_resumed_is_settled_and_leaves_nothing(conn, monk
     from server import legacy_bridge as LB
     monkeypatch.setattr(LB.LR, "battle_messages", lambda c: 1 / 0)
     assert conn._resume_battle() == [] and conn.settled == [2]
-    assert not {LB.KIT_BATTLE, "in_battle", "battle_mobs", BS.FIGHT} & set(conn.state)
+    assert not {"in_battle", "battle_mobs", BS.FIGHT} & set(conn.state)
 
 
 def test_a_request_without_its_arguments_is_answered(game):

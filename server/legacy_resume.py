@@ -49,6 +49,10 @@ def load(conn):
     conn.resuming = False
     if frozen:
         conn.state.update(RS.thaw(frozen))
+        booked, fight = conn.state.get("battle_mobs") or {}, conn.state.get(BS.FIGHT) or {}
+        if booked.get("source") == "dungeon":                              # 这两样是 W5d 之前存下的没有的
+            booked.setdefault("mob", conn.state.get("dungeon_mob_uid"))
+        fight.setdefault("slots", None)
     return bool(conn.state.get("in_battle"))
 
 
@@ -58,27 +62,10 @@ def drop(conn):
     persist(conn, None)
 
 
-def _int_keys(book):
-    return {int(k): v for k, v in (book or {}).items()}
-
-
 def condition(conn):
-    """地城里我方每人的血量、EP、CP {uid: {属性: 值}}：上一场打完（或正在打的）账本，还没打过是空的。
-    血量至少 1（客户端打完把战斗单位写回队伍时的规则）。"""
-    import battle as B
-    state = conn.state
-    if fight := BS.running(state):
-        return BS.condition(fight)
-    hps, eps, cps = state.get("role_hp") or [], _int_keys(state.get("role_ep")), _int_keys(state.get("cp"))
-    out = {}
-    if not hps:
-        return out
-    for order in range(B.enemy_first_order(conn)):
-        uid = B._unit_uid(conn, order)
-        if uid and order < len(hps):
-            values = {RS.HP: max(1, hps[order]), RS.EP: eps.get(order), RS.CP: cps.get(order)}
-            out[uid] = {k: v for k, v in values.items() if v is not None}
-    return out
+    """地城里我方每人的血量、EP、CP {uid: {属性: 值}}：正在打的，或者上一场打完时的，还没打过是空的。"""
+    fight = BS.running(conn.state)
+    return BS.condition(fight) if fight else conn.state.get(BS.CONDITION) or {}
 
 
 def units(conn, fight):

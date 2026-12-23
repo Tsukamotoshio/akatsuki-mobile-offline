@@ -118,7 +118,7 @@ def check(st, stage, team):
 
 
 def sortie(st, stage, team):
-    """开战要的 (spec, side)：side 是我方，见 modules/battle.open_battle；没有 "places"，由桥排站位。st["kits"] 要先冻结好。"""
+    """开战要的 (spec, side)：side 是我方，见 modules/battle.open_battle。st["kits"] 要先冻结好。"""
     st["count"] += 1
     kits = [st["kits"][uid] for uid in living(st, team)]
     foes = st["enemies"][stage - 1]["kits"]

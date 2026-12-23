@@ -25,6 +25,9 @@ from .turn import point, updates
 RESIST = 50
 TOUGH = 2
 FIGHT = "fight"                                                    # 进行中的战斗在会话里的键
+CONDITION = "battle_condition"                                     # 地城里上一场打完时每人的 {uid: {"1" 血量, "3" EP, "5" CP}} 在会话里的键
+ALLIES = [(8, 10), (8, 7), (9, 9), (7, 8)]                            # 没设阵形时先发站的格子（场景的 board 数据，敌人的也是）
+ENEMIES = [(7, 4), (9, 5), (11, 8), (5, 7), (8, 7), (12, 5), (3, 5), (13, 3)]
 HP, EP, CP = "1", "3", "5"                                         # condition 的键（RoleAttribute）
 
 
@@ -98,6 +101,19 @@ def harden(battle, resist, wither):
     for unit in members(battle).values():
         unit["resist"] = {**unit["resist"], **{case: unit["resist"].get(case, 100) * resist / 100 for case in (*ST.AILMENTS, *ST.RESIST_GROUPS[200000])}, E.DEATH: 0}
         unit["wither"] = wither
+
+
+def deployment(slots, ours, foes):
+    """站位表 {order: {"position", "direction"}}。slots：阵形设置 [x, y, …]（营地里的坐标），没有用默认的；没给到的人站营地里空着的格子。敌人的格子 settle 再按体型重排。
+    0–15 都要有，客户端查不到会出错。"""
+    fixed = [(5 + x, 10 + y) for x, y in zip(slots[::2], slots[1::2])] if slots else ALLIES
+    spare = [cell for cell in ((x, y) for y in range(10, 16) for x in range(5, 12)) if cell not in fixed]
+    cells = []
+    for i in range(ours):
+        cells.append(fixed[i] if i < len(fixed) and fixed[i] not in cells else spare.pop(0))
+    cells = [(cell, 6) for cell in cells] + [((ENEMIES[k] if k < len(ENEMIES) else (7, 4 + k)), 1) for k in range(foes)]
+    cells += [((8, 8), 0)] * (16 - len(cells))
+    return {str(i): {"position": {"x": x, "y": y}, "direction": to} for i, ((x, y), to) in enumerate(cells)}
 
 
 def settle(design, place, roles, first):

@@ -47,6 +47,7 @@ RUN = "dungeon_run"
 KEYS = (RUN, *EN.KEYS)
 READ = ("player_lv",)                                                    # AP 上限按分队等级算
 BATTLE_SCENE = 1
+STARTERS = 4
 REPLY_ENTER = 256                                                        # 进本和重连进本的应答
 RETREAT = 3
 ERR_ENTER, ERR_INTERACT, ERR_AP = 2, 5, 35
@@ -124,6 +125,21 @@ def team_rows(design, run, team):
 def team_json(design, run, team):
     """进本应答 strs[1]。"""
     return json.dumps(team_rows(design, run, team), ensure_ascii=False, separators=(",", ":"))
+
+
+def team_uids(run, main):
+    """这一局的先发、替补 [[uid…], [uid…]]：地城里换过人的看 run["team"]，没换过就是主编成 main。空位去掉。"""
+    team = (run or {}).get("team")
+    return [team[:STARTERS], team[STARTERS:]] if team else [[uid for uid in row if uid] for row in main[:2]]
+
+
+def reorder(s, main, order):
+    """地城里改编成：order 是现在这支队伍里的下标，前 4 个是先发。对不上的返回 False。"""
+    now = [uid for row in team_uids(s[RUN], main) for uid in row]
+    if not order or len(set(order)) < len(order) or not set(order) <= set(range(len(now))):
+        return False
+    s[RUN] = dict(s[RUN], team=[now[i] for i in order])
+    return True
 
 
 def reconnect_strings(data, run, team, condition, done):

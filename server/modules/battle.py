@@ -50,7 +50,7 @@ def sender(ctx):
 
 def open_battle(ctx, spec, side):
     """spec：敌人编成（services/dungeon_battle.spec），"cp" 是没打过的人开场的 CP，"next" 是连续战后面的几战；side：桥给的我方 {"starters", "bench": [(角色, uid)], "condition", "places"}。"""
-    ctx.put(FIGHT, prepare(ctx, [spec, *spec.get("next", ())], side["places"], 0, side))
+    ctx.put(FIGHT, prepare(ctx, [spec, *spec.get("next", ())], 0, side))
     announce(ctx)
 
 
@@ -59,9 +59,10 @@ def announce(ctx):
     turn.begin(sender(ctx), battle, start.battle_input(battle))
 
 
-def prepare(ctx, waves, places, n, side):
+def prepare(ctx, waves, n, side):
     """第 n 战（从 0 数）的状态。"""
-    design, spec, place, first = ctx.design, {**waves[0], **waves[n]}, places[n], len(side["starters"])
+    design, spec, first = ctx.design, {**waves[0], **waves[n]}, len(side["starters"])
+    place = start.deployment(side.get("slots"), first + len(side["bench"]), len(spec["roles"]))
     sheet, crafts = Heroes(design), Crafts(design)
     kits = side.get("kits") or start.kits(design, RoleData(design), ctx.session, side["starters"] + side["bench"], crafts, ctx.legacy["craft_data"]())
     everyone = start.heroes(design, sheet, kits, side["condition"], spec.get("cp", 0), place, 0, crafts)
@@ -73,7 +74,7 @@ def prepare(ctx, waves, places, n, side):
     else:
         enemies = start.mobs(design, spec["roles"], spec["uids"], spec["lv"], place, len(everyone), pierce, spec.get("only", 0), spec.get("tough", 0), spec.get("hp", 0))
     battle = start.create(everyone[:first], everyone[first:], enemies, design.row("mob_group", spec["group"]), spec, place, n + 1, len(waves))
-    battle["waves"], battle["places"] = waves, places
+    battle["waves"], battle["slots"] = waves, side.get("slots")
     for i, (who, text, leaders) in enumerate(spec.get("notes", ())):
         note.attach(design, battle, who, text, "rule-%d" % i, leaders)
     if "ai_skill" in spec:
@@ -99,8 +100,8 @@ def prepare(ctx, waves, places, n, side):
 def follow(ctx, battle):
     """连续战赢了一战：排好下一战，等客户端发 107 再开场。血量、EP、CP 接着上一战的（wiki 連続迎撃戦），状态不带；续战次数客户端收到 201 就从 0 数，这里也是。"""
     ours = [(u["role"], u["uid"]) for _, u in sorted(battle["units"].items()) if u["side"] == state.PLAYER]
-    side = {"starters": ours, "bench": [(u["role"], u["uid"]) for u in battle["bench"]], "condition": start.condition(battle)}
-    after = prepare(ctx, battle["waves"], battle["places"], battle["info"]["now_wave"], side)
+    side = {"starters": ours, "bench": [(u["role"], u["uid"]) for u in battle["bench"]], "condition": start.condition(battle), "slots": battle["slots"]}
+    after = prepare(ctx, battle["waves"], battle["info"]["now_wave"], side)
     ctx.put(FIGHT, {**after, "ko": battle.get("ko", False), "sepith": battle.get("sepith", 0), "waiting": True})
 
 
@@ -231,12 +232,16 @@ def register(router, rng=None, rules=None):
             log.warning("第 %d 次续战不行：价格 %s", times, price)
             return ctx.send(C_BATTLE, u32=[[M.down["Error"]], []], s32=[[M.errno["DataNotMatch"]]], strs=[[]])
         act.again()
-        ctx.legacy["battle_again"](times)
+        ctx.legacy["battle_again"]()
         for update in updates:
-            ctx.send(*currency.update_rpc(update))
+            index, u32, s32, strs = currency.update_rpc(update)
+            ctx.send(index, u32=u32, s32=s32, strs=strs)
 
-    @router.route(S_BATTLE, M.up["EndReward"], when=fighting)
-    def next_wave(ctx, rpc):
+    @router.route(S_BATTLE, M.up["EndReward"])
+    def end_reward(ctx, rpc):
+        """玩家点完了结算，或者输了不续战。连续战赢了一战的，接着开下一战。"""
+        if not fighting(ctx.session):
+            return ctx.legacy["battle_closed"]()
         if not waiting(ctx.session):                               # 重复的
             return
         ctx.send(C_BATTLE, u32=[[M.down["EndReward"]], []], s32=[[]], strs=[[]])

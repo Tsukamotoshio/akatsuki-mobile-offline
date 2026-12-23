@@ -2,7 +2,6 @@
 import json
 import os
 import sys
-import types
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -62,7 +61,7 @@ def call(session, cmd, ints=(), at=NOW, battles=None):
 def test_spec_is_the_weekday_boss_with_its_minions():
     spec = CH.battle_spec(D, DAY)
     assert spec["roles"] == [1000031, 1000038, 1000039, 1000040] and spec["group"] == 90001 and spec["scene"] == 18
-    assert sum(spec["hps"]) == FULL and spec["raid"]
+    assert sum(spec["hps"]) == FULL
     assert (spec["source"], spec["type"], spec["ai_skill"], spec["final"]["turns"], spec["final"]["skill"]) == ("raid", 2, 100, 30, 1000036)
     assert CH.battle_spec(D, DAY + timedelta(days=1))["roles"] == [1000033, 1000044, 1000045, 1000046]      # 周二 火
     assert CH.battle_spec(D, DAY + timedelta(days=6))["roles"] == [1000037, 1000056, 1000057, 1000058]      # 周日 幻
@@ -122,12 +121,6 @@ def test_reward_stays_when_the_storage_is_full(monkeypatch):
     assert out == [(C_CHALLENGE, 65535, [CH.BAG_FULL], [])] and session["challenge"]["damage"] == FULL and "items" not in session
 
 
-def test_damage_counts_every_enemy_and_ignores_healing_above_full():
-    assert CH.damage_dealt([100.0, 10.0], None) == 0
-    assert CH.damage_dealt([100.0, 10.0], [40.0, -5.0]) == 70
-    assert CH.damage_dealt([100.0, 10.0], [120.0, 10.0]) == 0
-
-
 def test_sync_replies_with_eight_ints_and_the_rankings():
     session = {"challenge": state(free=1, best=2000, damage=3000, guild_damage=3000), "guild": {"name": "a@b", "uid": "g1"}, "player_name": "P"}
     out = call(session, 272)
@@ -154,71 +147,3 @@ def test_claim_sends_items_report_and_sync():
     session = {"challenge": state(free=1, damage=FULL)}
     out = call(session, 529, at=NOW + timedelta(days=1))
     assert [o[0] for o in out] == [C_BACKPACK, C_CHALLENGE, C_CHALLENGE] and out[1][1:3] == (785, [2500000, 0]) and out[2][2][3] == 0
-
-
-class Conn:
-    def __init__(self, st):
-        self.state, self.pushed = st, []
-
-    def push(self, index, uint32=None, sint32=None, strings=None, **_):
-        self.pushed.append((uint32[0][0], sint32[0] if sint32 else [], strings[0]))
-
-
-def install(monkeypatch):
-    from server import legacy_bridge as LB
-    log = {"items": [], "bumps": [], "starts": 0, "saved": None, "points": 0}
-    periods = {}
-    battle = types.SimpleNamespace(push_start_battle=lambda conn: log.__setitem__("starts", log["starts"] + 1))
-    raid = types.SimpleNamespace(on_battle_end=None, _st=None)
-    for name, mod in {"battle": battle, "challenge": raid, "quests": types.SimpleNamespace(persist=lambda conn: log.__setitem__("saved", json.dumps([conn.state, periods]))),
-                      "currency": types.SimpleNamespace(grant=lambda conn, t, n: log.__setitem__("points", log["points"] + n)),
-                      "items": types.SimpleNamespace(grant=lambda conn, i, n: log["items"].append((i, n))),
-                      "achv": types.SimpleNamespace(_period=lambda conn, k: periods.setdefault(k, {"counts": {}}), sync_progress=lambda conn: None, _team_power=lambda conn: 9,
-                                                    bump=lambda conn, k: log["bumps"].append(k))}.items():
-        monkeypatch.setitem(sys.modules, name, mod)
-    LB.install_challenge(D)
-    return LB, battle, raid, log, periods
-
-
-def test_bridge_settles_the_battle(monkeypatch):
-    LB, battle, raid, log, periods = install(monkeypatch)
-    conn = Conn({"battle_type": 2, "challenge_battle": True, LB.RAID_HPS: [100.0, 10.0], "mob_hp": [30.0, 0.0]})
-    raid.on_battle_end(conn)
-    assert conn.state["challenge"]["damage"] == 80 and log["items"] == [(8056, 1), (261, 2)] and log["bumps"] == []
-    assert not {"battle_type", "challenge_battle", LB.RAID_HPS} & set(conn.state)
-    assert [p[0] for p in conn.pushed] == [784, 786] and json.loads(conn.pushed[1][2][0]) == [{"id": 8056, "count": 1}, {"id": 261, "count": 2}]
-    assert periods["day"]["counts"] == {"d_raid": 1, "d_raid_damage": 80} and periods["week"]["counts"] == {"w_raid": 1, "w_raid_damage": 80}
-    assert conn.state["raid_all"] == {"total": 80, "battles": 1, "best": 80} and log["saved"] == json.dumps([conn.state, periods]) and log["points"] == 0
-
-
-def test_bridge_refreshes_guild_contributions_and_reports_only_what_was_granted(monkeypatch):
-    LB, battle, raid, log, periods = install(monkeypatch)
-
-    def grant(conn, iid, n):
-        if iid == 261:
-            raise ValueError
-    monkeypatch.setattr(sys.modules["items"], "grant", grant)
-    conn = Conn({"guild": {"uid": "g"}, LB.RAID_HPS: [5000.0], "mob_hp": [0.0]})
-    raid.on_battle_end(conn)
-    assert log["points"] == 20 and [p[0] for p in conn.pushed] == [562, 562, 784, 786] and json.loads(conn.pushed[1][2][1])["uid-local-1"]["challenge_point"] == 5
-    assert json.loads(conn.pushed[3][2][0]) == [{"id": 8056, "count": 1}]
-
-
-def test_bridge_counts_a_battle_without_damage(monkeypatch):
-    LB, battle, raid, log, periods = install(monkeypatch)
-    raid.on_battle_end(Conn({LB.RAID_HPS: [100.0]}))
-    assert periods["day"]["counts"]["d_raid"] == 1 and log["bumps"] == ["cum_raid_zero"]
-
-
-def test_bridge_drops_leftover_marks_when_another_battle_starts(monkeypatch):
-    LB, battle, raid, log, periods = install(monkeypatch)
-    marks = {"battle_type": 2, "challenge_battle": True, LB.RAID_HPS: [1.0]}
-    conn = Conn({**marks, "battle_mobs": {"raid": True}})
-    battle.push_start_battle(conn)
-    assert conn.state["challenge_battle"] and conn.state["battle_type"] == 2
-    conn.state["battle_mobs"] = {}
-    battle.push_start_battle(conn)
-    assert set(conn.state) == {"battle_mobs"} and log["starts"] == 2
-    conn = Conn({"battle_type": 3})
-    battle.push_start_battle(conn)
-    assert conn.state["battle_type"] == 3                                        # 别的玩法自己设的不动

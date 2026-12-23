@@ -179,12 +179,6 @@ def battle_spec(design, day):
     group = GROUP + element
     spec = DB.spec(design, group, BOSS_UID, {str(group): lineup}, {}, scene)
     if spec:
-        spec.update(raid=True, ai_skill=SKILL_RATE, source="raid", type=2,
+        spec.update(ai_skill=SKILL_RATE, source="raid", type=2,
                     final={"clock": CLOCK, "turns": design.row("skill", LIMITER)["_add1_param"][0], "say": RELEASE, "lift": LIFTED, "speed": FASTER, "guard": GUARD, "skill": design.row("role", BOSS + element)[BIG]})
     return spec
-
-
-def damage_dealt(full, left):
-    """敌方全体实际掉的血。full：开场血量；left：现在的血量（还没建账就是没打）。"""
-    left = full if left is None else left
-    return int(sum(max(0.0, float(a) - max(0.0, float(b))) for a, b in zip(full, left)))

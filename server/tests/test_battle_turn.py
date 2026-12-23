@@ -14,7 +14,7 @@ from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_BACKPACK, C_BATTLE, C_CURRENCY, C_STATUS, S_BATTLE              # noqa: E402
 from server.modules import battle as module                        # noqa: E402
-from server.net.rpc import Rpc                                     # noqa: E402
+from server.net.rpc import Rpc, encode_rpcs                                     # noqa: E402
 from server.services import resume as RS                           # noqa: E402
 from server.services.battle import ai                             # noqa: E402
 from server.services.battle import damage as D                     # noqa: E402
@@ -198,17 +198,19 @@ class World:
             return out
         rpc = Rpc.make(S_BATTLE, u32=[[cmd]], s32=[ints], strs=[strs])
         if not self.router.handles(rpc, self.session):
-            assert self.over and cmd in (107, 115)                 # 打完以后归旧实现
-            return [(209, [], [])] if cmd == 107 else []
+            assert self.over and cmd == 115
+            return []
         before = {o: (u["pos"], u["attrs"][11]) for o, u in (self.fight or {"units": {}})["units"].items()}
-        out = self.router.dispatch(Ctx(None, self.session, design=Design(), legacy={"battle_over": self._settle, "battle_count": lambda counts, seen: (self.counts.update(counts), self.seen.extend(seen)), "battle_again": self.agains.append, "battle_quit": self.quit.append}), rpc)
+        shut = []
+        out = self.router.dispatch(Ctx(None, self.session, design=Design(), legacy={"battle_over": self._settle, "battle_count": lambda counts, seen: (self.counts.update(counts), self.seen.extend(seen)), "battle_again": lambda: self.agains.append(1), "battle_closed": lambda: self.over and shut.append((209, [], [])), "battle_quit": self.quit.append}), rpc)
+        encode_rpcs(out)                                               # 参数放错位置的，编码时才报错
         self.pushed += [m for m in out if m.index == C_BACKPACK]
         self.money = [m for m in out if m.index == C_CURRENCY]
         out = [m for m in out if m.index not in (C_BACKPACK, C_CURRENCY)]
         assert all(m.index == (C_STATUS if 512 <= m.u32[0][0] <= 516 else C_BATTLE) for m in out)
         shown = [json.loads(m.strs[0][0], parse_float=lambda text: pytest.fail("225 里有小数 " + text)) for m in out if m.u32[0][0] == 225]
         self._check_cells(before, {int(o) for infos in shown for info in infos for o, a in info["attackees_info"].items() if "new_position" in a})
-        return [(m.u32[0][0], m.s32[0] if m.s32 else m.u32[1], m.strs[0]) for m in out]
+        return shut + [(m.u32[0][0], m.s32[0] if m.s32 else m.u32[1], m.strs[0]) for m in out]
 
     def _check_cells(self, before, pushed):
         if not self.fight or self.fight.get("waiting"):
@@ -381,14 +383,6 @@ def test_battle_messages_without_a_battle_are_ignored():
     assert not router.handles(record, {}) and router.handles(record, {module.FIGHT: {"units": {}}})
 
 
-def test_a_battle_that_cannot_be_resumed_leaves_nothing(monkeypatch):
-    """换成重写的战斗之前存下的续玩数据，没有 FIGHT。"""
-    from server import legacy_bridge as LB
-    conn, _ = bridge(monkeypatch, {"in_battle": True, "battle_mobs": {"roles": [1]}, "story_battle_trigger": 60102, "battle_won": False})
-    monkeypatch.setattr(LB.LR, "drop", lambda c: None)
-    assert conn._resume_battle() == [] and conn.state == {"battle_won": False}
-
-
 def test_resume_leaves_fallen_enemies_out_and_fallen_allies_in(monkeypatch):
     from server import legacy_resume as LR
     world = World(1)
@@ -527,7 +521,7 @@ def test_continuing_costs_more_each_time_and_runs_out():
         assert world(110, [1, 1], []) == [] and world.session["currencies"]["1"][0] == left      # 重复的
         world(109, [0], [])
     lose(world)
-    assert world(110, [1, 1], [])[0][0] == 9999 and world.fight["lost"] and world.session["currencies"]["1"][0] == 255 and world.agains == [1, 2, 3]
+    assert world(110, [1, 1], [])[0][0] == 9999 and world.fight["lost"] and world.session["currencies"]["1"][0] == 255 and len(world.agains) == 3
 
 
 def test_the_last_hand_of_a_lost_battle_is_still_a_whole_hand():
@@ -668,105 +662,6 @@ def test_counts_reach_the_achievements_and_the_combat_record(monkeypatch):
     assert week == {"w_kill": 8, "w_scraft": 1} and book == [("sbreak", 1), ("evade", 2), ("disarm", 1), 100113] and len(synced) == 1
 
 
-# ---- 和旧实现的交接 ----
-def bridge(monkeypatch, state, end_battle=None):
-    from server.legacy_bridge import LegacyConn
-    conn, sent = LegacyConn.__new__(LegacyConn), []
-    conn.state = state
-    monkeypatch.setattr(LegacyConn, "push", lambda self, index, **kw: sent.append((index, kw)))
-    monkeypatch.setitem(sys.modules, "battle", SimpleNamespace(
-        battle_order_roles=lambda c: [11, 12, 13], player_starter_roles=lambda c: [11, 12],
-        _unit_uid=lambda c, order: "u%d" % order, enemy_first_order=lambda c: 3, deployment_map=lambda c: {"0": {}}, push_end_battle=end_battle))
-    monkeypatch.setattr(LegacyConn, "book_battle", staticmethod(lambda c, spec: c.state.update(role_hp=None, battle_mobs=spec)))
-    return conn, sent
-
-
-def test_opening_keeps_the_last_condition(monkeypatch):
-    state = {"dungeon_instance": 1, "role_hp": [30, 0, 9], "role_ep": {0: 5}, "cp": {0: 70}}
-    conn, _ = bridge(monkeypatch, state)
-    side = conn._new_battle({})
-    assert side["starters"] == [(11, "u0"), (12, "u1")] and side["bench"] == [(13, "u2")]
-    assert side["places"] == [{"0": {}}] and state["battle_mobs"] == {}
-    assert side["condition"] == {"u0": {"1": 30, "3": 5, "5": 70}, "u1": {"1": 1}, "u2": {"1": 9}}
-
-
-def test_settlement_writes_the_ledgers_back_and_holds_only_the_end_message(monkeypatch):
-    def end_battle(conn, win):
-        conn.push(C_BATTLE, uint32=[[202], []], sint32=[[]], strings=[["true" if win else "false"]])
-        conn.push(5, uint32=[[1]], strings=[[]])
-        conn.story("refresh")
-    fight, told = World(1).fight, []
-    for u in fight["units"].values():
-        u["hp"] = 0 if u["side"] == S.ENEMY else u["hp"]
-    fight["turns"] = 6
-    conn, sent = bridge(monkeypatch, {}, end_battle)
-    conn.teller = lambda ask, *args: told.append(ask)
-    assert conn._battle_over(fight) == ["true"] and [index for index, _ in sent] == [5] and "push" not in vars(conn)
-    assert told == ["refresh"]                                                                          # 结算时剧情引擎的消息照发
-    everyone = [u for _, u in sorted(BS.members(fight).items())]
-    assert conn.state["role_hp"] == [u["hp"] for u in everyone] and conn.state["cp"] == {i: u["cp"] for i, u in enumerate(everyone)}
-    assert conn.state["mob_hp"] == [u["hp"] for u in fight["units"].values() if u["side"] == S.ENEMY]
-    assert conn.state["battle_boss_acts"] == 6 and "battle_lost" not in conn.state
-
-    def broken(conn, win):
-        raise RuntimeError
-    conn, _ = bridge(monkeypatch, {}, broken)
-    with pytest.raises(RuntimeError):
-        conn._battle_over(fight)
-    assert "push" not in vars(conn)
-
-
-def test_retreat_continue_and_quit_keep_the_ledgers(monkeypatch):
-    from server import legacy_bridge as LB
-    fight = World(1).fight
-    fight["ko"] = True
-    ends, state = [], {"dungeon_instance": 1, "in_battle": True, "battle_mobs": {}}
-
-    def end_battle(conn, win):
-        ends.append(win)
-        conn.state.pop("in_battle", None)
-        conn.push(C_BATTLE, uint32=[[202], []], sint32=[[]], strings=[["false"]])
-    conn, sent = bridge(monkeypatch, state, end_battle)
-    conn._battle_over(fight)                                       # 双方都站着：撤退
-    assert state["battle_lost"] and state["dungeon_ko"] == 1 and ends == [False] and max(state["role_hp"]) > 0
-    B, healed = sys.modules["battle"], []
-    B.push_end_reward = lambda c: ends.append("reward")
-    B._restore_after_loss = lambda c: healed.append(c)
-    LB.install_retreat()
-    B._restore_after_loss(conn)
-    assert not healed and state["role_hp"] and not {"battle_lost", "battle_mobs"} & set(state)
-    B._restore_after_loss(conn)
-    assert healed == [conn]
-    state["in_battle"] = True                                      # 已经又开了一场
-    B._restore_after_loss(conn)
-    assert healed == [conn]
-    state.update(battle_lost=True, in_battle=None)
-    conn._battle_again(2)
-    assert state["in_battle"] and "battle_lost" not in state and (state["battle_continue_times"], state["dungeon_continue"]) == (2, 1)
-    assert conn.snapshot                                           # 付过钱了，马上存一份
-    monkeypatch.setattr(LB.LR, "persist", lambda c, frozen: ends.append(frozen["battle"] and frozen["state"]["fight"]))
-    monkeypatch.setattr(LB.LR, "saved_keys", lambda: ())
-    state["fight"], conn.resuming = {"again": 2, "units": {}}, False
-    LB.LR.after(conn)
-    LB.LR.after(conn)
-    assert ends[1:] == [repr(state["fight"])] and not conn.snapshot
-    state["fight"]["lost"] = True
-    B.push_end_reward(conn)                                        # 107：放弃了
-    assert "fight" not in state and ends[2:] == ["reward"]
-
-
-@pytest.mark.parametrize("now, expected", [({"in_battle": True, "battle_mobs": {1: 1}}, [False, "reward", "healed"]), ({"battle_mobs": {1: 1}}, ["reward"]),
-                                           ({"battle_lost": True, "battle_mobs": {1: 1}}, ["reward", "healed"]), ({}, [])])
-def test_force_quit_finishes_whatever_was_left(monkeypatch, now, expected):
-    """还在打的、赢了停在结算的、输了停在菜单的、已经收完尾的。"""
-    done = []
-    conn, _ = bridge(monkeypatch, dict(now), lambda c, win: (done.append(win), c.push(C_BATTLE, uint32=[[202], []], strings=[["false"]])))
-    B = sys.modules["battle"]
-    B.push_end_reward, B._restore_after_loss = lambda c: done.append("reward"), lambda c: done.append("healed")
-    conn._battle_quit(World(1).fight if now.get("in_battle") else None)
-    assert done == expected and conn.quitting
-
-
 # ---- 格子 ----
 def at(order, pos, mov=5, size=0):
     return {"order": order, "pos": list(pos), "size": size, "attrs": {11: mov}}
@@ -796,27 +691,6 @@ def test_stand(target, size, reach, expected):
     assert G.stand(me, G.body(foe["pos"], size), reach, G.walkable(me, [foe])) == expected
 
 
-def test_every_battle_with_a_source_is_opened_and_booked(monkeypatch):
-    from server import legacy_bridge as LB
-    conn, _ = bridge(monkeypatch, {"role_hp": [30, 9, 9]})
-    booked, opened, B = [], [], sys.modules["battle"]
-    monkeypatch.setattr(LB.LegacyConn, "book_battle", None)
-    B.run_auto_battle = lambda c, spec: booked.append(spec)
-    LB.install_open_battle()
-    conn.opener = lambda spec, side: opened.append((spec, side["condition"])) or True
-    start, ours = B.run_auto_battle, {"source": "training"}
-    conn.state["battle_mobs"] = ours
-    start(conn, {"roles": [1]}), start(conn)                                # 没有编成的不开
-    assert not booked and not opened
-    start(conn, ours)
-    assert booked == [ours]                                                # 旧实现照旧记账
-    assert opened == [(ours, {})]                                          # 不在地城里：上一场剩的血不带过来
-    conn.opener = lambda spec, side: False
-    conn.state.update(in_battle=True, battle_mobs=ours, quickbattle={"te": 1}, story_battle_trigger=60102)
-    start(conn, ours)
-    assert not {"in_battle", "battle_mobs", "quickbattle", "story_battle_trigger"} & set(conn.state)
-
-
 @pytest.mark.parametrize("chance", [None, 0, 100])
 def test_a_battle_can_set_how_often_enemies_use_skills(monkeypatch, chance):
     seen, choose = set(), turn.ai.choose
@@ -837,42 +711,13 @@ def test_the_client_is_told_what_the_stage_changed_on_the_first_turn():
     assert [ints[1:] for ints in told] == [[S.MAX_HP, foe["raw"][S.MAX_HP]], [S.MAX_HP - 1, foe["raw"][S.MAX_HP]]]
 
 
-def test_a_story_battle_needs_a_lineup(monkeypatch):
-    from server import legacy_bridge as LB
-    run = []
-    monkeypatch.setitem(sys.modules, "battle", SimpleNamespace(run_auto_battle=lambda c, spec: run.append(spec), BATTLE_SCENE_ID=1))
-    monkeypatch.setitem(sys.modules, "event_dungeon", SimpleNamespace(sepith_battle_scene=lambda instance: 20 if instance == 103 else None))
-    monkeypatch.setattr(LB.DB, "rules", lambda path: dict.fromkeys(("60007", "60151"), {"enemies": [[5, 2]], "lv": 9, "hp": 30}))
-    quests = SimpleNamespace(Q151_BATTLE=60151, _qstate=lambda c: c.quests)
-    monkeypatch.setitem(sys.modules, "quests", quests)
-    role = {"_spd": 1, "_hp": 2, "_commonAtk": 6}
-    conn = SimpleNamespace(state={"story_battle_trigger": 200001}, quests={}, design=SimpleNamespace(row=lambda table, rid: role if table == "role" else {"_deployment": 2, "_aBattleMobGroup": 1619, "_aBattleScene": 202}))
-    LB.install_story()
-    start = sys.modules["battle"].start_trigger_battle
-    start(conn, 129, 221, 60007), start(conn, 23571, 208, 200001)
-    [spec] = run
-    assert (spec["roles"], spec["lv"], spec["group"], spec["scene"], spec["trigger_id"], spec["source"], spec["hp"]) == ([5, 5], 9, 1619, 202, 60007, "story", 30)      # 敌人组和场景按手游表，不用传来的
-    assert not conn.state                                                  # 没开成的不留重复触发的标记
-    conn.state.update(dungeon_instance=103, dungeon_floor_idx=0)
-    start(conn, 129, 221, 60007)
-    assert run[1]["scene"] == 20 and conn.state["story_battle_in_dungeon"]
-    conn.state.clear()
-    assert quests._q151_start_battle(conn) and (run[2]["trigger_id"], run[2]["group"], run[2]["scene"]) == (60151, 1619, 202)
-    for busy in ("in_battle", "story_battle_clearing"):
-        conn.state[busy] = True
-        assert quests._q151_start_battle(conn)
-        conn.state.clear()
-    conn.quests["151"] = {"check_fired": 2}
-    assert quests._q151_start_battle(conn) and len(run) == 3
-
-
 def test_winning_a_wave_opens_the_next_one_with_what_is_left(monkeypatch):
     """赢了第一战：202 没有奖励，107 → 209 和下一战的开场，血量接着上一战，旧实现不收尾；打完第二战才收尾。"""
     done = 0
     for seed in range(0, 90, 3):
         world, second, asked = World(seed), World(seed), []
         world.fight["info"].update(now_wave=1, max_wave=2, has_next=True)
-        world.fight.update(waves=["甲", "乙"], places=["前", "后"])
+        world.fight.update(waves=["甲", "乙"], slots=[1, 2])
         second.fight["info"].update(now_wave=2, max_wave=2)
         monkeypatch.setattr(module, "prepare", lambda ctx, *args: asked.append(args) or second.fight)
         first = world.fight
@@ -880,8 +725,8 @@ def test_winning_a_wave_opens_the_next_one_with_what_is_left(monkeypatch):
             assert not asked and len(world.over) == 1
             continue
         done += 1
-        [(waves, places, n, side)] = asked
-        assert (waves, places, n) == (["甲", "乙"], ["前", "后"], 1) and not world.over
+        [(waves, n, side)] = asked
+        assert (waves, n, side["slots"]) == (["甲", "乙"], 1, [1, 2]) and not world.over
         assert [uid for _, uid in side["starters"]] == [u["uid"] for u in first["units"].values() if u["side"] == S.PLAYER]
         assert all(now[BS.HP] >= 1 for now in side["condition"].values()) and set(side["condition"]) == {u["uid"] for u in BS.members(first).values() if u["side"] == S.PLAYER}
         assert [m[1] for m in world.client.log[-6:]] == [209, 512, 512, 229, 201, 201]
@@ -954,13 +799,14 @@ def test_the_session_opens_the_battle_with_what_the_source_and_the_enemy_group_s
     s._clock, s._store, s._design, s._events, s.send = None, None, Table(), events, sent.append
     s.legacy = SimpleNamespace(state=state, providers=lambda: {"craft_data": dict})
     spec = {"roles": [u["role"] for u in foes], "uids": [u["uid"] for u in foes], "lv": 1, "group": 3, "scene": 9, "cp": 40, "deployment": 2, "trigger_id": 77}
-    side = {"starters": [(1, u["uid"]) for u in ours], "bench": [], "condition": {}, "places": [world.fight["place"]]}
+    side = {"starters": [(1, u["uid"]) for u in ours], "bench": [], "condition": {}, "slots": None}
+    monkeypatch.setattr(BS, "deployment", lambda *args: world.fight["place"])
     assert s.open_battle(spec, side) is True and given == [40] and len(sent) == 1 and aided == [(ours, [501])]
     fight = state[module.FIGHT]
     assert fight["units"][fight["line"][0][0]]["side"] == S.ENEMY and (fight["info"]["deployment"], fight["info"]["trigger_id"]) == (2, 77)
     later = {**spec, "group": 2, "trigger_id": 0}
     given.clear(), hard.clear(), state.clear()
-    assert s.open_battle({**spec, "next": [later], "pierce": 2, "odds": 50, "hp": 30, "ai_skill": 100, "notes": [(S.PLAYER, "行動終了時、CP+5", [])], "continue": False}, {**side, "places": side["places"] * 2})
+    assert s.open_battle({**spec, "next": [later], "pierce": 2, "odds": 50, "hp": 30, "ai_skill": 100, "notes": [(S.PLAYER, "行動終了時、CP+5", [])], "continue": False}, side)
     fight = state[module.FIGHT]
     assert (fight["info"]["now_wave"], fight["info"]["max_wave"], fight["info"]["has_next"], fight["info"]["continue"]) == (1, 2, True, False)
     assert {u["side"] for u in fight["units"].values() if any(t.get("key") == "rule-0-0" for t in u["triggers"])} == {S.PLAYER}

@@ -310,21 +310,6 @@ def test_bridge_falls_back_to_the_design_table_for_stages_the_old_table_lacks(mo
     assert training.stage(35)["_rewardExp"] == 7 and "old" not in training.stage(35)         # 两边都有：设计表优先（旧表是 PC 版的，同号可能不同）
 
 
-def test_a_battle_starting_without_the_stage_marker_throws_the_abandoned_stage_away(monkeypatch):
-    import types
-    from server import legacy_bridge as LB
-    fake_battle = types.SimpleNamespace()
-    monkeypatch.setitem(sys.modules, "battle", fake_battle)
-    LB.install_battle_start()
-    conn = types.SimpleNamespace(state={"quickbattle": {"te": 21, "trigger": 0}, "fight": {}, "battle_kills_counted": True})
-    fake_battle.push_start_battle(conn)                                                      # 别的战斗（没标记）：丢掉放弃的那一关，连同上一场留下的
-    assert not conn.state
-    assert "quickbattle" not in conn.state
-    conn.state.update({"quickbattle": {"te": 21, "trigger": 0}, "quickbattle_armed": True})
-    fake_battle.push_start_battle(conn)                                                      # 这一关自己的战斗（有标记）：保留
-    assert conn.state["quickbattle"] == {"te": 21, "trigger": 0} and "quickbattle_armed" not in conn.state
-
-
 def test_chest_stage_gives_rush_gift_each_time_and_clear_gift_the_first_time_and_marks_cleared():
     from server.services.rewards import Rewards
     TABLES["giftbox"] = {5001: {"_typeData": [1, 2], "_pidData": [16, KEY], "_amountData": [100, 1], "_id": 5001},
@@ -580,7 +565,7 @@ def test_a_stage_battle_takes_its_lineup_from_the_stage_file(monkeypatch):
     ran = []
     for name in ("design", "quests", "training"):
         monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(trigger=lambda tid: {"_aBattleMobGroup": 71, "_aBattleScene": 118} if tid else None))
-    monkeypatch.setitem(sys.modules, "battle", types.SimpleNamespace(BATTLE_SCENE_ID=1, run_auto_battle=lambda conn, spec: ran.append((spec, conn.state.get("quickbattle_armed")))))
+    monkeypatch.setattr(LB.FIN, "begin", lambda conn, spec: ran.append(spec))
     monkeypatch.setattr(LB.DB, "rules", lambda path: {"70": {"enemies": [[5, 2]], "lv": 9}, "71": {"enemies": [[5, 1]], "lv": 3}} if path == LB.DB.STAGES else {})
     TABLES["training_event"].update({41: row(41, _type=1, _action=70, _newDesc=5), 42: row(42, _type=1, _trigger=900, _action=0, _newDesc=0)})
     TABLES["text_jp"] = {5: {"_text": "※このバトルはBCで復活できません"}}
@@ -589,9 +574,9 @@ def test_a_stage_battle_takes_its_lineup_from_the_stage_file(monkeypatch):
     conn.state, conn.design = {}, D
     conn._training_run(41)
     conn._training_run(42)
-    (plain, armed), (triggered, _) = ran
+    plain, triggered = ran
     assert (plain["roles"], plain["uids"], plain["lv"], plain["group"], plain["cls"], plain["scene"]) == ([5, 5], ["stage-41", "stage-41-1"], 9, 70, 2, 1)
-    assert plain["source"] == "training" and plain["trigger_id"] == 0 and armed and "quickbattle_armed" not in conn.state
+    assert plain["source"] == "training" and plain["trigger_id"] == 0
     assert (triggered["group"], triggered["scene"], triggered["trigger_id"]) == (71, 118, 900)
     assert [one["group"] for one in plain["next"]] == [71] and triggered["next"] == [] and (plain["continue"], triggered["continue"]) == (False, True)
     assert (plain["deployment"], triggered["deployment"]) == (3, 1)

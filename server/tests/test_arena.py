@@ -3,6 +3,7 @@ import json
 import os
 import random
 import sys
+from types import SimpleNamespace
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -287,7 +288,7 @@ def test_only_a_fight_that_opened_is_charged(monkeypatch, game, opens):
     c = LB.LegacyConn.__new__(LB.LegacyConn)
     c.state, c.design = s, Design()
     c.push = lambda index, **buckets: pushed.append((index, buckets["uint32"][0][0]))
-    c._new_battle = lambda spec, side: side
+    monkeypatch.setitem(sys.modules, "battlestats", SimpleNamespace(battle_start=lambda conn: None))
     c.opener = (lambda spec, side: True) if opens else (lambda spec, side: 1 / 0)
     monkeypatch.setattr(Q, "persist", lambda conn: None)
     monkeypatch.setattr(N.BS, "role_data", lambda k: k["role"])
@@ -296,4 +297,4 @@ def test_only_a_fight_that_opened_is_charged(monkeypatch, game, opens):
         assert (s["currencies"]["1"], state(s)["used"], c.snapshot, len(pushed)) == ([15, 0], 6, True, 1)
     else:
         assert (s["currencies"]["1"], state(s)["used"]) == ([25, 0], 5) and pushed == [(C_ARENA, N.D["battle_end"]), (C_ARENA, N.D["vs_end"])]
-        assert LB.KIT_BATTLE not in s and "battle_mobs" not in s
+        assert "battle_mobs" not in s

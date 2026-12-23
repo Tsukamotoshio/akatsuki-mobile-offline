@@ -8,6 +8,7 @@
 GET_LIST [实例] → REPLY_LIST 262 [实例] + strs[0] = InstanceListData 列表的 JSON（反汇编手游 ReplyInstanceListHandler：
 intargs[0] 是实例、strargs[0] 交给 InstanceListHolder.AccessList，和 PC 同）。副本 → 难度的对应见 services/event_dungeon.SECTIONS。
 """
+import json
 import logging
 import random
 
@@ -18,16 +19,19 @@ from ..services import dungeon as DG
 from ..services import bag as B
 from ..services import currency as CUR
 from ..services import dungeon_battle as DB
+from ..services import dungeon_heal as DH
 from ..services import dungeon_loot as DL
 from ..services import dungeon_result as DR
 from ..services.rewards import Rewards
 from ..services import energy as EN
 from ..services import event_dungeon as ED
 from ..services import resume as RS
+from ..services.battle import start as BS
 
 M = MODULES["dungeon"]
 SAVE_KEYS = (DG.RUN, DL.WATER, *DR.KEYS)
 REPLY_NEXT, REPLY_INTERACT, REPLY_REWARD, REPLY_EXIT, REPLY_LIST, REPLY_GAME_START, REPLY_BREAK_BOX, REPLY_CHECK_SKILL, REPLY_SALVAGE, REPLY_ERROR = 257, 258, 259, 261, 262, 276, 278, 289, 515, 2457
+REPLY_USE_SKILL, REPLY_REORDER = 272, 532
 CHANGE_CHECKPOINT, EXPLORATION = 532, 16                                 # 通用模块的改检查点，回探索场景
 SHOW_SEPITH, SHOW_NONE, SHOW_BC = 2, 4, 5                                # 破坏箱的显示类型（BreakBoxType）
 log = logging.getLogger(__name__)
@@ -68,7 +72,7 @@ def register(router, rng=None):
         ctx.legacy["dungeon_mirror"](run)
         log.info("进本：副本 %s / %s，楼层 %s，锚点宝箱 %s", run["instance"], run["section"], run["floors"], [it[2] for it in run["dynamic"]])
         ctx.send(C_DUNGEON, s32=[[DG.REPLY_ENTER], [run["instance"], 0, 0]],
-                 strs=[[DG.floor_json(data, run), DG.team_json(ctx.design, run, ctx.legacy["team_roles"]())]])
+                 strs=[[DG.floor_json(data, run), DG.team_json(ctx.design, run, ctx.legacy["team_roles"](run))]])
 
     @router.route(S_DUNGEON, M.up["RECONNECT"])
     def reconnect(ctx, rpc):
@@ -82,7 +86,7 @@ def register(router, rng=None):
         battle = ctx.legacy["resume_load"](run)
         log.info("地城重连：副本 %s / %s，第 %s 层%s", run["instance"], run["section"], run["floor"] + 1, "，战斗中" if battle else "")
         done = (ctx.state("dungeon_mob_done") or {}).get(run["floors"][run["floor"]]) or ()
-        team = DG.team_rows(ctx.design, run, ctx.legacy["team_roles"]())
+        team = DG.team_rows(ctx.design, run, ctx.legacy["team_roles"](run))
         ctx.send(C_DUNGEON, s32=[[DG.REPLY_ENTER], [run["instance"], 1, 0]],
                  strs=[DG.reconnect_strings(DG.floors(), run, team, ctx.legacy["team_condition"](), done)])
 
@@ -90,9 +94,33 @@ def register(router, rng=None):
     def game_start(ctx, rpc):
         """只有重连时客户端才发（楼层还原好了）：掉线时在战斗里的，接着把那一场推过去。"""
         ctx.send(C_DUNGEON, s32=[[REPLY_GAME_START], []], strs=[[]])
-        if ctx.state("in_battle"):
+        if ctx.session.get("in_battle"):                           # 不取工作副本：拼不出来时桥会把它清掉
             for index, u32, s32, strs in ctx.legacy["resume_battle"]():
                 ctx.send(index, u32=u32, s32=s32, strs=strs)
+
+    @router.route(S_DUNGEON, M.up["TEAM_ORDER_MODIFY"])
+    def reorder(ctx, rpc):
+        """地城里改编成，只管这一局。客户端按应答里的下标换人，不回会一直转圈，所以对不上的回原来的顺序。"""
+        order, work, main = _ints(rpc), ctx.work((DG.RUN,)), json.loads(ctx.legacy["team"]())
+        if work.get(DG.RUN) and DG.reorder(work, main, order):
+            ctx.put_work(work)
+            log.info("地城里改编成：%s", work[DG.RUN]["team"])
+        else:
+            log.warning("地城里改编成对不上：%s", order)
+            order = list(range(sum(map(len, DG.team_uids(work.get(DG.RUN), main)))))
+        ctx.send(C_DUNGEON, s32=[[REPLY_REORDER], order], strs=[[]])
+
+    @router.route(S_DUNGEON, M.up["USE_SKILL"])
+    def use_skill(ctx, rpc):
+        """放回复アーツ（services/dungeon_heal）。放不出来的回空列表，菜单才会解锁。"""
+        run, out = ctx.session.get(DG.RUN), []
+        if RS.in_dungeon(run) and not ctx.session.get("in_battle"):
+            sid, ((caster, *_), targets) = _ints(rpc)[0], json.loads(rpc.strs[0][0])
+            out, now = DH.cast(ctx.design, ctx.session, ctx.legacy["team_members"](run), ctx.legacy["craft_data"](), ctx.legacy["team_condition"](), sid, caster, targets)
+            if out:
+                ctx.put(BS.CONDITION, now)
+            log.info("地城里放回复アーツ %s：%s", sid, out or "放不出来")
+        ctx.send(C_DUNGEON, s32=[[REPLY_USE_SKILL], []], strs=[[json.dumps(out, separators=(",", ":"))]])
 
     @router.route(S_DUNGEON, M.up["BEGIN_TRIGGER"])
     def begin_trigger(ctx, rpc):

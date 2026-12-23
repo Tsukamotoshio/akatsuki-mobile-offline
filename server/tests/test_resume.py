@@ -56,7 +56,7 @@ class Legacy(dict):
     def __init__(self, session, restored):
         super().__init__(resume_load=self.load, resume_drop=lambda run: self.calls.append(("drop", run)),
                          resume_battle=lambda: [(C_BATTLE, [[RS.RESUME], []], [[]], [["1"]])],
-                         team_roles=lambda: [[{"id": 1, "uid": "p0"}, {"id": 2, "uid": "p1"}], []],
+                         team_roles=lambda run=None: [[{"id": 1, "uid": "p0"}, {"id": 2, "uid": "p1"}], []],
                          team_condition=lambda: {"p0": {"1": 50, "5": 80}}, exploration_sync=lambda: self.calls.append("sync"))
         self.session, self.restored, self.calls = session, restored, []
 
@@ -139,15 +139,15 @@ def test_an_opened_gate_is_remembered_once():
 
 
 def test_entering_a_dungeon_drops_the_ledger_of_the_last_battle():
-    from server.legacy_bridge import LegacyConn
+    from server.legacy_bridge import FIN, LegacyConn
     conn = LegacyConn.__new__(LegacyConn)
     conn._dungeon_reset = lambda: None
-    conn.state = {"role_hp": [37], "role_ep": {0: 5}, "cp": {0: 150}, "tower_party": [1], "quests": QUESTS}
+    conn.state = {FIN.CONDITION: {"a": {"1": 37}}, "quests": QUESTS}
     conn._dungeon_mirror(RUN)
-    assert not {"role_hp", "role_ep", "cp", "tower_party"} & set(conn.state) and conn.state["quests"] == QUESTS
-    conn.state["role_hp"] = [50]
+    assert FIN.CONDITION not in conn.state and conn.state["quests"] == QUESTS
+    conn.state[FIN.CONDITION] = {"a": {"1": 50}}
     conn._dungeon_mirror(dict(RUN, floor=1))                                                           # 下一层：血量接着用
-    assert conn.state["role_hp"] == [50]
+    assert conn.state[FIN.CONDITION] == {"a": {"1": 50}}
 
 
 def test_a_repeated_continue_does_not_roll_the_session_back():

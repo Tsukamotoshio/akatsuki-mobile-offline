@@ -224,10 +224,10 @@ def battle_spec(design, row, floors):
 
 
 def party(saved, group, default, owned, rid_of):
-    """这座塔的编成换成战斗队伍：{"starters": [角色…], "subs": [角色…], "slots": 站位}。rid_of：{uid: 角色}。"""
+    """这座塔的编成换成战斗队伍：{"starters", "bench": [(角色, uid)], "slots": 站位}。rid_of：{uid: 角色}。"""
     members, deploy = team_of(saved, group, default, owned)
-    rids = [rid_of[u] for u in members if u in rid_of]
-    return {"starters": rids[:STARTERS], "subs": rids[STARTERS:], "slots": list(deploy)}
+    team = [(rid_of[u], u) for u in members if u in rid_of]
+    return {"starters": team[:STARTERS], "bench": team[STARTERS:], "slots": list(deploy)}
 
 
 def by_trigger(design, trigger):

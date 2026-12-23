@@ -137,10 +137,13 @@ def test_retreat_reply_is_eight_ints_and_four_strings():
     assert DG.retreat_reply(D, None)[0][:3] == [0, 0, DG.RETREAT]
 
 
+S_MAX_HP, S_MAX_EP = 2, 4
+
+
 class Legacy(dict):
     """桥的替身：记下同步给旧实现的一局和开的战斗。"""
     def __init__(self, busy=False):
-        super().__init__(team_roles=lambda: [[{"id": 201, "uid": "role-local-201"}], []], dungeon_mirror=self.mirror, dungeon_battle=self.battle,
+        super().__init__(team_roles=lambda run=None: [[{"id": 201, "uid": "role-local-201"}], []], dungeon_mirror=self.mirror, dungeon_battle=self.battle,
                          dungeon_cleared=self.cleared)
         self.mirrored, self.battles, self.busy, self.exp = [], [], busy, []
 
@@ -442,3 +445,49 @@ def test_enemies_do_not_stand_on_each_other(sizes):
     cells = [c for at, size in zip(out, sizes) for c in ground.body(at, size)]
     assert len(set(cells)) == len(cells) and not set(cells) & {*ours, *ground.CAMP} and all(0 <= v < ground.SIDE for c in cells for v in c)
     assert out == SPOTS if not any(sizes) else out[sizes.index(1)] == (7, 4)              # 占 3×3 的站第一格
+
+
+def test_route_team_order_only_changes_this_run():
+    s, legacy = state(), Legacy()
+    legacy["team"] = lambda: json.dumps([["a", "b", None, None], ["c", None, None, None]])
+    call(s, 0, (101, 101), legacy)
+    [reply] = call(s, 23, (2, 0, 1), legacy)
+    assert reply.s32 == ((532,), (2, 0, 1)) and s["dungeon_run"]["team"] == ["c", "a", "b"]
+    [again] = call(s, 23, (1, 0), legacy)                                                        # 下标是换过之后的
+    assert again.s32[1] == (1, 0) and s["dungeon_run"]["team"] == ["a", "c"]
+    for bad in ((0, 0), (0, 5), ()):
+        [same] = call(s, 23, bad, legacy)
+        assert same.s32 == ((532,), (0, 1)) and s["dungeon_run"]["team"] == ["a", "c"]
+    assert DG.team_uids({"team": list("abcde")}, []) == [list("abcd"), ["e"]]
+
+
+def test_healing_between_battles_uses_what_the_last_battle_left(monkeypatch):
+    from server.services import dungeon_heal as DH
+    from server.services.battle import start as BS
+    units = [{"uid": uid, "hp": hp, "ep": ep, "cp": 0, "attrs": {S_MAX_HP: 1000, S_MAX_EP: 100}, "skills": [160]} for uid, hp, ep in (("a", 300, 50), ("b", 950, 100), ("c", 1000, 100))]
+    skill = {"_costDungeon": 20, "_expend": 2, "_costType": 0, "_element": 0, "cast": 0}
+    for name in ("Crafts", "RoleData", "Heroes"):
+        monkeypatch.setattr(DH, name, lambda design: None)
+    monkeypatch.setattr(BS, "kits", lambda *a: [])
+    monkeypatch.setattr(BS, "heroes", lambda *a: [dict(u) for u in units])
+    monkeypatch.setattr(DH.K, "load", lambda design, sid: skill)
+    monkeypatch.setattr(DH.effect, "healing", lambda me, ally, skill, rules: min(200, 1000 - ally["hp"]))
+    team, left = [[(1, "a")], [(2, "b"), (3, "c")]], {"a": {"1": 300, "3": 50, "5": 9}}
+    cast = lambda caster, targets, sid=160: DH.cast(None, {}, team, {}, left, sid, caster, targets)
+    out, now = cast("a", ["a", "b", "c", "?"])
+    assert out == [{"ep": 30, "hp": 500}, None, None, None, {"hp": 1000}]                       # 替补从第 5 个位置数
+    assert now == {"a": {"1": 500, "3": 30, "5": 9}, "b": {"1": 1000}}
+    assert cast("a", ["a"], 161) == ([], left) == cast("?", ["a"])
+    skill["_costDungeon"] = 60
+    assert cast("a", ["b"]) == ([], left)                                                        # EP 不够
+    s, legacy = state(), Legacy()
+    legacy.update(team=lambda: "[[],[]]", team_members=lambda run: team, craft_data=dict, team_condition=lambda: left)
+    call(s, 0, (101, 101), legacy)
+    skill["_costDungeon"] = 20
+    router = Router()
+    N.register(router)
+    ask = Rpc.make(S_DUNGEON, s32=[[16], [160]], strs=[['[["a"],["b"]]']])
+    [reply] = router.dispatch(Ctx(FixedClock(NOW), s, design=D, legacy=legacy), ask)
+    assert reply.s32 == ((272,), ()) and json.loads(reply.strs[0][0])[0] == {"ep": 30} and s[BS.CONDITION]["b"] == {"1": 1000}
+    s["dungeon_run"] = None
+    assert router.dispatch(Ctx(FixedClock(NOW), s, design=D, legacy=legacy), ask)[0].strs == (("[]",),)
