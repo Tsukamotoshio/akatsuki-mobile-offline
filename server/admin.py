@@ -24,6 +24,7 @@ from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
+from .accounts import FIRST
 from .core.clock import business_day
 from .services import gacha_catalog as CATALOG
 from .services import gacha_pools as POOLS
@@ -40,7 +41,7 @@ BACKUP_NAME = re.compile(r"^(save|before_restore)_\d{8}_\d{6}\.json$")
 MAX_ROWS = 600
 MAX_BODY = 64 * 1024
 LOCAL = ("127.0.0.1", "localhost", "::1")
-POSTS = ("/api/active", "/api/events/active", "/api/dungeons/active", "/api/saves/backup", "/api/saves/restore", "/api/restart")
+POSTS = ("/api/active", "/api/events/active", "/api/dungeons/active", "/api/saves/backup", "/api/saves/restore", "/api/accounts/reset", "/api/accounts/rename", "/api/restart")
 
 
 def _json_file(name):
@@ -264,12 +265,22 @@ def default_restart():
     threading.Timer(0.5, os._exit, [RESTART_CODE]).start()                   # 不走正常退出：不会把内存里的旧状态写回刚回档的存档
 
 
-def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=LOCAL):
-    """hosts：Host / Origin 可以是哪些地址（本机，加上模拟器里看到的电脑地址：游戏内的小圆点用 WebView 从模拟器里打开这一页）。"""
+def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=LOCAL, accounts=None):
+    """saves：1 号账号的存档；别的账号的备份放在它的备份目录下以编号命名的子目录里。
+    hosts：Host / Origin 可以是哪些地址（本机，加上模拟器里看到的电脑地址：游戏内的小圆点用 WebView 从模拟器里打开这一页）。"""
     supervised = bool(os.environ.get("AKATSUKI_SUPERVISED")) if supervised is None else supervised
 
     def events():
         return Events(pools.design, pools.config_path)
+
+    def saves_of(number):
+        if saves is None:
+            raise ValueError("没有存档路径")
+        if number in (None, FIRST):
+            return saves
+        if accounts is None or type(number) is not int or number not in {a["id"] for a in accounts.list()}:
+            raise ValueError("没有这个账号")
+        return Saves(accounts.store(number).path, os.path.join(saves.folder, str(number)))
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -308,7 +319,16 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
             if url.path == "/api/info":
                 return self._reply(200, {"supervised": supervised, "saves": saves is not None})
             if url.path == "/api/saves" and saves:
-                return self._reply(200, {"saves": saves.list()})
+                number = parse_qs(url.query).get("account", [str(FIRST)])[0]
+                try:
+                    return self._reply(200, {"saves": saves_of(int(number) if number.isdecimal() else 0).list()})
+                except ValueError as e:
+                    return self._reply(400, {"error": str(e)})
+            if url.path == "/api/accounts" and accounts:
+                try:
+                    return self._reply(200, {"accounts": accounts.list()})
+                except ValueError as e:
+                    return self._reply(400, {"error": "账号文件读不了：%s" % e})
             if url.path.startswith("/cover/"):
                 name = unquote(url.path[len("/cover/"):])
                 data = _read(os.path.join(pools.covers_dir, name)) if name in {it["cover"] for it in pools.items() if it["cover"]} else None
@@ -339,12 +359,19 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
                 if path == "/api/events/active":
                     events().save(body.get("active"))
                     return self._reply(200, events().state())
-                if saves is None:
-                    raise ValueError("没有存档路径")
+                if path in ("/api/accounts/reset", "/api/accounts/rename"):
+                    if accounts is None:
+                        raise ValueError("没有账号库")
+                    if path.endswith("reset"):
+                        accounts.reset_password(body.get("account"))
+                    else:
+                        accounts.rename(body.get("account"), body.get("name"))
+                    return self._reply(200, {"accounts": accounts.list()})
+                chosen = saves_of(body.get("account"))
                 if path == "/api/saves/backup":
-                    return self._reply(200, {"name": saves.backup(), "saves": saves.list()})
+                    return self._reply(200, {"name": chosen.backup(), "saves": chosen.list()})
                 if path == "/api/saves/restore":
-                    saves.restore(body.get("name"))
+                    chosen.restore(body.get("name"))
                 if not supervised:
                     raise ValueError("服务器不是由 run_servers.py 启动的，不能自己重启：请手动重启游戏服（回档已经完成，重启后生效）" if path == "/api/saves/restore" else
                                      "服务器不是由 run_servers.py 启动的，不能自己重启：请手动重启游戏服")
@@ -356,15 +383,15 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
     return Handler
 
 
-def start(cfg, design, save_path=None):
-    """起管理页（后台线程）。admin_port 为 0 不起。save_path 给了才有存档备份 / 回档。返回 HTTP 服务器或 None。"""
+def start(cfg, design, accounts=None):
+    """起管理页（后台线程）。admin_port 为 0 不起。accounts 给了才有账号和存档备份 / 回档。返回 HTTP 服务器或 None。"""
     port = cfg.get("admin_port") or 0
     if not port:
         return None
     try:
-        saves = Saves(save_path, os.path.join(DATA, "backups")) if save_path else None
+        saves = Saves(accounts.store(FIRST).path, os.path.join(DATA, "backups")) if accounts else None
         hosts = (*LOCAL, cfg["game_host"]) if cfg.get("game_host") else LOCAL
-        server = ThreadingHTTPServer(("127.0.0.1", port), handler(Pools(design), saves, hosts=hosts))
+        server = ThreadingHTTPServer(("127.0.0.1", port), handler(Pools(design), saves, hosts=hosts, accounts=accounts))
     except OSError as e:                                   # 可选功能，不能拖垮游戏服
         log.error("管理页起不来（端口 %d：%s），游戏服照常；要用就在 config/server.json 改 admin_port", port, e)
         return None

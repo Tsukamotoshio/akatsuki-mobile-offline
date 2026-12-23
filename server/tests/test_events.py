@@ -14,7 +14,10 @@ from server.core.dispatch import Router                            # noqa: E402
 from server.core.events import Events                              # noqa: E402
 from server.modules import login                                   # noqa: E402
 from server.net import frame as F                                  # noqa: E402
+from server.net.rpc import encode_login                            # noqa: E402
 from server.net.session import Session                             # noqa: E402
+
+LOGIN = encode_login("Lloyd", b"pass")
 from server.save import Store                                      # noqa: E402
 
 
@@ -108,10 +111,10 @@ def test_session_checks_the_day_before_each_request_after_login(tmp_path):
     store.save({"quests": {"1": 1}})                               # 没有任务进度的状态不落盘（Store 的保护）
 
     async def run():
-        s = Session(None, Writer(), Router(), clock, store, None, Legacy, login.enter, ev, login.tick)
+        s = Session(None, Writer(), Router(), clock, lambda *who: store, None, Legacy, login.enter, ev, login.tick)
         s.on_message(F.MSG_RPC, b"")                               # 登录之前的消息：不检查（存档还没读）
         assert days == []
-        s.on_message(F.MSG_LOGIN, b"")
+        s.on_message(F.MSG_LOGIN, LOGIN)
         assert days == ["2026-11-03"]
         s.on_message(F.MSG_RPC, b"")
         clock.at = at(4, 7)                                        # 挂着跨了日：下一个请求进来时补上
@@ -136,8 +139,8 @@ def test_session_survives_a_failing_subscriber_and_drops_a_failed_login(tmp_path
 
     async def run(on_login):
         w = Writer()
-        s = Session(None, w, Router(), FixedClock(at(3, 12)), store, None, Legacy, on_login, ev, login.tick)
-        s.on_message(F.MSG_LOGIN, b"")
+        s = Session(None, w, Router(), FixedClock(at(3, 12)), lambda *who: store, None, Legacy, on_login, ev, login.tick)
+        s.on_message(F.MSG_LOGIN, LOGIN)
         s.on_message(F.MSG_RPC, b"")
         return s, w
 

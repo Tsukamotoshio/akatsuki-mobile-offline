@@ -1,0 +1,109 @@
+"""账号库（server/accounts.py）：自动注册、验密码、每个账号一份存档。"""
+import json
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from server import accounts as A                                   # noqa: E402
+from server.save import Store                                      # noqa: E402
+
+
+@pytest.fixture
+def book(tmp_path, monkeypatch):
+    monkeypatch.setattr(A, "ROUNDS", 1)
+    main = Store(str(tmp_path / "save_state.json"), ["quests"])
+    main.save({"quests": {"1": 1}})
+    return lambda: A.Accounts(str(tmp_path / "accounts.json"), main, str(tmp_path / "saves"))
+
+
+def test_first_account_takes_over_the_existing_save_and_others_get_their_own(book):
+    number, store = book().login("Lloyd", b"pass", 5)
+    assert number == 1 and store.restore() == {"quests": {"1": 1}}
+    accounts = book()                                                   # 重启后还认得
+    number, other = accounts.login("Elie", b"word", 6)
+    assert number == 2 and other.restore() == {}
+    other.save({"quests": {"2": 2}})
+    assert accounts.login("elie", b"word", 7)[1].restore() == {"quests": {"2": 2}}      # 用户名不分大小写
+    assert accounts.login("Lloyd", b"pass", 8)[1].restore() == {"quests": {"1": 1}}
+    assert accounts.list() == [{"id": 1, "name": "Lloyd", "last_login": 8}, {"id": 2, "name": "Elie", "last_login": 7}]
+
+
+def test_the_session_gets_the_save_itself(book):
+    accounts = book()
+    assert accounts.open_save("Lloyd", b"pass").restore() == {"quests": {"1": 1}} and accounts.list()[0]["last_login"] > 0
+
+
+def test_keys_added_later_are_saved_for_every_account(book):
+    accounts = book()
+    accounts.login("Lloyd", b"pass", 1)
+    second = accounts.login("Elie", b"pass", 1)[1]
+    accounts.store(1).add_keys(["items"])
+    second.save({"quests": {"1": 1}, "items": {"1": 2}})
+    assert second.restore()["items"] == {"1": 2}
+
+
+@pytest.mark.parametrize("name,password", [("Lloyd", b"wrong"), ("abc", b"pass"), ("a" * 21, b"pass"), ("ロイドさん", b"pass"), ("../../x", b"pass"), ("Randy", b"123"), ("Randy", b"1" * 65)])
+def test_wrong_passwords_and_bad_names_are_refused_without_a_trace(book, name, password):
+    accounts = book()
+    accounts.login("Lloyd", b"pass", 1)
+    with pytest.raises(A.Refused):
+        accounts.login(name, password, 2)
+    assert accounts.list() == [{"id": 1, "name": "Lloyd", "last_login": 1}]
+
+
+def test_reset_password_takes_the_next_one_and_keeps_the_save(book):
+    accounts = book()
+    accounts.login("Lloyd", b"pass", 1)
+    accounts.reset_password(1)
+    with pytest.raises(A.Refused):
+        accounts.login("Lloyd", b"1", 2)                                # 新密码也要合格式
+    assert accounts.login("Lloyd", b"newpass", 3)[1].restore() == {"quests": {"1": 1}}
+    with pytest.raises(A.Refused):
+        accounts.login("Lloyd", b"pass", 4)
+    with pytest.raises(ValueError):
+        accounts.reset_password(9)
+
+
+def test_passwords_are_not_stored_and_a_broken_file_is_not_overwritten(book, tmp_path):
+    path = tmp_path / "accounts.json"
+    book().login("Lloyd", b"secretpass", 1)
+    assert "secretpass" not in path.read_text(encoding="utf-8")
+    for broken in ("{", "[]", "{}", '{"accounts": [{"id": 1}]}'):
+        path.write_text(broken, encoding="utf-8")
+        with pytest.raises(ValueError):
+            book().login("Lloyd", b"secretpass", 2)
+        assert path.read_text(encoding="utf-8") == broken
+
+
+def test_a_rebuilt_account_file_does_not_hand_out_someone_elses_save(book, tmp_path):
+    accounts = book()
+    accounts.login("Lloyd", b"pass", 1)
+    accounts.login("Elie", b"pass", 1)[1].save({"quests": {"2": 2}})
+    (tmp_path / "accounts.json").write_text(json.dumps({"accounts": []}), encoding="utf-8")
+    accounts = book()
+    assert accounts.login("Lloyd", b"pass", 2)[0] == 1 and accounts.login("Randy", b"pass", 2)[0] == 3
+
+
+def test_a_lost_account_file_locks_the_door_instead_of_giving_away_the_first_save(book, tmp_path):
+    book().login("Lloyd", b"pass", 1)
+    book().login("Elie", b"pass", 1)[1].save({"quests": {"2": 2}})
+    (tmp_path / "accounts.json").unlink()
+    with pytest.raises(ValueError):
+        book().login("Elie", b"pass", 2)
+    (tmp_path / "accounts.json.bak").unlink()                           # 只剩别的账号的存档也一样
+    with pytest.raises(ValueError):
+        book().login("Elie", b"pass", 2)
+
+
+def test_rename(book):
+    accounts = book()
+    accounts.login("Lloyf", b"pass", 1)
+    accounts.login("Elie", b"pass", 1)
+    for bad in ("elie", "x", None):
+        with pytest.raises(ValueError):
+            accounts.rename(1, bad)
+    accounts.rename(1, "Lloyd")
+    assert accounts.login("Lloyd", b"pass", 2)[0] == 1
+    accounts.rename(1, "LLOYD")                                         # 只改大小写也行

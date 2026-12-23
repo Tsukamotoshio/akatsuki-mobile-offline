@@ -11,7 +11,9 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from server import accounts as accounts_module                     # noqa: E402
 from server import admin                                    # noqa: E402
+from server.save import Store                                      # noqa: E402
 from server.services import schedule                         # noqa: E402
 from server.tests import test_gacha_catalog as TC            # noqa: E402
 
@@ -243,6 +245,39 @@ def test_http_saves_and_restart_need_a_supervisor(tmp_path):
         assert call(managed, "/api/saves/restore", {"name": "nope.json"})[0] == 400 and calls == [1]       # 回档失败不重启
     finally:
         managed.shutdown()
+
+
+def test_http_accounts_have_separate_backups_and_resettable_passwords(tmp_path, monkeypatch):
+    monkeypatch.setattr(accounts_module, "ROUNDS", 1)
+    store = Store(str(tmp_path / "save_state.json"), ["quests"])
+    accounts = accounts_module.Accounts(str(tmp_path / "accounts.json"), store, str(tmp_path / "saves"))
+    accounts.login("Lloyd", b"pass", 1)[1].save({"quests": {"1": 1}})
+    accounts.login("Elie", b"pass", 2)[1].save({"quests": {"2": 2}})
+    pools, _ = make(str(tmp_path))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), admin.handler(pools, admin.Saves(store.path, str(tmp_path / "b")), lambda: None, True, accounts=accounts))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def call(path, body=None):
+        req = urllib.request.Request("http://127.0.0.1:%d%s" % (server.server_address[1], path), None if body is None else json.dumps(body).encode(), {"Content-Type": "application/json"})
+        try:
+            return json.load(urllib.request.urlopen(req))
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    try:
+        assert [a["name"] for a in call("/api/accounts")["accounts"]] == ["Lloyd", "Elie"]
+        name = call("/api/saves/backup", {"account": 2})["name"]
+        assert json.loads((tmp_path / "b" / "2" / name).read_text(encoding="utf-8")) == {"quests": {"2": 2}}
+        assert call("/api/saves")["saves"] == [] and [s["name"] for s in call("/api/saves?account=2")["saves"]] == [name]
+        accounts.store(2).save({"quests": {"3": 3}})
+        call("/api/saves/restore", {"account": 2, "name": name})
+        assert accounts.store(2).load() == {"quests": {"2": 2}} and store.load() == {"quests": {"1": 1}}          # 只动选中的账号
+        assert call("/api/saves/backup", {"account": 9}) == call("/api/saves?account=x") == call("/api/accounts/reset", {"account": 9}) == 400
+        assert call("/api/accounts/rename", {"account": 2, "name": "Lloyd"}) == 400 and call("/api/accounts/rename", {"account": 2, "name": "Tio1"})["accounts"][1]["name"] == "Tio1"
+        call("/api/accounts/reset", {"account": 2})
+        assert accounts.login("Tio1", b"newpass", 3)[0] == 2
+    finally:
+        server.shutdown()
 
 
 class EventsDesign:

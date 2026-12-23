@@ -11,9 +11,12 @@ from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_SESSION, S_STATUS                         # noqa: E402
 from server.modules import login, status                           # noqa: E402
 from server.net import frame as F                                  # noqa: E402
-from server.net.rpc import Rpc, decode_client, encode_rpcs         # noqa: E402
+from server.net.rpc import Rpc, decode_client, encode_login, encode_login_reply, encode_rpcs   # noqa: E402
 from server.save import Store                                      # noqa: E402
 from server.net.session import Session                             # noqa: E402
+from server.accounts import Refused                                # noqa: E402
+
+LOGIN = encode_login("Lloyd", b"pass")
 
 
 class Writer:
@@ -95,9 +98,9 @@ def test_login_restores_save_then_establishes_session(tmp_path):
 
     async def run():
         w = Writer()
-        s = Session(None, w, Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), store, None, Legacy,
+        s = Session(None, w, Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), lambda *who: store, None, Legacy,
                     login.enter)
-        s.on_message(F.MSG_LOGIN, b"")
+        s.on_message(F.MSG_LOGIN, LOGIN)
         await asyncio.sleep(0)
         return s, w.data
 
@@ -117,14 +120,60 @@ def test_new_save_starts_empty(tmp_path):
     assert login.stamp({}, 50) == {"first": 50, "last": 0, "login": 50}
 
 
+def test_wrong_password_can_be_retried_on_the_same_connection(tmp_path):
+    asked, store = [], Store(str(tmp_path / "save.json"), ["quests"])
+    store.save({"quests": {"1": 1}})
+
+    def open_save(name, password):
+        asked.append((name, password))
+        if password != b"pass":
+            raise Refused("密码不对")
+        return store
+
+    async def run():
+        w = Writer()
+        w.close = lambda: setattr(w, "closed", True)
+        s = Session(None, w, Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), open_save, None, Legacy, login.enter)
+        s.on_message(F.MSG_LOGIN, b"")                                        # 没带用户名
+        s.on_message(F.MSG_LOGIN, encode_login("Lloyd", b"nope"))
+        await asyncio.sleep(0)
+        refused, healed = w.data, s.legacy.healed
+        s.on_message(F.MSG_LOGIN, LOGIN)
+        assert not hasattr(w, "closed") and s.legacy.healed and s.legacy.store
+        s.on_message(F.MSG_LOGIN, LOGIN)                                      # 已经登录了：断线，不在旧状态上再装一份
+        return refused, healed, w.closed
+
+    refused, healed, closed = asyncio.run(run())
+    assert F.FrameDecoder(F.KEY_S2C).feed(refused) == [(F.MSG_LOGIN, encode_login_reply(False, 16))] * 2
+    assert not healed and closed and asked == [("Lloyd", b"nope"), ("Lloyd", b"pass")]
+
+
+def test_a_new_login_retires_the_old_connection_of_the_same_account(tmp_path):
+    store = Store(str(tmp_path / "save.json"), ["quests"])
+    store.save({"quests": {"1": 1}})
+
+    async def run():
+        sessions = []
+        for _ in range(2):
+            w = Writer()
+            w.close = lambda w=w: setattr(w, "closed", True)
+            sessions.append(Session(None, w, Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), lambda *who: store, None, Legacy, login.enter))
+            sessions[-1].on_message(F.MSG_LOGIN, LOGIN)
+        return sessions
+
+    old, new = asyncio.run(run())
+    assert old.legacy.store is None and old._store is None and old._writer.closed
+    assert new.legacy.store is store and store.owner is new and not hasattr(new._writer, "closed")
+
+
 def test_corrupt_save_rejects_login(tmp_path):
     path = tmp_path / "save.json"
     path.write_text("{", encoding="utf-8")
 
     async def run():
         w = Writer()
-        s = Session(None, w, Router(), None, Store(str(path), ["quests"]), None, Legacy, login.enter)
-        s.on_message(F.MSG_LOGIN, b"")
+        s = Session(None, w, Router(), None, lambda *who: Store(str(path), ["quests"]), None, Legacy, login.enter)
+        s.on_message(F.MSG_LOGIN, LOGIN)
         await asyncio.sleep(0)
         return s, w.data
 

@@ -147,6 +147,11 @@ def encode_rpcs(rpcs) -> bytes:
     return b"".join(_field(31, r.encode()) for r in rpcs)
 
 
+def encode_login(username: str, password: bytes) -> bytes:
+    """登录请求（测试用：平时是客户端发的）。"""
+    return _field(11, _field(1, username.encode("utf-8")) + _field(2, password))
+
+
 def encode_login_reply(success: bool, errno: int = 0) -> bytes:
     return _field(12, _vfield(1, int(success)) + _vfield(2, errno))
 

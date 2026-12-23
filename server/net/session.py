@@ -8,12 +8,14 @@ import asyncio
 import logging
 
 from .. import record
+from ..accounts import Refused
 from ..core.context import Ctx
 from ..services import currency as CUR
 from .frame import KEY_C2S, KEY_S2C, MSG_LOGIN, MSG_RPC, FrameDecoder, FrameEncoder
 from .rpc import decode_client, encode_login_reply, encode_rpcs
 
 log = logging.getLogger(__name__)
+LOGIN_WRONG = 16                 # 「IDまたはパスワード」不对
 LOGIN_SERVER_ERROR = 5            # LoginErrno 没有"服务器出错"，旧实现服务器侧失败也回 5（LoginLimitReached）
 
 
@@ -23,9 +25,10 @@ def login_event(ctx):
 
 
 class Session:
-    def __init__(self, reader, writer, router, clock, store, design, make_legacy, on_login, events=None, on_request=None):
+    def __init__(self, reader, writer, router, clock, open_save, design, make_legacy, on_login, events=None, on_request=None):
         self._reader, self._writer = reader, writer
-        self._router, self._clock, self._store, self._design = router, clock, store, design
+        self._router, self._clock, self._store, self._design = router, clock, None, design       # 存档要登录了才知道是哪个账号的
+        self._open_save = open_save                   # fn(用户名, 密码) → Store（accounts.Accounts.open_save）
         self._on_login = on_login                     # modules.login.enter：读完档以后进游戏的第一件事
         self._events = events
         self._on_request = on_request                 # modules.login.tick：每个上行消息之前（跨日检查）
@@ -96,18 +99,38 @@ class Session:
             ctx.emit("battle_open", spec=spec, side=side)
         return self._run(battle_open)
 
-    def login(self):
-        """离线单存档：不验账号；读档装进会话状态，旧实现的存档自愈，再进游戏（on_login）。
-        存档坏了回登录失败（不能当新号开始，下次落盘会冲掉它），连接留着让客户端读到应答、自己关。"""
-        try:
-            saved = self._store.restore()
-        except ValueError:
-            log.exception("存档损坏，拒绝登录：%s", self._store.path)
-            self.send([(MSG_LOGIN, encode_login_reply(False, LOGIN_SERVER_ERROR))])
+    def _refuse(self, errno):
+        """登录失败。连接留着让客户端读到应答、自己关（马上断开它会显示成通信错误）。"""
+        self.send([(MSG_LOGIN, encode_login_reply(False, errno))])
+
+    def retire(self):
+        """同一个账号从别的连接登录了：这条断开，不再落盘（旧实现的定时器还会用旧状态调存档，会盖掉新连接的进度）。"""
+        log.info("%s:%d 被同一账号的新登录顶掉", *self.addr)
+        self._store = self.legacy.store = None
+        self._writer.close()
+
+    def login(self, who):
+        """验账号，读它的存档装进会话状态，旧实现的存档自愈，再进游戏（on_login）。
+        账号文件或存档坏了回登录失败：不能当新号开始，下次落盘会冲掉它。"""
+        if self._logged_in:                                  # 一条连接只登录一次：状态里装着上一个账号的东西
+            self._writer.close()
             return
+        try:
+            store = self._open_save(who.username, who.password)
+            if store.owner:
+                store.owner.retire()
+            saved = store.restore()
+        except Refused as e:
+            log.info("%s:%d 登录被拒：%s", *self.addr, e)
+            return self._refuse(LOGIN_WRONG)
+        except (OSError, ValueError):
+            log.exception("账号文件或存档读不了，拒绝登录")
+            return self._refuse(LOGIN_SERVER_ERROR)
+        self._store = self.legacy.store = store
+        store.owner = self
         self.send([(MSG_LOGIN, encode_login_reply(True))])
         self.legacy.state.update(saved)
-        log.info("%s:%d 登录，已读档", *self.addr)
+        log.info("%s:%d 登录，已读档：%s", *self.addr, who.username)
         self.legacy.after_login()
         self._store.save(self.legacy.state)               # 自愈改的东西先落盘（旧实现也是改了就存）
         self._logged_in = True
@@ -123,8 +146,8 @@ class Session:
 
     def _handle(self, mtype, body):
         if mtype == MSG_LOGIN:
-            self.login()
-            return
+            who = decode_client(body).login
+            return self.login(who) if who else self._refuse(LOGIN_WRONG)
         if self._on_request and self._logged_in:
             self._run(self._on_request)
         rpcs = decode_client(body).rpcs if mtype == MSG_RPC else ()

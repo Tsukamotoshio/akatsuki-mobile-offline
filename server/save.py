@@ -2,7 +2,7 @@
 
 旧实现和新模块经同一个 Store 落盘：桥启动时用它接管旧的 quests.persist，新模块要存的键用 add_keys 注册
 （旧实现只存白名单 SAVE_KEYS 里的键，不注册就会在它下一次落盘时被冲掉）。
-等模块都迁完再换成按账号分行的 SQLite。
+每个账号一份文件（accounts.py）。
 """
 import json
 import os
@@ -23,11 +23,38 @@ def replace(src, dst, tries=20, wait=0.05):
             time.sleep(wait)
 
 
+def write_json(path, data):
+    """同目录临时文件 → fsync → 替换；替换前留一份 .bak。"""
+    d = os.path.dirname(os.path.abspath(path))
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.path.exists(path):
+            shutil.copyfile(path, path + ".bak")
+        replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 class Store:
+    """一个账号的存档文件。owner：登录着这个账号的会话（net/session）。"""
+    owner = None
+
     def __init__(self, path, keys):
         self.path = path
         self.keys = list(keys)
         self._lock = threading.Lock()                # 旧代码的定时器、GM 线程也会落盘
+
+    def beside(self, path):
+        """另一个账号的存档：存档键和这个共用同一份，以后 add_keys 两边都有。"""
+        other = Store(path, ())
+        other.keys = self.keys
+        return other
 
     def add_keys(self, keys):
         self.keys += [k for k in keys if k not in self.keys]
@@ -45,24 +72,9 @@ class Store:
         return {k: data[k] for k in self.keys if data.get(k)}
 
     def save(self, state):
-        """只写存档键里有值的（和旧实现一致）。同目录临时文件 → fsync → 替换；替换前留一份 .bak。
+        """只写存档键里有值的（和旧实现一致）。
         没有任务进度（quests）不写：读档失败时的空状态不能把存档冲掉（旧 persist 的保护，所有落盘入口共用）。"""
         if not state.get("quests"):
             return
         with self._lock:
-            self._write({k: state[k] for k in self.keys if state.get(k)})
-
-    def _write(self, data):
-        d = os.path.dirname(os.path.abspath(self.path))
-        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(self.path) + ".", suffix=".tmp", dir=d)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=1)
-                f.flush()
-                os.fsync(f.fileno())
-            if os.path.exists(self.path):
-                shutil.copyfile(self.path, self.path + ".bak")
-            replace(tmp, self.path)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
+            write_json(self.path, {k: state[k] for k in self.keys if state.get(k)})

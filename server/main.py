@@ -8,8 +8,10 @@
 import argparse
 import asyncio
 import logging
+import os
 
 from . import admin, config, legacy_bridge, modules
+from .accounts import Accounts
 from .core.clock import SystemClock
 from .core.dispatch import Router
 from .core.events import Events
@@ -24,9 +26,10 @@ async def serve(cfg):
     design = Design()
     store = legacy_bridge.start(design, skip_tutorials=cfg["skip_tutorials"])
     legacy_bridge.add_save_keys(store, modules.save_keys())
-    admin.start(cfg, design, store.path)
+    accounts = Accounts(os.path.join(admin.DATA, "accounts.json"), store, os.path.join(admin.DATA, "saves"))
+    admin.start(cfg, design, accounts)
     srv = await asyncio.start_server(
-        lambda r, w: Session(r, w, router, clock, store, design, legacy_bridge.LegacyConn,
+        lambda r, w: Session(r, w, router, clock, accounts.open_save, design, legacy_bridge.LegacyConn,
                              modules.login.enter, events, modules.login.tick).run(), cfg["bind"], cfg["port"])
     logging.info("监听 %s:%d", cfg["bind"], cfg["port"])
     async with srv:

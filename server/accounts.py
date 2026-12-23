@@ -1,0 +1,132 @@
+"""账号库：用户名 + 密码，第一次登录自动注册（客户端没有注册界面），每个账号一份存档。
+
+data/accounts.json：{"accounts": [{"id", "name", "salt", "hash", "rounds", "created", "last_login"}]}
+存档：1 号账号用原来的 save_state.json（加账号之前的存档归第一个登录的人），之后的是 data/saves/<编号>.json。
+用户名不分大小写（登录框里首字母容易被输入法改成大写）；密码只存 PBKDF2 的结果。没有 hash 的账号（管理页重设过）用下一次登录输入的密码。
+"""
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import threading
+import time
+
+from .save import write_json
+
+NAME = re.compile(r"[A-Za-z0-9_-]{4,20}")
+PASSWORD = range(4, 65)                                  # 长度；客户端按 ASCII 发
+ROUNDS = 200_000
+FIRST = 1
+FIELDS = {"id", "name", "salt", "hash", "rounds", "created", "last_login"}
+BAD_NAME = "用户名要 4 到 20 位的字母、数字、_ 或 -"
+
+
+class Refused(Exception):
+    """用户名或密码不对、不合格式。"""
+
+
+def _digest(password, salt, rounds):
+    return hashlib.pbkdf2_hmac("sha256", password, bytes.fromhex(salt), rounds).hex()
+
+
+def _named(accounts, name):
+    return next((a for a in accounts if a["name"].lower() == name.lower()), None)
+
+
+def _numbered(accounts, number):
+    account = next((a for a in accounts if a["id"] == number), None)
+    if not account:
+        raise ValueError("没有这个账号")
+    return account
+
+
+class Accounts:
+    def __init__(self, path, first, folder):
+        """path：账号文件；first：1 号账号的 Store（它的存档键大家共用）；folder：别的账号的存档目录。"""
+        self.path, self.folder = path, folder
+        self._first, self._stores, self._lock = first, {FIRST: first}, threading.RLock()       # 游戏服和管理页是两个线程
+
+    def _load(self):
+        """没有文件 = 还没有账号。文件坏了，或者文件不见了而别的账号的存档还在，都抛 ValueError：当成没有账号的话，存档会认错主人。"""
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                accounts = json.load(f)["accounts"]
+            if any(not FIELDS <= set(a) for a in accounts):
+                raise ValueError("账号文件里有缺项的账号")
+            return accounts
+        except FileNotFoundError:
+            if os.path.exists(self.path + ".bak") or (os.path.isdir(self.folder) and os.listdir(self.folder)):
+                raise ValueError("账号文件 %s 不见了，用同目录的 .bak 恢复" % self.path) from None
+            return []
+        except (KeyError, TypeError) as e:
+            raise ValueError("账号文件的格式不对：%r" % e) from None
+
+    def _save(self, accounts):
+        write_json(self.path, {"accounts": accounts})
+
+    def _path(self, number):
+        return os.path.join(self.folder, "%d.json" % number)
+
+    def _next(self, accounts):
+        """新账号的编号。跳过已经有存档文件的编号：账号文件丢了重建时，不会接到别人的存档。"""
+        if not accounts:
+            return FIRST
+        number = max(a["id"] for a in accounts) + 1
+        while os.path.exists(self._path(number)):
+            number += 1
+        return number
+
+    def store(self, number):
+        with self._lock:
+            if number not in self._stores:
+                self._stores[number] = self._first.beside(self._path(number))
+            return self._stores[number]
+
+    def login(self, name, password, now):
+        """验证（没有这个用户名就注册）→ (编号, Store)。"""
+        with self._lock:
+            accounts = self._load()
+            account = _named(accounts, name)
+            if account and account["hash"]:
+                if not hmac.compare_digest(_digest(password, account["salt"], account["rounds"]), account["hash"]):
+                    raise Refused("%s 的密码不对" % account["name"])
+            else:
+                if not NAME.fullmatch(name):
+                    raise Refused(BAD_NAME)
+                if len(password) not in PASSWORD:
+                    raise Refused("密码要 %d 到 %d 位" % (PASSWORD[0], PASSWORD[-1]))
+                if not account:
+                    account = {"id": self._next(accounts), "name": name, "created": now}
+                    accounts.append(account)
+                salt = secrets.token_hex(16)
+                account.update(salt=salt, rounds=ROUNDS, hash=_digest(password, salt, ROUNDS))
+            account["last_login"] = now
+            self._save(accounts)
+            return account["id"], self.store(account["id"])
+
+    def open_save(self, name, password):
+        """会话层登录用：验证 → 这个账号的 Store。"""
+        return self.login(name, password, int(time.time()))[1]
+
+    def list(self):
+        with self._lock:
+            return [{key: a[key] for key in ("id", "name", "last_login")} for a in self._load()]
+
+    def reset_password(self, number):
+        with self._lock:
+            accounts = self._load()
+            _numbered(accounts, number)["hash"] = None
+            self._save(accounts)
+
+    def rename(self, number, name):
+        with self._lock:
+            accounts = self._load()
+            account = _numbered(accounts, number)
+            if not isinstance(name, str) or not NAME.fullmatch(name):
+                raise ValueError(BAD_NAME)
+            if _named(accounts, name) not in (None, account):
+                raise ValueError("已经有叫 %s 的账号" % name)
+            account["name"] = name
+            self._save(accounts)
