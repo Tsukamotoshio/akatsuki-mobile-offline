@@ -1,4 +1,4 @@
-# 游戏内的管理页入口：画面上一个可拖动的半透明小圆点，点一下弹出小窗（WebView）打开管理页（server/admin.py）。
+# 游戏内的管理页入口：画面上一个可拖动的小圆点（蓝底、白边、金色 ★），点一下弹出小窗（WebView）打开管理页（server/admin.py）。
 # patch_apk.py 把这个目录放进 APK 的下一个 smali_classesN，在清单里登记成 ContentProvider（应用启动时系统会先建它，不用改游戏自己的代码），
 # 并把下面的 @ADMIN_URL@ 换成「从手机 / 模拟器看到的管理页地址」。
 # onCreate 注册 Activity 生命周期回调（AdminDot$Hook），游戏主界面（MainActivity）回到前台时显示圆点（已经显示着就不动）。
@@ -75,8 +75,9 @@
 # if (!"com.userjoy.brcmjp.MainActivity".equals(a.getClass().getName())) return;   // Facebook 登录之类的别的界面不加
 # if (popup != null && owner == a && popup.isShowing()) return;
 # float d = density; int size = (int) (44 * d);
-# GradientDrawable bg = new GradientDrawable(); bg.setShape(OVAL); bg.setColor(0x88000000); bg.setStroke((int) (3 * d), 0xCCFFFFFF);
-# View dot = new View(a); dot.setBackground(bg);
+# GradientDrawable bg = new GradientDrawable(); bg.setShape(OVAL); bg.setColor(0xF02457D6); bg.setStroke((int) (3 * d), 0xFFFFFFFF);
+# TextView dot = new TextView(a); dot.setText("★"); dot.setTextSize(DIP, 26); dot.setTextColor(0xFFFFD54A); dot.setGravity(CENTER);
+# dot.setIncludeFontPadding(false); dot.setBackground(bg);   // 尺寸用 dp，不跟系统字号变
 # PopupWindow pw = new PopupWindow(dot, size, size); pw.setBackgroundDrawable(new ColorDrawable(0));   // 不抢焦点，圆点外的触摸照常给游戏
 # Touch t = new Touch(a, pw); t.x = widthPixels - size - (int) (8 * d); t.y = heightPixels * 7 / 10;   // 右边一列图标的下面，可以拖走
 # dot.setOnTouchListener(t); popup = pw; owner = a;
@@ -112,16 +113,27 @@
     invoke-direct {v2}, Landroid/graphics/drawable/GradientDrawable;-><init>()V
     const/4 v3, 0x1
     invoke-virtual {v2, v3}, Landroid/graphics/drawable/GradientDrawable;->setShape(I)V
-    const v3, -0x78000000
+    const v3, 0xf02457d6
     invoke-virtual {v2, v3}, Landroid/graphics/drawable/GradientDrawable;->setColor(I)V
     const/high16 v3, 0x40400000
     mul-float/2addr v3, v1
     float-to-int v3, v3
-    const v4, -0x33000001
+    const/4 v4, -0x1
     invoke-virtual {v2, v3, v4}, Landroid/graphics/drawable/GradientDrawable;->setStroke(II)V
 
-    new-instance v3, Landroid/view/View;
-    invoke-direct {v3, p0}, Landroid/view/View;-><init>(Landroid/content/Context;)V
+    new-instance v3, Landroid/widget/TextView;
+    invoke-direct {v3, p0}, Landroid/widget/TextView;-><init>(Landroid/content/Context;)V
+    const-string v4, "\u2605"
+    invoke-virtual {v3, v4}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
+    const/4 v4, 0x1
+    const/high16 v5, 0x41d00000
+    invoke-virtual {v3, v4, v5}, Landroid/widget/TextView;->setTextSize(IF)V
+    const v4, 0xffffd54a
+    invoke-virtual {v3, v4}, Landroid/widget/TextView;->setTextColor(I)V
+    const/16 v4, 0x11
+    invoke-virtual {v3, v4}, Landroid/widget/TextView;->setGravity(I)V
+    const/4 v4, 0x0
+    invoke-virtual {v3, v4}, Landroid/widget/TextView;->setIncludeFontPadding(Z)V
     invoke-virtual {v3, v2}, Landroid/view/View;->setBackground(Landroid/graphics/drawable/Drawable;)V
 
     # size

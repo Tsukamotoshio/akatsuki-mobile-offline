@@ -33,6 +33,11 @@
   .bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
   #msg { color:var(--mute); } #msg.err { color:var(--bad); } #msg.ok { color:var(--ok); }
   @media (max-width:560px) { .detail { flex-direction:column; } .detail img, .detail .noimg, .chip img, .chip .noimg { width:100%; max-width:210px; } }
+  .tabs { display:flex; gap:8px; margin-bottom:14px; } .tabs button { flex:1; background:transparent; color:var(--ink); border-color:var(--line); }
+  .tabs button[aria-pressed=true] { background:var(--accent); color:#fff; border-color:var(--accent); }
+  dialog { background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:10px; padding:16px; max-width:min(480px,90vw); } dialog::backdrop { background:#0008; }
+  dialog p { margin:0 0 12px; } #ask-value { width:100%; margin-bottom:12px; }
+  h3 { font-size:14px; margin:14px 0 6px; } #pd-pick { flex:1; min-width:180px; }
   /* 游戏里的小圆点打开的小窗（横屏手机 / 模拟器里的 WebView）：排得紧一点，手指点的地方放大 */
   @media (max-width:900px), (max-height:500px) { main { padding:8px; } section { padding:10px 12px; margin-bottom:10px; } h1 { font-size:18px; margin-top:2px; }
     p.hint { margin-bottom:10px; } .filters { grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); } }
@@ -45,6 +50,24 @@
   <h1>卡池和活动开放管理</h1>
   <p class="hint">开放历史限定卡池和活动。卡池保存后重新登录生效。</p>
 
+  <div class="tabs"><button id="tab-normal" aria-pressed="true">普通设置</button><button id="tab-advanced" aria-pressed="false">高级设置</button></div>
+
+  <section id="normal">
+    <h2>按原版顺序开放</h2>
+    <p class="meta" style="margin:0 0 8px">选原版的一期，当时的卡池和活动一起开放，并关闭其他限定卡池和历史活动。</p>
+    <div id="pd-current" style="margin-bottom:10px"></div>
+    <div class="bar">
+      <button id="pd-prev" class="plain">上一期</button>
+      <select id="pd-year" aria-label="年份"></select><select id="pd-pick" aria-label="期"></select>
+      <button id="pd-next" class="plain">下一期</button>
+    </div>
+    <div class="bar" style="margin-top:10px"><button id="pd-save" disabled>开放这一期</button><span id="pd-msg" class="meta">加载中…</span></div>
+    <h3>活动</h3><div id="pd-events" class="chips"></div>
+    <h3>卡池</h3><div id="pd-pools" class="chips"></div>
+    <p id="pd-missing" class="meta"></p>
+  </section>
+
+  <div id="advanced" hidden>
   <section>
     <h2>现在开放的限定池</h2>
     <div id="active" class="chips"></div>
@@ -101,14 +124,18 @@
     <div class="bar"><button id="ev-add">开放这一期</button><span id="ev-msg" class="meta"></span></div>
   </section>
 
+  </div>
+
   <section id="server-box" hidden>
     <h2>存档和服务器</h2>
     <p class="meta">备份只含已经落盘的存档；回档会先把现在的存档另存成 before_restore_*，再覆盖并重启游戏服（在线的客户端会掉线，重新登录即可）。</p>
-    <div class="filters" id="account-row" hidden><label>账号<select id="account"></select></label><label>忘了密码<button id="reset" class="plain">重设密码</button></label><label>名字打错了<button id="rename" class="plain">改用户名</button></label></div>
+    <div class="filters" id="account-row" hidden><label>账号<select id="account"></select></label><label>忘了密码<button id="reset-password" class="plain">重设密码</button></label><label>名字打错了<button id="rename" class="plain">改用户名</button></label></div>
     <div class="bar"><button id="backup">备份这个账号的存档</button><button id="restart" class="plain">重启游戏服</button><span id="smsg"></span></div>
     <div id="saves" class="chips" style="margin-top:10px"></div>
   </section>
 </main>
+<dialog id="ask"><form method="dialog"><p id="ask-text"></p><input id="ask-value" autocomplete="off">
+  <div class="bar"><button value="ok">确定</button><button value="" class="plain" formnovalidate>取消</button></div></form></dialog>
 <script>
 const ELEM = {0:'-',1:'地',2:'水',3:'火',4:'风',5:'时',6:'空',7:'幻'};
 const KIND = {single_up:'单 UP', multi_up:'多 UP', no_up:'整池等权重', six:'带 ★6'};
@@ -117,7 +144,14 @@ const $ = id => document.getElementById(id);
 let active = [], saved = [], rows = [];   // active: 要保存的 [{id, boxes, ...}]（没保存的改动也在里面）；saved：上次保存的卡池号
 
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
-function title(r) { return r.up_names.length ? r.up_names.join('、') : '整池 ' + r.size + ' 人'; }
+// 确认（value 不给，返回真假）或输入（给初值，返回文本，取消是 null）。不用 confirm / prompt：游戏内小窗的 WebView 不弹它们，直接当取消
+function ask(text, value) {
+  const box = $('ask'), typed = value !== undefined;
+  $('ask-text').textContent = text; $('ask-value').hidden = !typed; $('ask-value').value = value || ''; box.returnValue = '';
+  box.showModal();
+  return new Promise(done => box.addEventListener('close', () => { const ok = box.returnValue === 'ok'; done(typed ? (ok ? $('ask-value').value.trim() : null) : ok); }, {once: true}));
+}
+function title(r) { return r.up_names.length ? r.up_names.join('、') : r.head ? r.head : '整池 ' + r.size + ' 人'; }
 function label(r) { return r.id + ' · ' + title(r) + ' · ' + (ELEM[r.element] || '-') + ' · ' + (r.date || '无日期') + (r.merged.length ? '（合并 ' + r.merged.length + '）' : ''); }
 function img(r) { return r.cover ? '<img src="/cover/' + encodeURIComponent(r.cover) + '" alt="">' : '<div class="noimg">无封面图</div>'; }
 function detail(r) {
@@ -173,7 +207,7 @@ $('save').onclick = async () => {
   const res = await fetch('/api/active', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({active: ids})});
   const body = await res.json();
   if (!res.ok) { $('msg').textContent = body.error || '保存失败'; $('msg').className = 'err'; return; }
-  active = body.active; unknownBoxes = body.unknown; saved = active.flatMap(r => r.boxes).concat(unknownBoxes); drawActive(unknownBoxes);
+  active = body.active; unknownBoxes = body.unknown; saved = active.flatMap(r => r.boxes).concat(unknownBoxes); drawActive(unknownBoxes); loadPeriods();
   $('msg').textContent = '已保存，客户端重新登录后生效'; $('msg').className = 'ok'; load();
 };
 loadState().then(load);
@@ -221,22 +255,22 @@ async function initServerBox() {
   $('restart').title = info.supervised ? '' : '服务器不是由 run_servers.py 启动的，要手动重启';
 }
 $('backup').onclick = async () => { try { const r = await post('/api/saves/backup', {account: account()}); drawSaves(r.saves); say('已备份 ' + r.name, 'ok'); } catch (e) { say(e.message, 'err'); } };
-$('restart').onclick = async () => { if (confirm('重启游戏服？在线的客户端会掉线。')) { try { await restartServer(); } catch (e) { say(e.message, 'err'); } } };
+$('restart').onclick = async () => { if (await ask('重启游戏服？在线的客户端会掉线。')) { try { await restartServer(); } catch (e) { say(e.message, 'err'); } } };
 $('saves').addEventListener('click', async e => {
   const name = e.target.dataset.restore;
-  if (!name || !confirm('用 ' + name + ' 覆盖现在的存档并重启游戏服？现在的存档会先另存成 before_restore_*。')) return;
+  if (!name || !await ask('用 ' + name + ' 覆盖现在的存档并重启游戏服？现在的存档会先另存成 before_restore_*。')) return;
   try { say('回档中…'); await post('/api/saves/restore', {name, account: account()}); await waitBack(); await loadSaves(); }
   catch (err) { say(err.message, 'err'); }
 });
 $('account').onchange = loadSaves;
 $('rename').onclick = async () => {
-  const name = prompt('新的用户名（4 到 20 位的字母、数字、_ 或 -）', accountName());
+  const name = await ask('新的用户名（4 到 20 位的字母、数字、_ 或 -）', accountName());
   if (!name) return;
   try { await post('/api/accounts/rename', {account: account(), name}); await loadAccounts(); say('已改名，下次登录用新用户名', 'ok'); } catch (e) { say(e.message, 'err'); }
 };
-$('reset').onclick = async () => {
+$('reset-password').onclick = async () => {
   const name = accountName();
-  if (!confirm('重设 ' + name + ' 的密码？下一次用这个用户名登录时输入的密码就是新密码。')) return;
+  if (!await ask('重设 ' + name + ' 的密码？下一次用这个用户名登录时输入的密码就是新密码。')) return;
   try { await post('/api/accounts/reset', {account: account()}); say('已重设，下次登录输入新密码', 'ok'); } catch (e) { say(e.message, 'err'); }
 };
 initServerBox();
@@ -260,7 +294,7 @@ function drawEvents() {
   $('brawl').textContent = evState.brawl_week;
 }
 async function saveEvents(active) {
-  try { evState = await post('/api/events/active', {active}); drawEvents(); $('ev-msg').textContent = '已保存'; $('ev-msg').className = 'meta st-full'; }
+  try { evState = await post('/api/events/active', {active}); drawEvents(); loadPeriods(); $('ev-msg').textContent = '已保存'; $('ev-msg').className = 'meta st-full'; }
   catch (e) { $('ev-msg').textContent = e.message; $('ev-msg').className = 'meta st-none'; }
 }
 $('ev-add').onclick = () => { const k = $('ev-pick').value; if (k && $('ev-date').value) saveEvents(Object.assign({}, evState.active, {[k]: $('ev-date').value})); else $('ev-msg').textContent = '先选活动和开放日'; };
@@ -268,10 +302,57 @@ $('ev-active').addEventListener('click', e => { const k = e.target.dataset.evdel
 $('ev-from').addEventListener('input', drawEvents); $('ev-to').addEventListener('input', drawEvents);
 $('dg-save').onclick = async () => {
   const ids = [...document.querySelectorAll('[data-dg]')].filter(x => x.checked).map(x => +x.dataset.dg);   // 开着的总在列表里（不受筛选影响），所以列表就是全部
-  try { evState = await post('/api/dungeons/active', {active: ids}); drawEvents(); $('dg-msg').textContent = '已保存'; $('dg-msg').className = 'meta st-full'; }
+  try { evState = await post('/api/dungeons/active', {active: ids}); drawEvents(); loadPeriods(); $('dg-msg').textContent = '已保存'; $('dg-msg').className = 'meta st-full'; }
   catch (e) { $('dg-msg').textContent = e.message; $('dg-msg').className = 'meta st-none'; }
 };
-fetch('/api/events').then(r => r.json()).then(s => { evState = s; $('ev-date').value = s.today; drawEvents(); });
+async function loadEvents() { evState = await (await fetch('/api/events')).json(); $('ev-date').value = evState.today; drawEvents(); }
+loadEvents();
+
+let pd = {current: '', pools: {}, periods: []}, pdAt = -1;   // pdAt：正在看的是第几期
+function showTab(name) {
+  for (const t of ['normal', 'advanced']) { $(t).hidden = t !== name; $('tab-' + t).setAttribute('aria-pressed', t === name); }
+}
+$('tab-normal').onclick = () => showTab('normal');
+$('tab-advanced').onclick = () => showTab('advanced');
+function pdLabel(p) {
+  const names = p.activities.map(a => a.name).concat(p.pools.map(i => title(pd.pools[i])));
+  return p.start.slice(5) + ' · ' + [...new Set(names)].slice(0, 3).join('、') + (p.start === pd.current ? '  ✓ 已开放' : '');
+}
+function drawPeriod() {
+  const p = pd.periods[pdAt], now = pd.periods.find(x => x.start === pd.current);
+  $('pd-current').innerHTML = '现在开放：<b>' + (now ? now.start + ' – ' + now.end : '自选（高级设置）') + '</b>';
+  $('pd-prev').disabled = pdAt <= 0; $('pd-next').disabled = pdAt >= pd.periods.length - 1; $('pd-save').disabled = !p || p === now;
+  if (!p) { $('pd-events').innerHTML = $('pd-pools').innerHTML = ''; $('pd-missing').textContent = '没有卡池和活动的日期数据'; return; }
+  const year = p.start.slice(0, 4);
+  $('pd-year').innerHTML = [...new Set(pd.periods.map(x => x.start.slice(0, 4)))].map(y => '<option' + (y === year ? ' selected' : '') + '>' + y + '</option>').join('');
+  $('pd-pick').innerHTML = pd.periods.map((x, i) => x.start.startsWith(year) ? '<option value="' + i + '"' + (i === pdAt ? ' selected' : '') + '>' + esc(pdLabel(x)) + '</option>' : '').join('');
+  $('pd-events').innerHTML = p.activities.map(a => '<div class="chip"><div class="t"><b>' + esc(a.name) + '</b> <span class="meta">' + (a.kind === 'dungeon' ? '活动副本 · ' : '活动关卡 · ') + a.start + ' – ' + a.end + '</span></div></div>').join('') || '<span class="meta">这一期没有活动</span>';
+  $('pd-pools').innerHTML = p.pools.map(i => pd.pools[i]).map(r => '<div class="chip">' + img(r) + '<div class="t"><div><b>' + esc(title(r)) + '</b></div><div class="meta">' + r.id + ' · ' + (ELEM[r.element] || '-') + '</div></div></div>').join('') || '<span class="meta">这一期没有可开放的限定卡池</span>';
+  $('pd-missing').textContent = p.missing.length ? '没有对应卡池：' + p.missing.join('、') : '';
+}
+async function loadPeriods() {
+  const seen = pd.periods[pdAt];
+  try {
+    const res = await fetch('/api/periods'), got = await res.json();
+    if (!res.ok) throw new Error(got.error);
+    pd = got;
+  } catch (e) { $('pd-msg').textContent = '读取失败：' + e.message; $('pd-msg').className = 'meta st-none'; return; }
+  pdAt = pd.periods.findIndex(p => p.start === (seen ? seen.start : pd.current));
+  if (pdAt < 0 && pd.periods.length) pdAt = 0;
+  $('pd-msg').textContent = ''; drawPeriod();
+}
+function goPeriod(i) { pdAt = i; $('pd-msg').textContent = ''; drawPeriod(); }
+$('pd-prev').onclick = () => goPeriod(pdAt - 1);
+$('pd-next').onclick = () => goPeriod(pdAt + 1);
+$('pd-year').onchange = () => goPeriod(pd.periods.findIndex(p => p.start.startsWith($('pd-year').value)));
+$('pd-pick').onchange = () => goPeriod(+$('pd-pick').value);
+$('pd-save').onclick = async () => {
+  if ((!pd.current || !$('save').disabled) && !await ask('高级设置里自选的卡池和活动会换成这一期的，继续？')) return;
+  $('pd-save').disabled = true;
+  try { pd = await post('/api/period', {start: pd.periods[pdAt].start}); drawPeriod(); $('pd-msg').textContent = '已开放，重新登录后生效'; $('pd-msg').className = 'meta st-full'; loadState().then(load); loadEvents(); }
+  catch (e) { drawPeriod(); $('pd-msg').textContent = e.message; $('pd-msg').className = 'meta st-none'; }
+};
+loadPeriods();
 </script>
 </body>
 </html>

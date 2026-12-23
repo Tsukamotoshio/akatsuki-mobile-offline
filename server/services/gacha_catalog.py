@@ -21,6 +21,7 @@
   近期上线的几个角色（如 Xmas・トワ）连 role 表里都没有，对应的池无从恢复。
 """
 import datetime
+import functools
 import re
 from collections import defaultdict
 
@@ -45,6 +46,7 @@ def _keys(name):
     return {k for k in (kept, dropped) if k}
 
 
+@functools.lru_cache(maxsize=None)                   # 名字一共几百个，核对和配横幅时同一对要比几十次
 def same_name(game, wiki):
     """游戏里的角色名和 wiki 的写法是不是同一个角色：写法相同，或一个是另一个加「・」的前缀（wiki 写「フィー」指本体「フィー・クラウゼル」）。
     不能按子串对：wiki 的「アリサ」指本体，不是「まじかる・アリサ」「晴着・アリサ」这些衣装变体（子串规则让一期对上十来个衣装，审查实测抓到）。"""

@@ -6,6 +6,7 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
+from datetime import timedelta
 from http.server import ThreadingHTTPServer
 
 import pytest
@@ -78,7 +79,7 @@ def test_save_writes_schedule_keeps_other_keys_and_rejects_unknown_boxes():
         with isolated(cfg):
             pools.save([30102, 30102, 30471, 5])                                                        # 原样带回来不拒
             with open(cfg, encoding="utf-8") as f:
-                assert json.load(f) == {"campaign": ["x"], "gacha_limited": [5, 30102, 30471]}
+                assert json.load(f) == {"campaign": ["x"], "gacha_limited": [5, 30102, 30471], "period": ""}
             assert pools.active() == [5, 30102, 30471]
             state = pools.state()
             assert [r["id"] for r in state["active"]] == [30102, 30120] and state["unknown"] == [5]
@@ -309,7 +310,7 @@ def test_events_lists_activities_with_names_and_saves_open_days_keeping_other_ke
             items = events.items()
             assert [(it["key"], it["name"], it["stages"], it["days"]) for it in items] == [("3-5", "桜まつり", 2, 2), ("3-6", "（没有名字）", 1, 0)]
             events.save({"3-5": "2026-11-20"})
-            assert json.load(open(cfg, encoding="utf-8")) == {"gacha_limited": [7], "training_event": {"3-5": "2026-11-20"}}
+            assert json.load(open(cfg, encoding="utf-8")) == {"gacha_limited": [7], "training_event": {"3-5": "2026-11-20"}, "period": ""}
             assert events.state()["active"] == {"3-5": "2026-11-20"} and 1 <= events.state()["brawl_week"] <= 5 and len(events.state()["today"]) == 10
             for bad in ({"9-9": "2026-11-20"}, {"3-5": "2026-13-01"}, {"3-5": 5}, [], None):
                 with pytest.raises(ValueError):
@@ -349,8 +350,45 @@ def test_dungeons_list_candidates_with_original_dates_and_save_keeps_other_keys(
             assert events.dungeons() == [{"id": 1001, "name": "執行者の栄光", "start": "2019-10-24", "end": "2019-10-24", "active": True},
                                          {"id": 1006, "name": "白の姫救出大作戦", "start": "", "end": "", "active": False}]
             events.save_dungeons([1006])
-            assert json.load(open(cfg, encoding="utf-8")) == {"gacha_limited": [7], "event_dungeon": [1006]}
+            assert json.load(open(cfg, encoding="utf-8")) == {"gacha_limited": [7], "event_dungeon": [1006], "period": ""}
             assert [d["active"] for d in events.state()["dungeons"]] == [False, True]
             for bad in ([9999], ["1001"], [True], None):
                 with pytest.raises(ValueError):
                     events.save_dungeons(bad)
+
+
+def test_choosing_an_original_period_opens_its_pools_and_events_together():
+    banners = [{"file": "a.png", "column": "購入コインガチャ", "start": "2020-08-12", "end": "2020-08-26", "names": ["バレンタイン・アネラス"]},
+               {"file": "b.png", "column": "特設ガチャ", "start": "2020-08-19", "end": "2020-08-26", "names": ["デュバリィ", "緋のローゼリア"]}]
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = os.path.join(tmp, "schedule.json")
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"campaign": ["x"], "gacha_limited": [30471], "event_dungeon": [1001]}, f)
+        pools = admin.Pools(Design(TC.ROWS), cfg, tmp, TC.WIKI, banners)
+        events = EventsDesign()
+        with isolated(cfg):
+            pools.items()                                                                              # 目录用假卡池表建好，活动换成假活动表
+            pools.design = events
+            server = ThreadingHTTPServer(("127.0.0.1", 0), admin.handler(pools, supervised=False))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = "http://127.0.0.1:%d" % server.server_address[1]
+
+            def choose(start):
+                return json.load(urllib.request.urlopen(urllib.request.Request(base + "/api/period", json.dumps({"start": start}).encode(), {"Content-Type": "application/json"})))
+            try:
+                state = json.load(urllib.request.urlopen(base + "/api/periods"))
+                assert state["current"] == "" and [p["start"] for p in state["periods"]] == ["2020-08-12", "2020-08-19"]
+                assert choose("2020-08-19")["current"] == "2020-08-19"
+                with pytest.raises(urllib.error.HTTPError) as e:
+                    choose("2020-08-20")
+                assert e.value.code == 400
+            finally:
+                server.shutdown()
+            with open(cfg, encoding="utf-8") as f:
+                data = json.load(f)
+            today = admin.business_day(admin.datetime.now(admin.timezone.utc))
+            assert data["campaign"] == ["x"] and data["event_dungeon"] == [] and 30110 in data["gacha_limited"] and 30471 not in data["gacha_limited"]
+            assert data["training_event"] == {"3-5": (today - timedelta(6)).isoformat()}           # 原版 08-13 开始，到 08-19 已经开了 6 天
+            assert schedule.config()["period"] == "2020-08-19"
+            admin.Events(events, cfg).save({})                                                          # 高级设置里改过：不再算某一期
+            assert schedule.config()["period"] == ""

@@ -1,4 +1,6 @@
-"""本机管理页（J8）：浏览器打开 http://127.0.0.1:<admin_port>/ ，用下拉菜单选哪些历史限定卡池开放，保存就写 config/schedule.json 的 gacha_limited；
+"""本机管理页（J8）：浏览器打开 http://127.0.0.1:<admin_port>/ 。普通设置按原版的开放顺序选一期，那时的卡池和活动一起开放（services/original_periods，
+一次写好 gacha_limited、training_event、event_dungeon，选的是哪一期记在 period）；高级设置分开选，下面说的都在高级设置里，在那里保存过就不再算某一期（period 清空）。
+用下拉菜单选哪些历史限定卡池开放，保存就写 config/schedule.json 的 gacha_limited；
 另有「历史活动关卡」一栏选开放哪一期训练活动（写 training_event：活动键 → 开放日，立即保存），大乱闘的当周轮换是自动的；
 「活动副本」一栏勾选开放哪些一次性活动副本（写 event_dungeon），按星期轮换的秘境照原版排期表。两栏共用一个按原版档期筛选的日期范围。
 
@@ -29,6 +31,7 @@ from .core.clock import business_day
 from .services import gacha_catalog as CATALOG
 from .services import gacha_pools as POOLS
 from .services import event_dungeon as ED
+from .services import original_periods as PERIODS
 from .services import schedule
 from .services import training_event as TE
 
@@ -41,7 +44,7 @@ BACKUP_NAME = re.compile(r"^(save|before_restore)_\d{8}_\d{6}\.json$")
 MAX_ROWS = 600
 MAX_BODY = 64 * 1024
 LOCAL = ("127.0.0.1", "localhost", "::1")
-POSTS = ("/api/active", "/api/events/active", "/api/dungeons/active", "/api/saves/backup", "/api/saves/restore", "/api/accounts/reset", "/api/accounts/rename", "/api/restart")
+POSTS = ("/api/period", "/api/active", "/api/events/active", "/api/dungeons/active", "/api/saves/backup", "/api/saves/restore", "/api/accounts/reset", "/api/accounts/rename", "/api/restart")
 
 
 def _json_file(name):
@@ -73,6 +76,7 @@ class Pools:
         self.config_path = config_path or schedule.CONFIG_PATH
         self.covers_dir = covers_dir or os.path.join(DATA, "covers")
         self._items = None
+        self._periods = None
         self._lock = threading.Lock()
 
     def items(self):
@@ -83,10 +87,20 @@ class Pools:
                     if POOLS.is_limited(box):
                         boxes.setdefault(box["_gachaGroupId"], []).append(box["_id"])
                 wiki = _json_file("gacha_wiki.json") if self.wiki is None else self.wiki
-                banners = _json_file("gacha_banners.json") if self.banners is None else self.banners
-                built = CATALOG.build(self.design, wiki, banners)
+                built = CATALOG.build(self.design, wiki, self._banners())
                 self._items = [dict(it, boxes=sorted(boxes[it["group"]])) for it in built if it["group"] in boxes]
             return self._items
+
+    def _banners(self):
+        return _json_file("gacha_banners.json") if self.banners is None else self.banners
+
+    def periods(self, activities):
+        """原版的每一期；第一次用到时才排（一两秒），排好缓存（活动的候选来自设计表，不会变）。"""
+        items = self.items()
+        with self._lock:
+            if self._periods is None:
+                self._periods = PERIODS.build(items, self._banners(), activities)
+            return self._periods
 
     def box_ids(self):
         return {b for it in self.items() for b in it["boxes"]}
@@ -97,7 +111,8 @@ class Pools:
     def view(self, it, active):
         has_cover = bool(it["cover"]) and os.path.exists(os.path.join(self.covers_dir, it["cover"]))
         keep = {k: it[k] for k in ("id", "boxes", "up_names", "element", "klass", "kind", "status", "date", "column", "extra", "merged", "size")}
-        return dict(keep, cover=it["cover"] if has_cover else None, active=any(b in active for b in it["boxes"]))
+        head = it["pool_names"][0] if not it["up_names"] and len(it["pool_names"]) == 1 else None       # 没有 UP、最高稀有度只有一个角色：显示这个角色的名字
+        return dict(keep, head=head, cover=it["cover"] if has_cover else None, active=any(b in active for b in it["boxes"]))
 
     def search(self, query):
         """query 是 parse_qs 的结果。返回 (总数, 前 MAX_ROWS 个)；合并默认开。"""
@@ -132,14 +147,14 @@ class Pools:
         bad = sorted(set(ids) - self.box_ids() - set(self.active()))          # 配置里原来就留着的号（目录里没有的）原样保留，不拒
         if bad:
             raise ValueError("不是可开放的限定卡池：%s" % bad)
-        write_config(self.config_path, "gacha_limited", sorted(set(ids)))
+        write_config(self.config_path, {"gacha_limited": sorted(set(ids)), "period": ""})
 
 
 CONFIG_LOCK = threading.Lock()                                  # 卡池和活动两处保存共用：都是读 → 改 → 写同一个文件
 
 
-def write_config(path, key, value):
-    """改 config/schedule.json 的一项，别的项原样保留；文件读不了就拒绝（不能当空的写回，别的项会丢）。"""
+def write_config(path, values):
+    """改 config/schedule.json 的几项，别的项原样保留；文件读不了就拒绝（不能当空的写回，别的项会丢）。"""
     with CONFIG_LOCK:
         data = {}
         if os.path.exists(path):
@@ -150,7 +165,7 @@ def write_config(path, key, value):
                 raise ValueError("%s 读不了（%s），先修好它再保存" % (path, e)) from None
             if not isinstance(data, dict):
                 raise ValueError("%s 顶层要是对象，先修好它再保存" % path)
-        data[key] = value
+        data.update(values)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -201,7 +216,7 @@ class Events:
         bad = sorted(set(ids) - known - set(schedule.config()["event_dungeon"]))
         if bad:
             raise ValueError("不是可开放的活动副本：%s" % bad)
-        write_config(self.config_path, "event_dungeon", sorted(set(ids)))
+        write_config(self.config_path, {"event_dungeon": sorted(set(ids)), "period": ""})
 
     def save(self, active):
         known = TE.catalog(self.design).activities
@@ -215,7 +230,35 @@ class Events:
                 date.fromisoformat(v)
             except ValueError:
                 raise ValueError("开放日要是 YYYY-MM-DD：%s" % v) from None
-        write_config(self.config_path, "training_event", dict(sorted(active.items())))
+        write_config(self.config_path, {"training_event": dict(sorted(active.items())), "period": ""})
+
+
+class Periods:
+    """普通设置：原版的每一期，选一期就把那时的卡池和活动一起开放。"""
+
+    def __init__(self, pools, events):
+        self.pools, self.events = pools, events
+
+    def _all(self):
+        return self.pools.periods([dict(it, kind="training") for it in self.events.items()] + [dict(it, kind="dungeon") for it in self.events.dungeons()])
+
+    def state(self):
+        """current：现在开的是哪一期（空 = 在高级设置里自己选的）；pools：各期用到的卡池，按组号放一份。"""
+        active = set(self.pools.active())
+        periods = self._all()
+        return {"current": schedule.config()["period"], "pools": {it["id"]: self.pools.view(it, active) for p in periods for it in p["pools"]},
+                "periods": [{"start": p["start"], "end": p["end"], "pools": [it["id"] for it in p["pools"]], "missing": p["missing"],
+                             "activities": [{k: a[k] for k in ("kind", "name", "start", "end")} for a in p["activities"]]} for p in periods]}
+
+    def save(self, start):
+        chosen = next((p for p in self._all() if p["start"] == start), None)
+        if chosen is None:
+            raise ValueError("没有这一期")
+        today = business_day(datetime.now(timezone.utc))
+        write_config(self.pools.config_path, {
+            "period": start, "gacha_limited": sorted({b for it in chosen["pools"] for b in it["boxes"]}),
+            "training_event": {a["key"]: PERIODS.open_day(a["start"], start, today) for a in chosen["activities"] if a["kind"] == "training"},
+            "event_dungeon": sorted(a["id"] for a in chosen["activities"] if a["kind"] == "dungeon")})
 
 
 class Saves:
@@ -316,6 +359,8 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
                 return self._reply(200, pools.state())
             if url.path == "/api/events":
                 return self._reply(200, events().state())
+            if url.path == "/api/periods":
+                return self._reply(200, Periods(pools, events()).state())
             if url.path == "/api/info":
                 return self._reply(200, {"supervised": supervised, "saves": saves is not None})
             if url.path == "/api/saves" and saves:
@@ -353,6 +398,9 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
                 if path == "/api/active":
                     pools.save(body.get("active"))
                     return self._reply(200, pools.state())
+                if path == "/api/period":
+                    Periods(pools, events()).save(body.get("start"))
+                    return self._reply(200, Periods(pools, events()).state())
                 if path == "/api/dungeons/active":
                     events().save_dungeons(body.get("active"))
                     return self._reply(200, events().state())
@@ -379,6 +427,9 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
                 return self._reply(200, {"restarting": True})
             except ValueError as e:
                 return self._reply(400, {"error": str(e)})
+            except OSError as e:                                              # 文件正被别的程序占用之类
+                log.warning("管理页写文件失败：%s", e)
+                return self._reply(500, {"error": "文件写不了：%s" % e})
 
     return Handler
 
