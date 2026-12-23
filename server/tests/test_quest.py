@@ -6,13 +6,18 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from datetime import datetime, timezone                            # noqa: E402
+from server.core.clock import FixedClock                           # noqa: E402
+from server.core.context import Ctx                                # noqa: E402
+from server.ids import C_QUEST                                     # noqa: E402
+from server.modules import quest as N                              # noqa: E402
 from server.services import quest as Q                             # noqa: E402
 
 ITEM = 700
 
 
 def quest(qid, steps, checks=(), qualify=0, reward=0):
-    return {"_id": qid, "_type": 1, "_stepCount": steps, "_triggerOnQualify": qualify, "_triggerOnReward": reward,
+    return {"_id": qid, "_type": 1, "_stepCount": steps, "_triggerOnQualify": qualify, "_triggerOnReward": reward, "_dateCycle": 0,
             "_stepTriggersOnCheck": list(checks) + [0] * (20 - len(checks))}
 
 
@@ -23,6 +28,8 @@ TABLES = {
         quest(2, 2, checks=(900,)),                     # 第 1 步要持有道具
         quest(3, 1, qualify=900),                       # 接取条件：持有道具
         quest(4, 1, checks=(900,), reward=501),         # 一步、有检查（训练任务那种）
+        {**quest(5, 1), "_type": 16, "_dateCycle": 1440}, {**quest(6, 2), "_type": 16, "_dateCycle": 1440},
+        {**quest(7, 1), "_type": 33, "_dateCycle": 1440}, {**quest(8, 1), "_type": 33, "_dateCycle": 43200},
     )},
     "trigger": {900: {**ITEMS_OFF, "_cItemEnabled": True, "_cItem1Id": ITEM, "_cItem1Cmp": 1, "_cItem1Val": 1, "_id": 900}},
 }
@@ -175,6 +182,17 @@ def test_refused_calls_leave_the_save_alone():
     with pytest.raises(Q.Refused):
         Q.report(D, s, 2)
     assert s["quests"] == before
+
+
+def test_new_day_starts_the_daily_quests_over():
+    s = {"quests": {str(q): {"id": q, "status": st, "completed_step": 0, "pending_step": 0} for q, st in ((1, 4), (5, 4), (6, 3), (7, 4), (8, 4), (42999, 4))}}
+    ctx = Ctx(FixedClock(datetime(2026, 12, 23, tzinfo=timezone.utc)), s, design=D)
+    N.new_day(ctx, day="2026-12-23", previous="2026-12-22")
+    ctx.commit()
+    assert [(r.index, *r.u32) for r in ctx.out] == [(C_QUEST, (517,), (5,)), (C_QUEST, (517,), (6,))]
+    assert set(s["quests"]) == {"1", "7", "8", "42999"}
+    assert Q.start_step(D, s, 6, 2) == [] and "6" not in s["quests"]        # 换日前就在播的剧情，尾巴上的触发器晚到
+    assert Q.start_step(D, s, 6, 1)[0] == (Q.START, 6)
 
 
 def test_server_side_markers_are_added_once():

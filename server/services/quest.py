@@ -29,6 +29,7 @@ START_ERROR, COMPLETE_ERROR, ABORT_ERROR = 16, 17, 18
 DATE = 544
 SAVE_KEYS = ("quests",)
 MAIN, SIDE, DAILY = BOARD = 1, 2, 16           # QuestType：任务面板上列的主线、支线、每日
+DAY = 24 * 60                                  # quest._dateCycle 的单位是分钟
 # アフターストーリー / 未来（活动书）的 8 个任务：表里的期限早就过了，改成一直开着，主线最终话完成后才开（2026-10-18 用户定）
 EXTRA, EXTRA_START, EXTRA_END, EXTRA_AFTER = range(48081, 48089), "202610180600", "205010180600", 932
 EVENT_STEPS = {(657, 4)}                     # 表里没有检查触发器、剧情里却有战斗的步骤：等这场战斗打赢
@@ -128,11 +129,13 @@ def start_by_trigger(design, s, qid):
 
 
 def start_step(design, s, qid, n):
-    """开始第 n 步（Atype 3）。已完成的任务不动（旧实现实机遇到过剧情结尾的触发器晚到）；还没接的先接上。"""
-    if not design.row("quest", qid) or not 1 <= n <= step_count(design, qid):
+    """开始第 n 步（Atype 3）。已完成的任务不动（旧实现实机遇到过剧情结尾的触发器晚到）；还没接的先接上；
+    每日任务除外：剧情播到一半换了日，刚清掉的任务不能从中间接回来。"""
+    row = design.row("quest", qid)
+    if not row or not 1 <= n <= step_count(design, qid):
         return []
     q = get(s, qid)
-    if q and q["status"] != PENDING:
+    if q and q["status"] != PENDING or not q and n > 1 and row["_type"] == DAILY:
         return []
     events = [] if q else [(START, int(qid))]
     _put(s, qid, status=PENDING, pending_step=n, pending_step_data={})
@@ -218,6 +221,16 @@ def reset(s, qid):
         return []
     del _book(s)[str(qid)]
     return [(RESET, int(qid))]
+
+
+def new_day(design, s):
+    """换日（06:00）：周期是一天的任务（每日）从头来过，做到一半的也算。周期 30 天的是无限之塔的层，由塔管。"""
+    out = []
+    for key in list(s.get("quests") or {}):
+        row = design.row("quest", int(key))
+        if row and row["_dateCycle"] == DAY and row["_type"] == DAILY:
+            out += reset(s, int(key))
+    return out
 
 
 def sync_data(s):

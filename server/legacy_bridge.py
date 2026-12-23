@@ -923,6 +923,7 @@ def install_quest(design):
             conn.story("won", int(tid))
 
     Q.start, Q.complete, Q.on_enemy_killed, Q.after_story_battle = start, complete, killed, won
+    Q.daily_quests_rollover = lambda conn: 0          # 换日由 modules/quest 管
     Q.set_step = lambda conn, qid, n: conn.story("force_step", int(qid), int(n))
     D.exec_trigger = D.fire_trigger = D.fire_scene = fire
     B._post_battle_delay = lambda tid: STORY_DELAY
@@ -1479,9 +1480,9 @@ class LegacyConn(GS.Conn):
         return out
 
     def _quest_heal(self):
-        """任务同步之前旧实现做的整理：每日任务重置（5b-3 迁走）、教学接续（5d 迁走）。"""
+        """任务同步之前旧实现做的整理：教学接续（5d 迁走）。"""
         import quests as Q
-        for fix in (Q.daily_quests_rollover, lambda conn: Q.exam_flags_apply(conn, push=False), Q.tutorial_chain_heal, Q._heal_9016, Q._heal_9017):
+        for fix in (lambda conn: Q.exam_flags_apply(conn, push=False), Q.tutorial_chain_heal, Q._heal_9016, Q._heal_9017):
             try:
                 fix(self)
             except Exception:

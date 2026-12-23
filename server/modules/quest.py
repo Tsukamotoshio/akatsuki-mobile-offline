@@ -21,14 +21,28 @@ SAVE_KEYS = ()
 log = logging.getLogger(__name__)
 
 
+def new_day(ctx, day, previous):
+    """每日任务重置。登录时（同步之前）客户端还没有任务，收到 517 会忽略。"""
+    if ctx.design is None:
+        return
+    work = ctx.work(Q.SAVE_KEYS)
+    gone = Q.new_day(ctx.design, work)
+    if gone:
+        ctx.put_work(work)
+        for command, qid in gone:
+            ctx.send(C_QUEST, u32=[[command], [qid]], strs=[[]])
+        log.info("每日任务重置：%s 个", len(gone))
+
+
 def subscribe(events):
+    events.on("new_day", new_day)
     events.on("story", lambda ctx, ask, args, tell: ST.play(ctx, ask, *args, tell=tell))
 
 
 def register(router):
     @router.route(S_QUEST, M.up["Sync"])
     def sync(ctx, rpc):
-        ctx.legacy["quest_heal"]()                          # 旧实现的教学接续和每日重置（5b-3、5d 迁走）
+        ctx.legacy["quest_heal"]()                          # 旧实现的教学接续（5d 迁走）
         book = ctx.state("quests", {})
         if len(marked := Q.marked(book)) > len(book):
             ctx.put("quests", marked)
