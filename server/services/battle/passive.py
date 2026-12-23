@@ -81,7 +81,7 @@ def _distribute(battle, skill, triggers):
 
 
 def opening(battle, skill, rules, rng, triggers=lambda sid: (), first=None):
-    """开战。triggers：被动 → 触发效果（note.read）；first：哪一方先制。满血、满 EP 的跟着新上限满，没满的不变；行动顺序按加成后的 SPD 重排。"""
+    """开战。triggers：被动 → 触发效果（note.read）；first：哪一方先制。满血、满 EP 的跟着新上限满，没满的不变，上一场剩下的比原上限多（"over"）就接着那么多；行动顺序按加成后的 SPD 重排。"""
     for u in battle["units"].values():
         u["opening"] = [x for x in u["opening"] if rng.random() * 100 < x["chance"]]
     _distribute(battle, skill, triggers)
@@ -95,7 +95,8 @@ def opening(battle, skill, rules, rng, triggers=lambda sid: (), first=None):
         else:
             instant.append((unit, add))
     for o, u in battle["units"].items():
-        S.change(u, **{key: full[o, key] * u["attrs"][top] for key, top in LIMITS})
+        over = u.pop("over", {})
+        S.change(u, **{key: over.get(key) or full[o, key] * u["attrs"][top] for key, top in LIMITS})
     shifts = dict.fromkeys(battle["units"], 0)
     for unit, add in instant:
         if add["case"] in E.RESOURCES:

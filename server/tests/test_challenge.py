@@ -161,19 +161,19 @@ class Conn:
         self.state, self.pushed = st, []
 
     def push(self, index, uint32=None, sint32=None, strings=None, **_):
-        self.pushed.append((uint32[0][0], sint32[0], strings[0]))
+        self.pushed.append((uint32[0][0], sint32[0] if sint32 else [], strings[0]))
 
 
 def install(monkeypatch):
     from server import legacy_bridge as LB
-    log = {"items": [], "bumps": [], "starts": 0, "saved": None, "members": 0}
+    log = {"items": [], "bumps": [], "starts": 0, "saved": None, "points": 0}
     periods = {}
     battle = types.SimpleNamespace(push_start_battle=lambda conn: log.__setitem__("starts", log["starts"] + 1))
     raid = types.SimpleNamespace(on_battle_end=None, _st=None)
     for name, mod in {"battle": battle, "challenge": raid, "quests": types.SimpleNamespace(persist=lambda conn: log.__setitem__("saved", json.dumps([conn.state, periods]))),
-                      "guild": types.SimpleNamespace(push_members=lambda conn: log.__setitem__("members", log["members"] + 1)),
+                      "currency": types.SimpleNamespace(grant=lambda conn, t, n: log.__setitem__("points", log["points"] + n)),
                       "items": types.SimpleNamespace(grant=lambda conn, i, n: log["items"].append((i, n))),
-                      "achv": types.SimpleNamespace(_period=lambda conn, k: periods.setdefault(k, {"counts": {}}), sync_progress=lambda conn: None,
+                      "achv": types.SimpleNamespace(_period=lambda conn, k: periods.setdefault(k, {"counts": {}}), sync_progress=lambda conn: None, _team_power=lambda conn: 9,
                                                     bump=lambda conn, k: log["bumps"].append(k))}.items():
         monkeypatch.setitem(sys.modules, name, mod)
     LB.install_challenge(D)
@@ -188,7 +188,7 @@ def test_bridge_settles_the_battle(monkeypatch):
     assert not {"battle_type", "challenge_battle", LB.RAID_HPS} & set(conn.state)
     assert [p[0] for p in conn.pushed] == [784, 786] and json.loads(conn.pushed[1][2][0]) == [{"id": 8056, "count": 1}, {"id": 261, "count": 2}]
     assert periods["day"]["counts"] == {"d_raid": 1, "d_raid_damage": 80} and periods["week"]["counts"] == {"w_raid": 1, "w_raid_damage": 80}
-    assert conn.state["raid_all"] == {"total": 80, "battles": 1, "best": 80} and log["saved"] == json.dumps([conn.state, periods]) and log["members"] == 0
+    assert conn.state["raid_all"] == {"total": 80, "battles": 1, "best": 80} and log["saved"] == json.dumps([conn.state, periods]) and log["points"] == 0
 
 
 def test_bridge_refreshes_guild_contributions_and_reports_only_what_was_granted(monkeypatch):
@@ -200,7 +200,8 @@ def test_bridge_refreshes_guild_contributions_and_reports_only_what_was_granted(
     monkeypatch.setattr(sys.modules["items"], "grant", grant)
     conn = Conn({"guild": {"uid": "g"}, LB.RAID_HPS: [5000.0], "mob_hp": [0.0]})
     raid.on_battle_end(conn)
-    assert log["members"] == 1 and raid._st(conn) == {"total": 5} and json.loads(conn.pushed[1][2][0]) == [{"id": 8056, "count": 1}]
+    assert log["points"] == 20 and [p[0] for p in conn.pushed] == [562, 562, 784, 786] and json.loads(conn.pushed[1][2][1])["uid-local-1"]["challenge_point"] == 5
+    assert json.loads(conn.pushed[3][2][0]) == [{"id": 8056, "count": 1}]
 
 
 def test_bridge_counts_a_battle_without_damage(monkeypatch):

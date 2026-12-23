@@ -77,12 +77,12 @@ def test_a_duplicate_keeps_its_own_level():
 
 @pytest.fixture
 def conn(monkeypatch):
-    """旧连接的替身：刚打赢一场。公会経験 +10%、每个敌人必得セピス 2 个，飞行船セピス +100%；granted：发了的货币。"""
+    """旧连接的替身：刚打赢一场。公会技术每个敌人必得セピス 2 个，飞行船セピス +100%；granted：发了的货币。"""
     from server import legacy_bridge as LB
     c = LB.LegacyConn.__new__(LB.LegacyConn)
     c.design, c.state, c.fought, c.granted = Design(), {"roles_owned": [1, 2]}, fight(90), {}
-    guild = {"exp_pct": 10.0, "sepith_chance": 1.0, "sepith_amount": 2}
-    for name, fakes in {"battle": {"_guild_battle_bonus": lambda c: guild}, "currency": {"grant": lambda c, t, n: c.granted.update({t: n})}, "achv": {"on_role_levelup": lambda *a: None}, "quests": {"persist": lambda c: None}}.items():
+    monkeypatch.setattr("server.services.guild.sepith", lambda design, g: [(100, 2)])
+    for name, fakes in {"currency": {"grant": lambda c, t, n: c.granted.update({t: n})}, "achv": {"on_role_levelup": lambda *a: None}, "quests": {"persist": lambda c: None}}.items():
         monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(**fakes))
     monkeypatch.setattr("server.services.airship_session.battle_bonus", lambda design, session: (0, 100))
     monkeypatch.setattr("server.services.battle.damage.load", lambda: {"gift_chance": 100})
@@ -91,6 +91,6 @@ def conn(monkeypatch):
 
 def test_guild_and_ship_bonuses_apply_but_not_to_mira(conn):
     out = conn._battle_reward()
-    assert out["exps"]["0"][0]["exp"] == int(48 * 1.1)
+    assert out["exps"]["0"][0]["exp"] == 48
     assert conn.granted == {16: 10000, 32: (5 + 6) * 2, 33: (6 + 6) * 2, **{t: 6 * 2 for t in range(34, 39)}}
     assert out["sepiths"] == {str(t): n for t, n in conn.granted.items()} and set(conn.state["role_lv"]) == {"role-local-1", "role-local-2"}

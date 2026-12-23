@@ -940,17 +940,19 @@ def test_the_session_opens_the_battle_with_what_the_source_and_the_enemy_group_s
     monkeypatch.setattr(BS, "mobs", lambda *args: hard.append((args[6], args[9])) or foes)
     monkeypatch.setattr(BS, "settle", lambda design, place, roles, first: place)
     monkeypatch.setattr(module.bonus, "pool", lambda *args: POOL)
+    monkeypatch.setattr(module.guild, "skills", lambda design, g: [g])
+    monkeypatch.setattr(BS, "support", lambda design, units, skills: aided.append((units, skills)))
     for name in ("RoleData", "Heroes", "Crafts"):
         monkeypatch.setattr(module, name, lambda design: None)
     monkeypatch.setattr(module.note, "read", lambda design, sid: ())
-    events, sent, state = Events(), [], {}
+    events, sent, state, aided = Events(), [], {"guild": 501}, []
     module.subscribe(events)
     s = Session.__new__(Session)
     s._clock, s._store, s._design, s._events, s.send = None, None, Table(), events, sent.append
     s.legacy = SimpleNamespace(state=state, providers=lambda: {"craft_data": dict})
     spec = {"roles": [u["role"] for u in foes], "uids": [u["uid"] for u in foes], "lv": 1, "group": 3, "scene": 9, "cp": 40, "deployment": 2, "trigger_id": 77}
     side = {"starters": [(1, u["uid"]) for u in ours], "bench": [], "condition": {}, "places": [world.fight["place"]]}
-    assert s.open_battle(spec, side) is True and given == [40] and len(sent) == 1
+    assert s.open_battle(spec, side) is True and given == [40] and len(sent) == 1 and aided == [(ours, [501])]
     fight = state[module.FIGHT]
     assert fight["units"][fight["line"][0][0]]["side"] == S.ENEMY and (fight["info"]["deployment"], fight["info"]["trigger_id"]) == (2, 77)
     later = {**spec, "group": 2, "trigger_id": 0}
@@ -968,7 +970,7 @@ def test_the_session_opens_the_battle_with_what_the_source_and_the_enemy_group_s
     monkeypatch.setattr(BS, "heroes", None)
     state.clear()
     sent[1:] = []
-    assert s.open_battle(spec, side) is False and not state and len(sent) == 1
+    assert s.open_battle(spec, side) is False and module.FIGHT not in state and len(sent) == 1
 
 
 @pytest.mark.parametrize("state, first", [(3, S.ENEMY), (2, S.PLAYER)])

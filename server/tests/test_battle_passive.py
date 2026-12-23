@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from server.services.battle import effect as E                     # noqa: E402
 from server.services.battle import passive as P                    # noqa: E402
 from server.services.battle import skill as K                      # noqa: E402
+from server.services.battle import start                           # noqa: E402
 from server.services.battle import state as S                      # noqa: E402
 from server.services.battle import status as ST                    # noqa: E402
 from server.services.craft import Crafts                           # noqa: E402
@@ -51,6 +52,17 @@ def rejoin(b, skills, revived=(), expired=()):
 
 
 # ---- 开战 ----
+def test_guild_skills_reach_everyone_once(monkeypatch):
+    skills = {1: passive(add(STR_UP), cast=ALLIES), 2: passive(add(STR_DOWN), cast=K.FOE), 3: passive()}
+    monkeypatch.setattr(start.K, "load", lambda design, sid: skills[sid])
+    b = battle([unit(S.PLAYER, (i, 10)) for i in range(3)], [unit(S.ENEMY, (0, 0))])
+    ours = [u for u in b["units"].values() if u["side"] == S.PLAYER]
+    ours[0]["hp"] = 0
+    start.support(None, ours, [1, 2, 3])
+    P.opening(b, skills.get, RULES, random.Random(0))
+    assert ids(b) == [[], [STR_UP], [STR_UP], [STR_DOWN]]
+
+
 def test_who_gets_what():
     skills = {1: passive(add(STR_UP)), 2: command(add(SPD_UP)), 3: command(add(STR_DOWN), cast=K.FOE)}
     b = setup(skills, ours=((1, 2, 3), ()), foes=((),))
@@ -80,6 +92,16 @@ def test_order_of_action_follows_the_raised_speed_and_the_head_start():
     assert b["line"][0] == [1, 0] and b["line"][1][1] > 0
     b = setup({1: passive(add(E.LOSE_DELAY, 99))}, ours=((), ()), foes=((1,),))
     assert b["line"][0] == [2, 0] and b["line"][1][1] > 0
+
+
+@pytest.mark.parametrize("over, expected", [({}, 120), ({"hp": 0}, 120), ({"hp": 10}, 110), ({"hp": 50}, 120)])
+def test_hp_carries_over_from_the_last_battle(over, expected):
+    b = battle([unit(S.PLAYER, (0, 10))], [unit(S.ENEMY, (0, 0))])
+    me = b["units"][0]
+    me["attrs"][S.MAX_HP] = me["raw"][S.MAX_HP] = me["hp"] = 100
+    me.update(passives=[1], over=over)
+    P.opening(b, {1: passive(add(HP_UP, 20))}.get, RULES, random.Random(0))
+    assert me["hp"] == expected and "over" not in me
 
 
 def test_opening_gives_cp_once():

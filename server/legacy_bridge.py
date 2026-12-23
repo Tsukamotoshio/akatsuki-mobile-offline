@@ -1057,17 +1057,18 @@ def install_challenge(design):
     """レイドバトル开战由新模块做（modules/challenge → LegacyConn._raid_battle），这里改旧代码里的两处：
     - 打完的收尾（challenge.on_battle_end，赢、输、撤退点完结算都调）：记伤害（敌方全体掉的血）、发参加赏、推 786（客户端重开面板）、记成就。
     - 中途断掉的一场留下的标记：下一场不是レイドバトル的战斗开场时清掉，免得被当成レイドバトル结算。
-    旧公会成员列表的贡献度读 challenge._st 的 total，换成今天的公会分数。"""
+    在公会里打的另给ギルドポイント，重发成员名单（「ギルドメンバー」排行读成员的分数）。"""
     import achv
     import battle as B
     import challenge as LC
-    import guild as G
+    import currency
     import items as IT
     import quests as Q
     from .core.clock import SystemClock, business_day
     from .ids import C_CHALLENGE
     from .modules import challenge as MC
     from .services import challenge as CH
+    from .services import guild as G
     clock, push_start = SystemClock(), B.push_start_battle
 
     def clear_marks(conn):
@@ -1092,7 +1093,7 @@ def install_challenge(design):
         damage = CH.damage_dealt(conn.state.get(RAID_HPS) or [], conn.state.get("mob_hp"))
         clear_marks(conn)
         now = clock.now()
-        st = CH.settle(conn.state.get(CH.KEY), business_day(now), damage, bool(conn.state.get("guild")))
+        st = CH.settle(conn.state.get(CH.KEY), business_day(now), damage, bool(conn.state.get(G.KEY)))
         conn.state[CH.KEY] = st
         Q.persist(conn)
         got = []
@@ -1107,8 +1108,14 @@ def install_challenge(design):
         except Exception:
             log.exception("レイドバトル的成就计数失败")
         Q.persist(conn)                                                        # 计数没有带来新成就时，achv 自己不落盘
-        if conn.state.get("guild"):
-            G.push_members(conn)                                               # 「ギルドメンバー」排行读成员的贡献度
+        try:
+            if conn.state.get(G.KEY):
+                currency.grant(conn, G.POINTS, G.RAID_POINTS)
+                Q.persist(conn)
+                for index, u32, strs in G.member_rpcs(conn.state, now, achv._team_power(conn)):
+                    conn.push(index, uint32=u32, strings=strs)
+        except Exception:
+            log.exception("レイドバトル的公会点数和成员名单失败")
         index, u32, s32, strs = MC.sync_rpc(st, now)
         conn.push(index, uint32=u32, sint32=s32, strings=strs)
         conn.push(C_CHALLENGE, uint32=[[MC.D["battle_end_reply"]]], sint32=[[]], strings=[[CH.items_json(got)]])
@@ -1121,7 +1128,6 @@ def install_challenge(design):
 
     B.push_start_battle = push_start_battle
     LC.on_battle_end = on_battle_end
-    LC._st = lambda conn: {"total": CH.guild_score(CH.roll(conn.state.get(CH.KEY), business_day(clock.now()))["guild_damage"])}
 
 
 def install_kit_battles():
@@ -1318,6 +1324,8 @@ class LegacyConn(GS.Conn):
             "resume_battle": self._resume_battle,
             "team_condition": lambda: LR.condition(self),
             "exploration_sync": self._exploration_sync,
+            "team_power": self._team_power,
+            "guild_progress": self._guild_progress,
         }
 
     def push(self, index, uint32=None, uint64=None, sint32=None, strings=None):
@@ -1643,24 +1651,23 @@ class LegacyConn(GS.Conn):
         return end[0]
 
     def _battle_reward(self):
-        """重写的战斗打赢了：发经验、货币（services/battle_reward），返回 202 的 Reward。公会的加成还是旧实现算的。"""
+        """重写的战斗打赢了：发经验、货币（services/battle_reward），返回 202 的 Reward。"""
         import copy
         import random
         import achv
-        import battle as B
         import currency
         import quests as Q
         from .services.airship_session import battle_bonus
         from .services import battle_reward as BR
+        from .services import guild
         from .services.battle import damage
         from .services.rewards import Rewards
         design, battle, state = self.design, self.fought, self.state
-        guild = B._guild_battle_bonus(self)
-        lucky = sum(random.random() < guild["sepith_chance"] for wave in battle["waves"] for _ in wave["roles"])      # 公会セピス技術：每个敌人掷一次
-        battle["sepith"] = battle.get("sepith", 0) + lucky * guild["sepith_amount"]
+        lucky = sum(n for wave in battle["waves"] for _ in wave["roles"] for chance, n in guild.sepith(design, state.get(guild.KEY)) if random.random() * 100 < chance)      # 公会技术：每个敌人掷一次
+        battle["sepith"] = battle.get("sepith", 0) + lucky
         exp, money = BR.earned(design, Rewards(design.table("giftbox"), design.table("itemdrop")), battle, damage.load()["gift_chance"], random)
         exp_pct, sepith_pct = battle_bonus(design, state)
-        exp = int(exp * (1 + guild["exp_pct"] / 100)) * (100 + exp_pct) // 100
+        exp = exp * (100 + exp_pct) // 100
         money.update({t: n * (100 + sepith_pct) // 100 for t, n in money.items() if t in BR.SEPITH})
         work = {**state, "role_lv": copy.deepcopy(state.get("role_lv") or {})}
         levels = BR.level_up(design, work, battle, exp)
@@ -1937,6 +1944,21 @@ class LegacyConn(GS.Conn):
                 getattr(achv, fn)(self, *args)
             except Exception:
                 log.exception("成就计数失败：%s %s", fn, args)
+
+    def _team_power(self):
+        import achv
+        return achv._team_power(self)
+
+    def _guild_progress(self, level, techs, exp=0, tech_exp=0):
+        """公会的成就：等级、几项技术到几级记历来最高的，投资的经验累加。没有变化就不动。"""
+        import quests as Q
+        saved = self.state.setdefault("achv_cum", {})
+        best = {"cum_guild_lv": level, **{"cum_guild_tech%d" % lv: sum(t >= lv for t in techs) for lv in range(2, 6)}}
+        more = {key: n - int(saved.get(key) or 0) for key, n in best.items() if n > int(saved.get(key) or 0)}
+        more.update({key: n for key, n in (("cum_guild_exp", exp), ("cum_guild_tech_exp", tech_exp)) if n})
+        if more:
+            self._achv(*(("bump", key, n) for key, n in more.items()))
+            Q.persist(self)
 
     def mira_spent(self, amount):
         import quests as Q

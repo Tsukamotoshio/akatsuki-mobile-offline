@@ -62,6 +62,7 @@ def heroes(design, sheet, members, condition, cp, place, first, crafts, side=S.P
         triggers, opening = line.of_hero(design, kit["lines"], taken)
         unit["triggers"] += triggers
         unit["opening"] += opening
+        unit["over"] = {"hp": max(0, now.get(HP, 0) - unit["hp"]), "ep": max(0, now.get(EP, 0) - unit["ep"])}      # 上一场剩下的比没有加成的上限多出来的
         S.change(unit, hp=now.get(HP, unit["hp"]) - unit["hp"], ep=now.get(EP, unit["ep"]) - unit["ep"])
         out.append(unit)
     return out
@@ -109,6 +110,14 @@ def settle(design, place, roles, first):
 def _cell(place, order):
     at = place[str(order)]["position"]
     return at["x"], at["y"]
+
+
+def support(design, units, skills):
+    """全队的常驻技能（公会技术）。给自己人的每人带一份，对敌人放的由第一个还站着的人带。"""
+    for row in (K.load(design, sid) for sid in skills):
+        foe = row["cast"] & K.FOE
+        for unit in [u for u in units if u["hp"] > 0][:1] if foe else units:
+            unit["opening"].append({"_type": K.PASSIVE, "chance": 100, "cast": K.FOE if foe else K.SELF, "adds": row["adds"]})
 
 
 def create(starters, bench, enemies, group, spec, place, wave=1, of=1):

@@ -11,7 +11,7 @@ import random
 from ..ids import C_BACKPACK, C_BATTLE, C_STATUS, S_BATTLE
 from ..proto import MODULES
 from ..services import bag
-from ..services import currency
+from ..services import currency, guild
 from ..services.battle import bonus, damage, final, note, passive, start, state, turn
 from ..services.battle import skill as K
 from ..services.battle.hero import Heroes
@@ -65,6 +65,7 @@ def prepare(ctx, waves, places, n, side):
     sheet, crafts = Heroes(design), Crafts(design)
     kits = side.get("kits") or start.kits(design, RoleData(design), ctx.session, side["starters"] + side["bench"], crafts, ctx.legacy["craft_data"]())
     everyone = start.heroes(design, sheet, kits, side["condition"], spec.get("cp", 0), place, 0, crafts)
+    start.support(design, everyone, guild.skills(design, ctx.session.get(guild.KEY)))
     place = start.settle(design, place, spec["roles"], len(everyone))
     pierce = spec.get("odds", 100) if 0 < spec.get("pierce", 0) <= n + 1 else 0
     if "kits" in spec:

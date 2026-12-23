@@ -41,6 +41,11 @@ MAY_CHANGE = {
     "mail/11": "全部删除：不看参数，删所有已读的",
     "mall/1": "同步：记商品第一次出现的时间（mall_start）",
     "mall/3": "记录：回一份同步，同上",
+    "guild/278": "退会：不看参数", "guild/279": "解散：不看参数",
+    "guild/288": "发动技术：开着的设施是合法的",
+    "guild/308": "编辑：介绍和掲示板接受任意文本",
+    "market/272": "同步：到了换货时间就换货（markets）",
+    "market/273": "花 BC 换货：店号 2、3、4 是合法的",
     "general/272": "教学已读：任意教学 id 都记",
     "shop/262": "买 AP：不看参数；AP 低于上限时（打过战斗之后）买得起就会买，改货币和体力",
     "training_event/1": "同步：记下这个会话发过的 hidden（_te_hidden，只在会话里，不落盘），换日时按它推 Activate / Inactivate",
@@ -83,6 +88,7 @@ NO_REPLY = {
     "star_stone/2": "同上", "star_stone/3": "同上",
     "star_plate/1": "同上（星盘）", "star_plate/2": "同上（星盘）",
     "dungeon/22": "BEGIN_TRIGGER 只是告诉服务器楼层建好了，原版没有应答；没有进行中的一局什么都不扣",
+    "guild/306": "没有公会时不回（客户端登录后不看有没有公会就问，回错误会弹窗）", "guild/307": "同上",
     "exploration/144": "断线续玩的选择：放弃没有应答；继续时没有可续的，由旧实现重发一次探索同步（这里是替身，看不到）",
 }
 
@@ -94,7 +100,7 @@ class Providers(dict):
         super().__init__(
             capacity=lambda: (-750, 800), deployment=lambda: R.DEFAULT_DEPLOY, team=lambda: R.EMPTY_TEAM, craft_data=lambda: {},
             roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY), behavior=lambda uid, rid: 0,
-            achv_progress=lambda: {}, role_extra=lambda rid, uid, data: None, orbment_resync=lambda: None,
+            achv_progress=lambda: {}, team_power=lambda: 0, role_extra=lambda rid, uid, data: None, orbment_resync=lambda: None,
             save_team=lambda raw: None, save_deployment=lambda slots: None)          # 旧实现收不下（真的会校验队员）
 
     def __missing__(self, key):
