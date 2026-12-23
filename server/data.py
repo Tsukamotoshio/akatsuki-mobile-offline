@@ -11,6 +11,8 @@ OVERLAYS = ("_jp", "_JAPAN")
 
 
 class Design:
+    lang = "jp"                   # 发给客户端的文字用哪种语言（配置 lang）；规则一律读日文表，和它无关
+
     def __init__(self, data_dir=DATA_DIR):
         self._dir = data_dir
         self._tables = {}

@@ -42,7 +42,7 @@ def register(router):
     @router.route(S_MAIL, LIST)
     def listing(ctx, rpc):
         """客户端把各片字符串直接拼起来、最后一片到了才解析一次：所以先拼出整个 JSON 数组再切片，只有最后一片带 dataEnd。"""
-        text = "[" + ",".join(json.dumps(ML.list_item(m), ensure_ascii=False) for m in ctx.session.get("mails") or []) + "]"
+        text = "[" + ",".join(json.dumps(ML.list_item(m, ctx.design.lang), ensure_ascii=False) for m in ctx.session.get("mails") or []) + "]"
         chunks = utf8_chunks(text)
         for i, part in enumerate(chunks):
             reply(ctx, rid_of(rpc), 2, [0, int(i == len(chunks) - 1)], [part])

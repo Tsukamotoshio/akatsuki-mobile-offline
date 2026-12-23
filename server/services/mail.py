@@ -10,6 +10,7 @@
 """
 import copy
 import json
+import re
 
 from . import bag as B
 from . import currency as CUR
@@ -26,13 +27,31 @@ SUCCESS, BACKPACK_FULL, DOESNT_EXIST, ROLE_FULL, UNKNOWN_ERROR = 0, 17, 19, 22, 
 INVITE_FORMAT = 31
 
 
-def list_item(m):
+# 邮件存的是日文，客户端是繁中时发出去之前换；整句对，数字原样带过去
+ZH = (("運営チーム", "營運團隊"), ("プレゼント", "禮物"),
+      ("累計ログインボーナス", "累計登入獎勵"), ("累計ログインボーナスの報酬として、以下のアイテムをお贈りします。", "贈送以下道具，作為累計登入獎勵。"),
+      ("遠征の獲得アイテム", "遠征獲得道具"), ("リュックに空きがなかったため、遠征で獲得したアイテムをお送りします。", "由於背包空間不足，遠征獲得的道具以郵件送達。"),
+      ("放置ボーナス", "放置獎勵"), ("所持品がいっぱいのため、放置ボーナスをメールでお送りします。", "由於背包已滿，放置獎勵以郵件送達。"),
+      ("高級放置ボーナス配信", "高級放置獎勵"), ("お受け取りならなかった高級放置ボーナスを配信させていただきます", "以下為尚未領取的高級放置獎勵。"),
+      ("武術大会の報酬", "武術大會獎勵"),
+      (r"武術大会（(.+)）の報酬をお送りします。\n順位：(\d+)位　スコア：(\d+)　挑戦回数：(\d+)回", r"贈送武術大會（\1）的獎勵。\n名次：第\2名　積分：\3　挑戰次數：\4次"))
+
+
+def _words(text, lang):
+    if lang == "zh":
+        for ja, zh in ZH:
+            if m := re.fullmatch(ja, text):
+                return m.expand(zh)
+    return text
+
+
+def list_item(m, lang="jp"):
     attach = {"7": int(m.get("giftbox") or 0),
               "8": json.dumps({str(k): int(v) for k, v in (m.get("currencies") or {}).items()}),
               "9": json.dumps({str(k): int(v) for k, v in (m.get("items") or {}).items()}),
               "13": json.dumps({str(k): int(v) for k, v in (m.get("role") or {}).items()}), "11": 0, "14": 0}
-    return {"1": int(m.get("format", 1)), "2": m.get("uid", ""), "3": bool(m.get("read", False)), "4": [m.get("content", "")],
-            "5": int(m.get("ts", 0)), "10": m.get("subject", "プレゼント"), "12": m.get("sender", "運営チーム"),
+    return {"1": int(m.get("format", 1)), "2": m.get("uid", ""), "3": bool(m.get("read", False)), "4": [_words(m.get("content", ""), lang)],
+            "5": int(m.get("ts", 0)), "10": _words(m.get("subject", "プレゼント"), lang), "12": _words(m.get("sender", "運営チーム"), lang),
             "6": json.dumps(attach, ensure_ascii=False)}
 
 

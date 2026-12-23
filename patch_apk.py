@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
 """把日服手游 APK（com.userjoy.brcmjp 1.1.52）改成连本机服务器。
 
-改三处 Unity 配置（APK 里 sharedassets0.assets 的 MonoBehaviour）和一处安卓资源，然后重新打包签名：
+改四处 Unity 配置（APK 里 sharedassets0.assets 的 MonoBehaviour）和一处安卓资源，然后重新打包签名：
 
 - ConfigSdk（名为 sdk）：GameSdkType 0x10（UJMars）→ 0x40000000（None）。登录不再走 Mars SDK，
   改走登录面板的用户名 / 密码直连（SceneLogin.LoginWithUserNamePassword）
 - ConfigWebApis（webapis）：游戏 Web API 基址 → http://<host>:<web-port>/
 - ConfigPatch（patch）：资源缓存授权（CacheAuthorization）的域名 → http://<host>:<patch-port>/，和补丁服一致。
   APK 里的补丁服列表本身是空的，由 Web API 的 GetAllLoginServers 下发（见 local_server.py）
+- ConfigVersion（version）：语言（E_Lang）Jp → --lang 指定的。zh = 繁中：客户端改读 text_zh、avg_role_zh 和名字带 zh 的界面图集（包里都有），
+  文本先用 design/text_tc.py 补全，
+  字库里没有的假名和汉字用 design/font_tc.py 从日文、简中字库搬过来。版本（E_Edition）仍是日服，内容不变
 - res/xml/dmm_olgid_network_security_config.xml：加 base-config 放行明文 HTTP
   （原文件只放行 dmm.com / dmm.co.jp，有它在时 usesCleartextTraffic 不起作用）
 - lib/arm64-v8a/libil2cpp.so 四处指令（本地充值页要用，见 design/mall_charge.py；改前先核对原来的字节，版本不对就停）：
@@ -43,6 +46,8 @@ import urllib.request
 
 import UnityPy
 
+from design import font_tc
+
 TOOLS = {
     "apktool": ("https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar",
                 "apktool_3.0.3.jar",
@@ -55,6 +60,8 @@ DATA_DIR = os.path.join("assets", "bin", "Data")
 SHARED = "sharedassets0.assets"
 SPLIT_SIZE = 1 << 20
 NSC = os.path.join("res", "xml", "dmm_olgid_network_security_config.xml")
+LANGS = {"zh": 2, "jp": 3}
+JAPAN = 3                                  # E_Edition.JAPAN
 SDK_NONE = 0x40000000
 SDK_UJMARS = 0x10
 IL2CPP = os.path.join("lib", "arm64-v8a", "libil2cpp.so")
@@ -140,7 +147,15 @@ def only_url(raw, start, what):
     return urls[0]
 
 
-def patch_shared(data_dir, web_url, patch_url):
+def set_lang(raw, lang):
+    """ConfigVersion 最后两个字段：版本（E_Edition）、语言（E_Lang）。"""
+    edition, cur = struct.unpack("<2i", raw[-8:])
+    if edition != JAPAN or cur not in LANGS.values():
+        raise SystemExit("ConfigVersion 的版本 / 语言是 %d / %d，不是预期的日服包" % (edition, cur))
+    return raw[:-4] + struct.pack("<i", LANGS[lang])
+
+
+def patch_shared(data_dir, web_url, patch_url, lang):
     parts = sorted((f for f in os.listdir(data_dir) if f.startswith(SHARED + ".split")),
                    key=lambda f: int(f.rsplit("split", 1)[1]))
     if not parts:
@@ -153,7 +168,7 @@ def patch_shared(data_dir, web_url, patch_url):
             continue
         raw = obj.get_raw_data()
         name = mono_name(raw)
-        if name not in ("sdk", "webapis", "patch"):
+        if name not in ("sdk", "webapis", "patch", "version"):
             continue
         off = body_offset(raw)
         if name == "sdk":
@@ -168,15 +183,20 @@ def patch_shared(data_dir, web_url, patch_url):
                 raise SystemExit("ConfigWebApis 内容和预期不符")
             raw = replace_string(raw, old, web_url)
             print("ConfigWebApis：%s → %s" % (old, web_url))
+        elif name == "version":
+            raw = set_lang(raw, lang)
+            print("ConfigVersion：语言 → %s" % lang)
         else:
             old = only_url(raw, off, "ConfigPatch")
             raw = replace_string(raw, old, patch_url)
             print("ConfigPatch（缓存授权域名）：%s → %s" % (old, patch_url))
         obj.set_raw_data(raw)
         found[name] = True
-    missing = {"sdk", "webapis", "patch"} - set(found)
+    missing = {"sdk", "webapis", "patch", "version"} - set(found)
     if missing:
         raise SystemExit("sharedassets0 里没找到配置：%s" % ", ".join(sorted(missing)))
+    if lang == "zh":
+        print("繁中字库：补了 %d 字" % len(font_tc.patch(env)))
     out = env.file.save()
     if -(-len(out) // SPLIT_SIZE) != len(parts):
         # 多出来的分片不在 apktool.yml 的 doNotCompress 里，会被压缩打包
@@ -250,6 +270,7 @@ def main():
     ap.add_argument("-o", "--out", required=True, help="输出 APK")
     ap.add_argument("--host", required=True,
                     help="服务器地址（从手机 / 模拟器看到的电脑地址，如 MuMu 里是 10.0.2.2）")
+    ap.add_argument("--lang", choices=sorted(LANGS), default="jp", help="界面语言：jp 日文（默认）、zh 繁中")
     ap.add_argument("--web-port", type=int, default=8081, help="游戏 Web API 端口（默认 8081）")
     ap.add_argument("--patch-port", type=int, default=8082, help="补丁服端口（默认 8082）")
     ap.add_argument("--admin-port", type=int, default=22711,
@@ -272,7 +293,7 @@ def main():
     try:
         run([a.java, "-jar", apktool, "d", "-s", "-f", "-o", work, a.apk])
         patch_nsc(work)
-        patch_shared(os.path.join(work, DATA_DIR), web_url, patch_url)
+        patch_shared(os.path.join(work, DATA_DIR), web_url, patch_url, a.lang)
         patch_il2cpp(work)
         if a.admin_port:
             inject_admin_dot(work, "http://%s:%d/" % (a.host, a.admin_port))

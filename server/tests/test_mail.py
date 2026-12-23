@@ -13,6 +13,7 @@ from server.ids import C_BACKPACK, C_CURRENCY, C_MAIL, C_ROLE, S_MAIL  # noqa: E
 from server.modules import mail as N                               # noqa: E402
 from server.modules import role as R                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
+from server.services import arena as AR, expedition as EX, login_bonus as LB, offline_reward as OFF  # noqa: E402
 from server.services import mail as M                              # noqa: E402
 from server.services.rewards import Rewards                        # noqa: E402
 from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
@@ -26,6 +27,7 @@ TABLES["itemdrop"] = {}
 
 
 class Design(Base):
+    lang = "jp"
     def table(self, name):
         return TABLES.get(name, {})
 
@@ -49,6 +51,17 @@ def test_list_item_has_the_client_fields_and_unread_counts_unread_only():
     assert item["2"] == "a" and item["3"] is False and item["4"] == ["c"] and json.loads(item["6"])["7"] == 301
     assert json.loads(json.loads(item["6"])["9"]) == {str(POTION): 3}
     assert M.unread(setup(m, mail("b", read=True))) == 1
+
+
+def test_mails_go_out_in_the_client_language():
+    m = {"subject": "武術大会の報酬", "sender": "運営チーム", "content": AR.CONTENT % (AR.MODE_NAME[AR.BAN], 3, 1200, 14)}
+    item = M.list_item(m, "zh")
+    assert (item["10"], item["12"]) == ("武術大會獎勵", "營運團隊")
+    assert item["4"] == ["贈送武術大會（EXTRA BATTLE）的獎勵。\n名次：第3名　積分：1200　挑戰次數：14次"]
+    assert M.list_item(m)["10"] == m["subject"]                                                      # 日文客户端原样
+    assert M.list_item({"subject": "自己写的", "content": ""}, "zh")["10"] == "自己写的"
+    for sent in (LB.SUBJECT, LB.CONTENT, LB.SENDER, EX.SUBJECT, EX.CONTENT, EX.SENDER, OFF.FULL_BAG, OFF.SENDER, AR.SUBJECT, AR.SENDER):
+        assert M.list_item({"subject": sent}, "zh")["10"] != sent, sent
 
 
 def test_receive_pays_items_currency_giftbox_and_roles_and_marks_it_read():
