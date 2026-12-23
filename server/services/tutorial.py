@@ -65,16 +65,16 @@ def _done(s, need):
     return bool(q) and (q["status"] == Q.COMPLETED or bool(step) and int(q.get("completed_step") or 0) >= step)
 
 
-def due(design, s, opened, seen=(), only=("open", "mark", "finish")):
+def due(design, s, opened, seen=(), only=("open", "mark", "finish"), skip=False):
     """现在该做的一件事：("open" / "mark" / "finish", 教学)，没有给 None。opened：这次请求里开过的，不再开。
     seen：这次请求里发生的事 [("trigger", 触发器)、("event", 名字)]。
-    only：只找这几种。"""
+    only：只找这几种。skip：玩家设了跳过教学，客户端自己开的（client）也替它开。"""
     for qid, rule in rules().items():
         if not design.row("quest", qid):
             continue
         q = Q.get(s, qid)
         if not q:
-            if qid not in opened and all(_done(s, need) for need in rule["after"]):
+            if qid not in opened and (skip or not rule.get("client")) and all(_done(s, need) for need in rule["after"]):
                 what = "mark" if rule.get("mark") else "open"
                 if what in only:
                     return what, qid

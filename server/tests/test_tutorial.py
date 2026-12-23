@@ -144,6 +144,15 @@ def test_skipping_all_tutorials_and_catching_up_quietly_at_login():
     assert Q.get(s, 9040)["status"] == Q.COMPLETED                                                  # 客户端自己开的也当场完成
 
 
+def test_guides_the_client_starts_itself_are_only_finished_for_a_player_who_skips():
+    s = done(205)
+    TS.play(s, "refresh")
+    TS.play(s, "client_trigger", TU.start_trigger(9083) + 8)
+    assert "9085" not in s["quests"]                                                                # 等玩家点「所持物」，客户端自己接
+    TS.play(s, "refresh", skip_quests=lambda: TU.guides(TS.D))
+    assert Q.get(s, 9085)["status"] == Q.get(s, 9086)["status"] == Q.COMPLETED
+
+
 def test_items_given_while_catching_up_at_login_reach_the_client():
     s = done(9076)
     c = TS.ctx(s)

@@ -282,7 +282,7 @@ class Story:
     def _tutorials(self, only=("open", "mark", "finish")):
         """新手教学：该开的开、该完成的完成。返回有没有动。"""
         moved = False
-        while found := TU.due(self.design, self.s, self.opened, self.seen, only):
+        while found := TU.due(self.design, self.s, self.opened, self.seen, only, bool(self.skip)):
             moved, (what, qid) = True, found
             if what == "open":
                 self._open(qid)
