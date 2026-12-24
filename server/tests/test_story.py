@@ -185,6 +185,20 @@ def test_kills_count_the_same_kind_and_finish_the_step_back_in_town():
     assert play(s, "refresh") == [(530, 3, 1), (512, 1, 30)]
 
 
+def test_the_spot_of_a_hunting_step_opens_its_battle(monkeypatch):
+    """557：点光点直接开战，打倒要数的魔兽、打赢以后这一步完成。"""
+    monkeypatch.setattr(D, "story_links", SL.Links(D, {"after": {}, "scenes": {"3,2,1": [13]}}))
+    s, opened = {}, []
+    play(s, "accept", 3)
+    fight = {"story_battle": lambda t: opened.append(t) or []}
+    play(s, "click", 3, **fight)
+    play(s, "click", 3, **fight)                                                                  # 输了可以再点
+    assert opened == [13, 13] and state(s, 3) == (3, 0, 1)
+    play(s, "killed", {700: 2})
+    play(s, "won", 13)
+    assert state(s, 3)[:2] == (3, 1)
+
+
 def test_sub_quests_come_with_the_step_and_push_the_parent_on():
     s = {}
     play(s, "accept", 4)
