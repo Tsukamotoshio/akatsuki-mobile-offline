@@ -145,23 +145,25 @@ S_MAX_HP, S_MAX_EP = 2, 4
 class Legacy(dict):
     """桥的替身：记下同步给旧实现的一局和开的战斗。"""
     def __init__(self, busy=False):
-        super().__init__(dungeon_mirror=self.mirror, dungeon_battle=self.battle)
+        super().__init__(dungeon_mirror=self.mirror)
         self.mirrored, self.battles, self.busy = [], [], busy
 
     def mirror(self, run):
         self.mirrored.append(run and dict(run))
 
-    def battle(self, uid, spec):
-        self.battles.append((uid, spec))
+    def battle(self, ctx, spec):
+        self.battles.append((spec["mob"], spec))
         return not self.busy
 
 
 def call(session, cmd, args=(), legacy=None, events=None):
     router = Router()
     N.register(router, rng=random.Random(1))
-    ctx = Ctx(FixedClock(NOW), session, design=D, legacy=legacy if legacy is not None else Legacy(), events=events)
+    legacy = legacy if legacy is not None else Legacy()
+    ctx = Ctx(FixedClock(NOW), session, design=D, legacy=legacy, events=events)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(N, "roles", lambda design, s, members: [{"id": rid, "uid": uid} for rid, uid in members])
+        patch.setattr(N.BF, "begin", getattr(legacy, "battle", None))
         return router.dispatch(ctx, Rpc.make(S_DUNGEON, s32=[[cmd], list(args)], strs=[[]]))
 
 
@@ -218,7 +220,7 @@ def test_refused_enter_replies_the_error_and_starts_nothing():
 def test_battle_spec_uses_the_configured_lineup_then_the_placeholder():
     spec = DB.spec(D, 503, 10100133, RULES, FLOORS["groups"], 1)
     assert spec["roles"] == [100107, 100107, 100113] and spec["lv"] == 10 and spec["cls"] == 2 and spec["scene"] == 1
-    assert spec["uids"] == ["10100133", "10100133-1", "10100133-2"] and spec["hps"] == [350.0, 350.0, 150.0]
+    assert spec["uids"] == ["10100133", "10100133-1", "10100133-2"]
     placeholder = DB.spec(D, 501, 9, {}, FLOORS["groups"], 1)
     assert placeholder["roles"] == [777] and placeholder["lv"] == 1                              # 没配编成：占位 × 1、Lv1
     assert DB.spec(D, 999, 9, RULES, FLOORS["groups"], 1) is None                                # 不认识的组
@@ -408,7 +410,7 @@ def test_waves_follow_the_next_group_and_are_booked_as_one():
     first, second = DB.waves(D, 901, "s", lineups, {}, 7)
     assert (first["uids"], first["lv"], second["uids"], second["lv"], second["group"]) == (["s"], 3, ["s.2", "s.2-1"], 5, 902)
     both = DB.whole([first, second])
-    assert both["roles"] == [100108] * 3 and both["uids"] == ["s", "s.2", "s.2-1"] and (both["group"], both["lv"]) == (901, 3) and first["uids"] == ["s"]
+    assert both["roles"] == [100108] * 3 and (both["group"], both["lv"]) == (901, 3) and first["uids"] == ["s"]
     assert DB.waves(D, 555, "s", lineups, {}, 7) == []
 
 

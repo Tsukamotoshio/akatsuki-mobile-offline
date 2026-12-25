@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from server.core.clock import FixedClock                           # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
+from server.core.events import Events                              # noqa: E402
 from server.ids import C_BACKPACK, C_CONQUERING, C_CURRENCY, S_CONQUERING   # noqa: E402
 from server.modules import conquering as N                         # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
@@ -73,10 +74,11 @@ def game(monkeypatch):
     """(发一条命令, 会话, 开了的战斗)。"""
     monkeypatch.setattr(BS, "kits", lambda design, builder, s, members, crafts, book: [kit(uid, rid) for rid, uid in members])
     s, router, opened = session(), Router(), []
+    monkeypatch.setattr(N.BF, "begin", lambda ctx, spec, side: opened.append((spec, side)) or True)
     N.register(router)
 
     def send(name, *args, texts=(), at=NOW):
-        ctx = Ctx(FixedClock(at), s, design=Design(), legacy={"kit_battle": lambda spec, side: opened.append((spec, side))})
+        ctx = Ctx(FixedClock(at), s, design=Design())
         return router.dispatch(ctx, Rpc.make(S_CONQUERING, u32=[[N.M.up[name]], list(args)], u64=[[77]], strs=[list(texts)]))
     return send, s, opened
 
@@ -267,13 +269,19 @@ def test_the_marionette_accessory_does_not_work():
 
 @pytest.fixture
 def conn(monkeypatch):
-    """旧连接的替身：正在打試練の道第 2 关；settled：记了的关卡。"""
+    """掉线时在試練の道第 2 关里。settled：记过账的关；跑事务的替身直接写回会话。"""
     from server import legacy_bridge as LB
-    c = LB.LegacyConn.__new__(LB.LegacyConn)
+    c, events = LB.LegacyConn.__new__(LB.LegacyConn), Events()
     fight = {**battle([unit(S.PLAYER, (5, 5))], [unit(S.ENEMY, (6, 5))]), "bench": [], "waves": [{"source": "conquering", "kits": [], "stage": 2, "team": 1}]}
-    c.state = {"in_battle": True, "battle_mobs": {"source": CQ.KEY}, BS.FIGHT: fight}
-    c.settled = []
-    monkeypatch.setattr(LB.LegacyConn, "_kit_settle", lambda self, b: self.settled.append(b["waves"][0]["stage"]))
+    c.state, c.settled = {"in_battle": True, "battle_mobs": {"source": CQ.KEY}, BS.FIGHT: fight}, []
+    events.on("battle_over", lambda ctx, booked, battle, how, reward: c.settled.append((booked["stage"], how)))
+
+    def run(fn):
+        ctx = Ctx(None, c.state, events=events)
+        fn(ctx)
+        ctx.commit()
+    c.runner = run
+    monkeypatch.setattr(LB.LR, "drop", lambda conn: None)
     return c
 
 
@@ -281,14 +289,26 @@ def test_a_dropped_fight_counts_as_a_retreat(conn):
     from server.services import resume as RS
     conn.state[RS.KEY] = RS.freeze({BS.FIGHT: conn.state[BS.FIGHT]}, [])
     conn._resume_drop(None)
-    assert conn.settled == [2]
+    assert conn.settled == [(2, "fled")]
 
 
 def test_a_fight_that_cannot_be_resumed_is_settled_and_leaves_nothing(conn, monkeypatch):
     from server import legacy_bridge as LB
     monkeypatch.setattr(LB.LR, "battle_messages", lambda c: 1 / 0)
-    assert conn._resume_battle() == [] and conn.settled == [2]
-    assert not {"in_battle", "battle_mobs", BS.FIGHT} & set(conn.state)
+    assert conn._resume_battle() == [] and conn.settled == [(2, "fled")] and not any(conn.state.values())
+
+
+def test_the_result_is_booked_at_once_and_the_client_hears_after_the_result_screen(game):
+    send, s, opened = game
+    form(send)
+    send("BattleStart", 1, 1)
+    events, (spec, side) = Events(), opened[-1]
+    N.subscribe(events)
+    ctx = Ctx(FixedClock(NOW), s, design=Design(), events=events)
+    ctx.emit("battle_over", booked=spec, battle=over(spec, side, S.PLAYER), how="won", reward={})
+    assert not ctx.out and ctx.state(CQ.KEY)["stage"] == 1
+    ctx.emit("battle_closed", booked=spec, result={})
+    assert ctx.out[0].u32 == ((N.D["BattleEnd"],), (0, 1)) and ctx.out[1].u32[0] == (N.D["Sync"],)
 
 
 def test_a_request_without_its_arguments_is_answered(game):

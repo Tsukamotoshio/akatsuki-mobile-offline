@@ -127,13 +127,14 @@ class Ctx:
             return fn(*args)
         except Exception:
             log.exception("%s 出错，这一项不算", what)
-            self._work = work
+            self._work = {k: self._work[k] if self._work.get(k) == v else v for k, v in work.items()}       # 没动过的还是原来那份，外面可能正拿着用
             del self.out[out:], self.later[later:]
 
-    def after(self, seconds, fn, key=None):
-        """提交之后再过几秒，另开一个事务跑 fn(ctx)。同一个 key 又排一次就从这一次重新算。那时断线了就不跑。"""
+    def after(self, seconds, fn, key=None, always=False):
+        """提交之后再过几秒，另开一个事务跑 fn(ctx)。同一个 key 又排一次就从这一次重新算。那时断线了就不跑；
+        always：断线了也跑（存档要跟着往下走的，不只是推消息）。"""
         if self.timer:
-            self.after_send(lambda: self.timer(seconds, fn, key))
+            self.after_send(lambda: self.timer(seconds, fn, key, always))
 
     def run_later(self):
         for fn in self.later:
@@ -146,6 +147,11 @@ class Ctx:
         """发事件（见 core/events.py）。订阅者在同一个事务里执行。"""
         if self.events is not None:
             self.events.emit(name, self, **data)
+
+    def emit_each(self, name, **data):
+        """发事件，订阅者各管各的：一个出错只撤掉它自己的（见 attempt），别的照做。"""
+        for fn in self.events.subscribers(name) if self.events is not None else ():
+            self.attempt("%s 的 %s" % (fn.__module__, name), lambda: fn(self, **data))
 
     def send_segment(self, index, cmd, payload):
         """客户端 DataSegment 协议：先发片数（字符串形式的整数），再按顺序发各片，客户端拼起来再解析。"""

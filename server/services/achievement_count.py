@@ -336,6 +336,20 @@ def run(ctx, silent=False):
     return s
 
 
+def achieve(ctx, ids):
+    """直接达成这些成就（关卡和塔的评价星），通知的变更发给客户端。"""
+    s = {**ctx.session, **books(ctx)}
+    _publish(ctx, s, grant(ctx.design, s, ctx.clock.now(), ids)[1])
+
+
+def record(ctx, fn, *args):
+    """在请求里记数：fn(存档视图, 现在, …)，count 或者 raid。"""
+    s = books(ctx)
+    fn(s, ctx.clock.now(), *args)
+    for key, value in s.items():
+        ctx.put(key, value)
+
+
 def _publish(ctx, s, changes):
     for key in KEYS:
         if key in s:

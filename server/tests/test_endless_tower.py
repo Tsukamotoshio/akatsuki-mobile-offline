@@ -1,9 +1,10 @@
-"""无限之塔的同步、编成、开战、自动攻略、买钥匙、每月重置（services/endless_tower、modules/endless_tower）、打赢的收尾、每次通关奖励和战斗队伍
-（legacy_bridge.install_endless_tower）、每日补满的钥匙（services/energy）、进度数据（services / modules progressive_data）。不依赖游戏数据，表是假的。"""
+"""无限之塔的同步、编成、开战、自动攻略、买钥匙、每月重置（services/endless_tower、modules/endless_tower）、打赢的收尾、每次通关奖励和战斗队伍、每日补满的钥匙（services/energy）、进度数据（services / modules progressive_data）。不依赖游戏数据，表是假的。"""
 import json
 import os
 import sys
 from datetime import datetime, timedelta, timezone
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.clock import FixedClock                           # noqa: E402
@@ -76,17 +77,14 @@ DEFAULT = ET.default_team(MAIN, DEPLOY)
 OWNED = ["role-local-%d" % i for i in range(1, 6)]
 
 
-class Legacy(dict):
-    def __init__(self, battles=None):
-        super().__init__(tower_challenged=lambda: None,
-                         tower_battle=lambda *a: (battles if battles is not None else []).append(a))
-
-
 def call(session, cmd, ints=(), strs=(), battles=None):
     router = Router()
     N.register(router)
-    ctx = Ctx(FixedClock(MONDAY), session, design=D, legacy=Legacy(battles))
-    return router.dispatch(ctx, Rpc.make(S_ENDLESS_TOWER, s32=[[cmd], list(ints)], strs=[list(strs)]))
+    ctx = Ctx(FixedClock(MONDAY), session, design=D)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(N.BF, "begin", lambda ctx, spec, team: battles.append((spec, team)) or True)
+        patch.setattr(N.ST, "play", lambda ctx, ask, quest: battles.append((ask, quest)))
+        return router.dispatch(ctx, Rpc.make(S_ENDLESS_TOWER, s32=[[cmd], list(ints)], strs=[list(strs)]))
 
 
 def test_default_team_is_the_current_main_team_flattened():
@@ -220,10 +218,10 @@ def test_route_start_stage_spends_the_key_replies_then_starts_the_battle(monkeyp
     energy, reply = call(s, 1, (1, 0), battles=battles)
     assert energy.index == C_ENERGY and json.loads(energy.strs[0][0])["energy"] == 9
     assert reply.index == C_ENDLESS_TOWER and reply.s32 == ((4097,), (0, 1, 0))
-    [(quest, team, spec)] = battles
+    [(_, quest), (spec, team)] = battles
     assert (quest, *([rid for rid, _ in team[row]] for row in ("starters", "bench")), spec["roles"]) == (601, [1, 2, 3, 4], [5], [800002, 800002, 800001])
     [locked] = call(s, 1, (2, 0), battles=battles)
-    assert locked.s32 == ((4097,), (ET.INVALID_TOWER_ID, 2, 0)) and len(battles) == 1
+    assert locked.s32 == ((4097,), (ET.INVALID_TOWER_ID, 2, 0)) and len(battles) == 2
     s2 = {"quests": done(601), "energies": {"4096": 0}}
     [short] = call(s2, 1, (2, 0), battles=battles)
     assert short.s32 == ((4097,), (ET.KEY_NOT_ENOUGH, 2, 0)) and s2["energies"]["4096"] == 0
@@ -334,14 +332,15 @@ def test_clear_reward_parts():
 
 
 def test_route_start_counts_the_daily_challenge_only_for_the_main_tower(monkeypatch):
+    monkeypatch.setattr(N.BF, "begin", lambda *args: True)
+    monkeypatch.setattr(N.ST, "play", lambda *args: None)
     monkeypatch.setattr(ET, "lineups", lambda path=None: FLOORS)
     counted = Counted()
     s = {"roles_owned": [1, 2, 3, 4, 5]}
     router = Router()
     N.register(router)
-    legacy = Legacy([])
     for tower in (1, 2001):
-        ctx = Ctx(FixedClock(MONDAY), s, design=D, legacy=legacy, events=counted)
+        ctx = Ctx(FixedClock(MONDAY), s, design=D, events=counted)
         router.dispatch(ctx, Rpc.make(S_ENDLESS_TOWER, s32=[[1], [tower, 0]], strs=[[]]))
         ctx.commit()
     assert counted == [{"tower": 1}, {}]                                                    # 属性塔不算

@@ -1,6 +1,7 @@
 """剧情引擎（services/story、story_link）：点光点、剧情播完发来的触发器、打赢战斗、花费、子任务、礼物只给一次，以及三个模块的应答。手写的小表。"""
 import os
 import sys
+from unittest.mock import patch
 
 import pytest
 
@@ -89,9 +90,16 @@ D = Design()
 
 
 def ctx(session, **legacy):
-    given = {"skip_quests": lambda: frozenset(), "quests_finished": lambda q: [], "story_battle": lambda t: [], "exploration_sync": lambda: [],
-             "event_shop": lambda e: 0, **legacy}
-    return Ctx(FixedClock(datetime(2026, 12, 23, tzinfo=timezone.utc)), session, design=D, legacy=given)
+    """story_battle：要开战时调 fn(触发器)，不真开。"""
+    battle = legacy.pop("story_battle", None)
+    given = {"skip_quests": lambda: frozenset(), "quests_finished": lambda q: [], "exploration_sync": lambda: [], "event_shop": lambda e: 0, **legacy}
+    out = Ctx(FixedClock(datetime(2026, 12, 23, tzinfo=timezone.utc)), session, design=D, legacy=given)
+
+    def timer(seconds, fn, key, always):
+        with patch.object(ST.BF, "open_story", lambda ctx, tid: battle(tid)):
+            fn(out)
+    out.timer = timer if battle else None
+    return out
 
 
 def play(session, ask, *args, **legacy):

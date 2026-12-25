@@ -39,7 +39,7 @@ class Session:
         self._enc = FrameEncoder(KEY_S2C)
         self.addr = writer.get_extra_info("peername")[:2]
         self.legacy = make_legacy(self.addr, self.send)
-        self.legacy.opener = self.open_battle
+        self.legacy.runner = self._run
         self.legacy.teller = self.story
         self.legacy.timer = self.timer
         self._rec = record.Recorder(self.addr) if record.DIR else None
@@ -99,15 +99,15 @@ class Session:
         ctx.run_later()
         return True
 
-    def timer(self, seconds, fn, key=None):
-        """过几秒在自己的事务里跑 fn(ctx)（Ctx.after）。和请求排队；断线、被顶掉、強制終了之后不跑。"""
+    def timer(self, seconds, fn, key=None, always=False):
+        """过几秒在自己的事务里跑 fn(ctx)（Ctx.after）。和请求排队；断线、強制終了之后不跑（always 的照跑），被顶掉的都不跑：存档归新连接了。"""
         def run():
             with self.legacy.lock:
                 if key is not None:
                     if self._timers.get(key) is not timer:     # 等锁的时候又重排了
                         return
                     del self._timers[key]
-                if self._closed or self._store is None or self.legacy.quitting:
+                if self._store is None or not always and (self._closed or self.legacy.quitting):
                     return
                 self._run(fn)
                 self.legacy.after()                            # 改的状态也要进断线续玩的快照
@@ -118,12 +118,6 @@ class Session:
         if key is not None:
             self._timers[key] = timer
         timer.start()
-
-    def open_battle(self, spec, side):
-        """重写的战斗开场，单独一个事务：旧实现的定时器里、应答之后都能开。返回开成没有。"""
-        def battle_open(ctx):
-            ctx.emit("battle_open", spec=spec, side=side)
-        return self._run(battle_open)
 
     def story(self, ask, *args):
         """剧情引擎做一件事，单独一个事务（见 core/events 的 story）。返回成没成功。"""

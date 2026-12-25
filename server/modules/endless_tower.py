@@ -1,5 +1,5 @@
 """无限之塔。已接管：同步 Sync 2、编成 EditTeam 4（6g-1a），开战 / 自动攻略 StartStage 1（6g-1b-1），买钥匙 BuyKey 3、每月重置（6g-1b-2）。
-战斗本身和打赢后的结算（任务、初回奖励、评价星、每次通关奖励）由桥接到旧实现的收尾和旧任务（legacy_bridge.install_endless_tower）；
+打赢后的结算（每次通关的奖励、评价星、「無限の塔攻略」成就，第一次打过时的任务和初回奖励）在 battle_over；
 开战时算一次日间成就的「無限の塔を挑戦」。
 规则和协议见 services/endless_tower。命令号在 sint32 桶：上行 [[命令], [整数…]]，下行同样。
 
@@ -9,15 +9,23 @@ import json
 import logging
 
 from ..core.clock import business_day
+from ..core.errors import GameError
 from ..ids import C_BACKPACK, C_ENDLESS_TOWER, C_ENERGY, C_QUEST, S_ENDLESS_TOWER
+from ..net.rpc import Rpc
 from ..proto import MODULES
 from ..services import bag as B
+from ..services import achievement_count as AN
+from ..services import battle_flow as BF
+from ..services import battle_reward as BR
 from ..services import currency as CUR
 from ..services import endless_tower as ET
 from ..services import energy as EN
+from ..services import level as LV
 from ..services import quest as QS
 from ..services import role_data as RD
+from ..services import story as ST
 from ..services import team as TM
+from ..services.gifts import give, merged
 from ..services.rewards import Rewards
 
 M = MODULES["endless_tower"]
@@ -29,6 +37,27 @@ log = logging.getLogger(__name__)
 
 def subscribe(events):
     events.on("new_day", new_day)
+    events.on("battle_over", battle_over)
+
+
+def battle_over(ctx, booked, battle, how, reward):
+    if booked["source"] != "tower" or how != BF.WON:
+        return
+    design, row = ctx.design, ET.by_trigger(ctx.design, booked["trigger_id"])
+    rewards = Rewards(design.table("giftbox"), design.table("itemdrop"))
+    got, exp, first = merged(ET.clear_gift(rewards, row)), ET.clear_exp(row), not ET.done(ctx.session, row["_quest"])
+    give(ctx, got)
+    LV.push(ctx, exp, hold=True)
+    if first:
+        def finish():
+            ST.play(ctx, "force_accept", row["_quest"])
+            ST.play(ctx, "force_finish", row["_quest"], False)          # 初回奖励是任务的报酬触发器里的礼盒，下面直接发
+        ctx.attempt("塔层的任务", finish)
+        gift = ET.first_clear_gift(design, row)
+        give(ctx, (rewards.resolve(gift, force=1) if gift else None) or {})
+    AN.achieve(ctx, ET.stars(row) + [a for a in [ET.clear_achievement(design, row)] if a])
+    BR.show(reward, got)                                               # 放最后：前面出错的话什么都没给
+    log.info("无限之塔第 %s 层打赢：%s、分队经验 %s%s", row["_id"], got, exp, "，第一次通关" if first else "")
 
 
 def new_day(ctx, day, previous):
@@ -112,15 +141,13 @@ def register(router):
         ctx.put_work(work)
         for update in updates:
             ctx.send(C_ENERGY, u32=[[EN.UPDATE], []], strs=[[update]])
+        ST.play(ctx, "force_accept", row["_quest"])                       # 客户端要先认识这一层的任务，打赢后的完成才不会被丢；已完成的不重接
         _start_reply(ctx, 0, tower, False)
         log.info("无限之塔第 %s 层开战：敌人 %s（Lv%s），队伍 %s", tower, spec["roles"], spec["lv"], team["starters"] + team["bench"])
 
         ctx.emit("count", what={"tower": int(ET.counts_daily(row))})
-
-        def run():
-            ctx.legacy["tower_battle"](row["_quest"], team, spec)
-            return []
-        ctx.defer(run)
+        if not BF.begin(ctx, spec, team):
+            raise GameError("开不了战", Rpc.make(C_ENDLESS_TOWER, s32=[[START_REPLY], [ET.INVALID_TOWER_ID, tower, 0]], strs=[[]]))
 
     @router.route(S_ENDLESS_TOWER, M.up["BuyKey"])
     def buy_key(ctx, rpc):

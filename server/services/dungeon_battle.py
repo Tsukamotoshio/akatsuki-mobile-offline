@@ -3,8 +3,8 @@
 编成按数据定，不写在代码里：
   - rules/dungeon_battles.json（入库，按攻略 wiki 配）：{"groups": {mob_group: {"enemies": [[角色, 只数], …], "lv": 等级}}}；
   - 没配的组用 data/dungeon_floors.json 的 groups（legacy_data/floors.py 生成：同战斗模型 HP 最低的角色 × 1，Lv1，自定的占位）。
-输出是一场战斗的 spec（modules/battle.open_battle）：
-  {"roles", "uids"（第一只用地图上那只怪的 uid，其余加后缀）, "group", "lv", "hps"（角色表的基础值，レイドバトル算伤害用）,
+输出是一场战斗的 spec（services/battle_flow.begin）：
+  {"roles", "uids"（第一只用地图上那只怪的 uid，其余加后缀）, "group", "lv",
    "cls"（mob_group._mobClass，≥2 是头目）, "deployment"（战场布局和音乐用哪一套，客户端 GetDeploymentCheckValue：_deployment，没有的话敵先制是 1）, "scene"（和楼层信息 "4" 同一个战斗场景）}。
 """
 import json
@@ -64,11 +64,10 @@ def stage_rules(text):
 
 
 def whole(waves):
-    """几战合成一份：旧实现记账、发奖励用，敌人是全部的。"""
+    """几战合成一份，记账用：敌人是全部的，级别取最高的。"""
     if len(waves) == 1:
         return waves[0]
-    lists = ("roles", "uids", "hps")
-    return {**waves[0], **{key: [x for one in waves for x in one[key]] for key in lists}, "cls": max(one["cls"] for one in waves)}
+    return {**waves[0], "roles": [role for one in waves for role in one["roles"]], "cls": max(one.get("cls", 0) for one in waves)}
 
 
 def spec(design, group, uid, configured, placeholders, scene):
@@ -79,5 +78,5 @@ def spec(design, group, uid, configured, placeholders, scene):
         return None
     mob_group = design.row("mob_group", group) or {}
     return {"roles": roles, "uids": [str(uid)] + ["%s-%d" % (uid, i) for i in range(1, len(roles))], "group": int(group), "lv": lv,
-            "hps": [float(r["_hp"]) for r in rows], "cls": int(mob_group.get("_mobClass") or 0), "scene": int(scene),
+            "cls": int(mob_group.get("_mobClass") or 0), "scene": int(scene),
             "deployment": int(mob_group.get("_deployment") or mob_group.get("_combatState") == 3)}

@@ -3,7 +3,6 @@ import json
 import os
 import random
 import sys
-from types import SimpleNamespace
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -12,7 +11,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from server.core.clock import FixedClock                           # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_ARENA, C_BACKPACK, C_ENERGY, C_MAIL, C_MONSTER_BOOK, S_ARENA   # noqa: E402
+from server.core.events import Events                              # noqa: E402
+from server.ids import C_ARENA, C_BACKPACK, C_CURRENCY, C_ENERGY, C_MAIL, S_ARENA   # noqa: E402
 from server.modules import arena as N                              # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import arena as AR                            # noqa: E402
@@ -57,11 +57,12 @@ def game(monkeypatch):
     monkeypatch.setattr(N.EN, "Rules", lambda design: None)
     monkeypatch.setattr(N.EN, "get", lambda s, rules, t, now: energy["left"])
     monkeypatch.setattr(N.EN, "spend", lambda s, rules, t, n, now: (energy.update(left=energy["left"] - n) or energy["left"], ["{}"]))
+    monkeypatch.setattr(N.BF, "begin", lambda ctx, spec, side: opened.append((spec, side)) or s.get("opens", True))
     s, opened, router = {"player_name": "リィン", "player_lv": 30, "currencies": {"1": [25, 0]}, "items": {}}, [], Router()
     N.register(router)
 
     def send(name, ints=(), texts=(), mode=0, at=NOW):
-        ctx = Ctx(FixedClock(at), s, design=Design(), legacy={"kit_battle": lambda spec, side: opened.append((spec, side)) or AR.charge(Design(), s, state(s, spec["mode"]), spec) and []})
+        ctx = Ctx(FixedClock(at), s, design=Design(), legacy={"snapshot": lambda: s.update(snapshot=True)})
         return router.dispatch(ctx, Rpc.make(S_ARENA, u32=[[N.M.up[name]], [mode]], s32=[list(ints)], strs=[list(texts)]))
     return send, s, opened
 
@@ -152,7 +153,7 @@ def test_after_five_fights_it_costs_bc_until_the_price_list_ends(game):
     assert names(out) == ["arena_energy_less"] and out[0].s32[0] == (10, 0, 2)
     assert refused(send("fight_begin")) and not opened                                                  # 还没确认花 BC
     assert names(send("fight_apply", [1], ["foe-1-0"])) == ["vs_begin_reply"] and s["currencies"]["1"] == [25, 0]
-    assert send("fight_begin") == [] and s["currencies"]["1"] == [15, 0] and len(opened) == 1
+    assert [m.index for m in send("fight_begin")] == [C_CURRENCY] and s["currencies"]["1"] == [15, 0] and len(opened) == 1
     out = send("fight_apply", [1], ["foe-1-1"])
     assert names(out) == ["send_note"] and out[0].s32[0] == (AR.NO_BC,)                                 # 20 BC 不够
     state(s)["used"] = 7
@@ -249,52 +250,45 @@ def test_draw_keeps_the_order_of_strength(game):
     assert [f["index"] for f in foes] == sorted(f["index"] for f in foes) and [f["tbp"] for f in foes] == sorted((f["tbp"] for f in foes), reverse=True)
 
 
-def test_bridge_settles_and_ends_the_fight(monkeypatch, game):
-    from server import legacy_bridge as LB
-    import battlestats
-    import energy
+def end(s, spec, won):
+    """打完一场、点完结算。返回 (打完时的消息, 点完时的消息, 发出的计数)。"""
+    events, seen = Events(), []
+    N.subscribe(events)
+    events.on("combat", lambda ctx, **data: seen.append(data))
+    events.on("count", lambda ctx, what: seen.append(what))
+    out = []
+    ours, foes = (0 if won == S.ENEMY else 9), (0 if won == S.PLAYER else 9)
+    battle = {"units": {0: {"side": S.PLAYER, "hp": ours}, 1: {"side": S.ENEMY, "hp": foes}}}
+    for name, data in (("battle_over", {"battle": battle, "how": "", "reward": {}}), ("battle_closed", {"result": {}})):
+        ctx = Ctx(FixedClock(NOW), s, design=Design(), events=events)
+        ctx.emit(name, booked=spec, **data)
+        ctx.commit()
+        out.append(ctx.out)
+    return *out, seen
+
+
+def test_a_win_is_booked_at_once_and_the_client_hears_after_the_result_screen(monkeypatch, game):
     send, s, opened = game
+    monkeypatch.setattr(N.EN, "grant", lambda st, rules, t, n, now: (0, ["AP+%d" % n]))
     enter(send)
     send("fight_apply", [0], ["foe-1-0"])
     send("fight_begin")
-    pushed, given = [], []
-    c = LB.LegacyConn.__new__(LB.LegacyConn)
-    c.state = s
-    c.push = lambda index, **buckets: pushed.append((index, buckets["uint32"][0][0]))
-    c.count = given.append
-    monkeypatch.setattr(energy, "get", lambda conn, t: 7)
-    monkeypatch.setattr(energy, "set_energy", lambda conn, t, v: given.append(v))
-    monkeypatch.setattr("server.core.clock.SystemClock.now", lambda self: NOW)
-    spec = opened[-1][0]
-    c._arena_settle(spec, S.PLAYER, DAY)
-    assert given[0] == 8 and battlestats.stats(c)["arena_wins"] == 1 and s["combat_stats"]["arena_rank"] == AR.rank(state(s)["score"], 1) + 1
-    assert pushed.pop(0)[0] == C_MONSTER_BOOK
-    c._kit_end(AR.KEY)
-    assert pushed == [(C_ARENA, N.D["battle_end"]), (C_ARENA, N.D["vs_end"])]
+    over, closed, seen = end(s, opened[-1][0], S.PLAYER)
+    assert [(m.index, m.strs) for m in over] == [(C_ENERGY, (("AP+1",),))] and names(closed) == ["battle_end", "vs_end"] and s[N.DONE] is None
+    assert seen == [{"what": {"arena": 1, "arena_wins": 1}, "rank": AR.rank(state(s)["score"], 1) + 1}, {"arena": 1}] and state(s)["won"] == 1
+    over, closed, seen = end(s, {**opened[-1][0], "fight": 0}, None)                                     # 练习
+    assert not over and not seen and names(closed) == ["battle_end", "vs_end"]
 
 
 @pytest.mark.parametrize("opens", [True, False])
-def test_only_a_fight_that_opened_is_charged(monkeypatch, game, opens):
-    from server import legacy_bridge as LB
-    import quests as Q
-    send, s, opened = game
+def test_only_a_fight_that_opened_is_charged(game, opens):
+    send, s, _ = game
     enter(send)
     state(s)["used"] = 5
     send("fight_apply", [1], ["foe-1-0"])
-    monkeypatch.setattr(AR, "charge", lambda *a: [])                                                    # 夹具自己扣的那次不算
-    send("fight_begin")
-    monkeypatch.undo()
-    pushed = []
-    c = LB.LegacyConn.__new__(LB.LegacyConn)
-    c.state, c.design = s, Design()
-    c.push = lambda index, **buckets: pushed.append((index, buckets["uint32"][0][0]))
-    monkeypatch.setitem(sys.modules, "battlestats", SimpleNamespace(battle_start=lambda conn: None))
-    c.opener = (lambda spec, side: True) if opens else (lambda spec, side: 1 / 0)
-    monkeypatch.setattr(Q, "persist", lambda conn: None)
-    monkeypatch.setattr(N.BS, "role_data", lambda k: k["role"])
-    c._kit_battle(*opened[-1])
+    s["opens"] = opens
+    out = send("fight_begin")
     if opens:
-        assert (s["currencies"]["1"], state(s)["used"], c.snapshot, len(pushed)) == ([15, 0], 6, True, 1)
+        assert (s["currencies"]["1"], state(s)["used"], s["snapshot"], len(out)) == ([15, 0], 6, True, 1)
     else:
-        assert (s["currencies"]["1"], state(s)["used"]) == ([25, 0], 5) and pushed == [(C_ARENA, N.D["battle_end"]), (C_ARENA, N.D["vs_end"])]
-        assert "battle_mobs" not in s
+        assert (s["currencies"]["1"], state(s)["used"]) == ([25, 0], 5) and names(out) == ["battle_end", "vs_end"] and "snapshot" not in s

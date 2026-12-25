@@ -4,8 +4,10 @@
 模块之间不能互相 import，所以放到服务层。
 """
 import json
+from functools import cached_property
 
 from . import currency as CUR
+from .equipment import Wear
 
 CHANGE, EXTENDED = 145, 146     # 推送的命令号：背包变化、容量变化
 # BackpackRpcErrno（手游 dump）；应答 u32 参数 [0, 错误码]（客户端读第二个）
@@ -26,6 +28,11 @@ BUY_LIMIT = {1: 20, 2: 110}     # リュック最多 +20（PC wiki 1400BC）；�
 class Rules:
     def __init__(self, design):
         self._items, self._settings = design.table("item"), design.table("item_setting")
+        self._design = design
+
+    @cached_property
+    def wear(self):
+        return Wear(self._design)
 
     def row(self, iid):
         return self._items.get(iid) or {}
@@ -108,12 +115,14 @@ def gained(s, key, n=1):
 
 
 def grant(s, rules, iid, amount, in_dungeon, attr=None, equipped=(), back=False):
-    """发放：先补满同页签已有的叠层，再开新格。给了 attr = 按实例发放，每件一格不合并。
+    """发放：先补满同页签已有的叠层，再开新格。给了 attr = 按实例发放，每件一格不合并；装备都是，attr 里装備回数那一块没有的补上。
     back：脱下的装备放回来，不算获得。返回 [变化]。"""
     if iid in COUNTED:
         gained(s, str(iid), amount)
     elif not back and rules.row(iid).get("_class") == ACCESSORY_CLASS:
         gained(s, "accessory", amount)
+    if rules.row(iid).get("_class") in EQUIP_CLASSES:
+        attr = rules.wear.attrs(iid, attr)
     page = rules.page(iid)
     # 任务物品、キューブ（未鉴定）、灵魂、星石各有自己的包（キューブ初始 10 格，手游 wiki），探索中也不进リュック
     rucksack = in_dungeon and page in (STORAGE, STORAGE_EQ, STORAGE_MAT, QUARTZ) and rules.rucksack_ok(iid)

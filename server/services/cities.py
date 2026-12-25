@@ -10,6 +10,7 @@
 """
 import json
 
+from ..ids import C_EXPLORATION
 from . import quest as Q
 from . import story as ST
 from . import trigger as TR
@@ -18,7 +19,7 @@ SAVE_KEYS = ("last_city", "last_map", "visited_cities")
 START = 101                                          # 克洛斯贝尔市，所在地图也是 101
 LIBERL = 100
 TOWNS = (1, 3)
-SYNC = 3
+SYNC, SWITCH_CITY = 3, 5
 
 
 def city_maps(design):
@@ -63,6 +64,12 @@ def sync(design, s, now, reconnect):
     data = {"city_list": {str(c): True for c in sorted(cities)},
             "map_list": {str(m): True for m in sorted({maps[c] for c in cities if c in maps} | {where[0]})}}
     return [[SYNC], [*where, int(reconnect)]], [[json.dumps(data, separators=(",", ":"))]]
+
+
+def go_home(ctx):
+    """把客户端送进上次所在的城市（序章里它自己没有可以回的地方）。"""
+    city = position(ctx.session)[1]
+    ctx.send(C_EXPLORATION, u32=[[SWITCH_CITY], [city, city_maps(ctx.design).get(city, START)]], strs=[[]])
 
 
 def arrive(design, s, city):

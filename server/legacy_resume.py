@@ -53,6 +53,8 @@ def load(conn):
         booked, fight = conn.state.get("battle_mobs") or {}, conn.state.get(BS.FIGHT) or {}
         if booked.get("source") == "dungeon":                              # 这两样是 W5d 之前存下的没有的
             booked.setdefault("mob", conn.state.get("dungeon_mob_uid"))
+        if booked.get("source") == "training":                             # R5b 之前存下的没有
+            booked.setdefault("te", (conn.state.get("quickbattle") or {}).get("te"))
         fight.setdefault("slots", None)
     return bool(conn.state.get("in_battle"))
 
@@ -88,7 +90,7 @@ def units(conn, fight):
 
 
 def battle_messages(conn):
-    """把掉线时的那一场推给客户端：状态池、房主标记（和开场一样，见 modules/battle）、214。
+    """把掉线时的那一场推给客户端：状态池、房主标记（和开场一样，见 services/battle/turn.begin）、214。
     返回 [(模块哈希, u32, s32, strs)]。"""
     fight = conn.state[BS.FIGHT]
     statuses = json.dumps(STATUS.pools(fight["units"].values()), separators=(",", ":"))

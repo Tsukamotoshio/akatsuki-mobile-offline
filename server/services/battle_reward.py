@@ -49,6 +49,13 @@ def level_up(design, s, battle, exp):
             for order, u in sorted(BS.members(battle).items()) if u["side"] == S.PLAYER]
 
 
+def show(reward, got):
+    """各来源自己发的东西加进 202 的 Reward，结算画面的「獲得物」才有。角色没有地方显示。"""
+    for mine, given in ((reward["items"], got["items"]), (reward["sepiths"], got["currency"])):
+        for key, n in given.items():
+            mine[str(key)] = mine.get(str(key), 0) + n
+
+
 def result_json(exp, currency, levels):
     """202 的 Reward。exps 每人必须两项：角色、主石英（客户端直接取第二项）。"""
     return {"items": {}, "sepiths": {str(t): n for t, n in currency.items()}, "death": 0,

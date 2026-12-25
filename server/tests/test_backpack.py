@@ -73,7 +73,7 @@ def test_quartz_mirror_and_equipped():
 def test_take_slot_and_instance_grant():
     s = {}
     N.grant(s, R, SWORD, 1, in_dungeon=False, attr={"enhancement": {"lv": 3}})
-    assert s["items"][str(SWORD)]["attr"] == {"enhancement": {"lv": 3}}
+    assert s["items"][str(SWORD)]["attr"]["enhancement"] == {"lv": 3, "equipped_times": -1, "max_equipped_times": -1, "level": {"lv": 0, "xp": 0}}
     assert N.take_slot(s, 1, 2) == (False, [])
     assert N.take_slot(s, 1, 1)[0] and s["items"] == {}
 

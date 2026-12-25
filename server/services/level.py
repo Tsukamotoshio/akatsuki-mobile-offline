@@ -14,6 +14,7 @@ PLAYER, BRACER, ROLE = 1, 16, 32                       # LevelType
 PLAYER_UID, BRACER_UID = "d1e613d6-ae76-4002-8429-f3c188a936a8", "7a7bad35-be9d-4980-b98b-77779d83cd94"
 PLAYER_ROW, BRACER_ROW = 1, 3                          # level 表的行
 KEYS = ("player_lv", "player_xp")
+HELD = "player_level_push_pending"                     # 只在会话里：等级变了还没告诉客户端
 
 
 def entry(row, kind, uid, lv, xp):
@@ -39,8 +40,8 @@ def gain(design, s, exp, now):
     return EN.level_up(s, EN.Rules(design), now)[1] if lv > old else []
 
 
-def push(ctx, exp):
-    """在请求 ctx 里加分队经验，消息接在已经排好的后面。"""
+def push(ctx, exp, hold=False):
+    """在请求 ctx 里加分队经验，消息接在已经排好的后面。hold：等级先不告诉客户端，等 release（战斗里推的话，击杀动画中间会弹升级横幅）。"""
     if exp <= 0:
         return
     work = ctx.work((*KEYS, *EN.KEYS))
@@ -48,8 +49,16 @@ def push(ctx, exp):
     ctx.put_work(work)
     for update in updates:
         ctx.send(C_ENERGY, u32=[[EN.UPDATE], []], strs=[[update]])
-    index, u32, strs = player_update(work)
-    ctx.send(index, u32=u32, strs=strs)
+    ctx.put(HELD, True)
+    if not hold:
+        release(ctx)
+
+
+def release(ctx):
+    if ctx.state(HELD):
+        ctx.put(HELD, None)
+        index, u32, strs = player_update(ctx.work(KEYS))
+        ctx.send(index, u32=u32, strs=strs)
 
 
 def levels(design, state):

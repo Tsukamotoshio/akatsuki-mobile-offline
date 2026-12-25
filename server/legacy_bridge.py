@@ -18,19 +18,18 @@ from .save import Store
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "legacy"))
 import game_server as GS                                              # noqa: E402
-from . import legacy_battle as FIN                                   # noqa: E402
 from . import legacy_resume as LR                                     # noqa: E402
 from . import rewrite as RW                                           # noqa: E402
-from .ids import C_ARENA, C_CONQUERING, C_ENERGY, C_EXPLORATION, C_NOTIFICATION   # noqa: E402
-from .modules.quest import TOWN_DELAY, settle                      # noqa: E402
+from .ids import C_ENERGY, C_EXPLORATION, C_NOTIFICATION   # noqa: E402
+from .modules.quest import TOWN_DELAY                              # noqa: E402
 from .core.clock import SystemClock                                    # noqa: E402
 from .services import achievement_count as AN                         # noqa: E402
 from .services import notification as NT                              # noqa: E402
 from .services import energy as EN                                    # noqa: E402
 from .services import level as LV                                      # noqa: E402
+from .services import battle_flow as BF                               # noqa: E402
 from .services import cities as CT                                    # noqa: E402
 from .services import dungeon as DG                                   # noqa: E402
-from .services import dungeon_battle as DB                             # noqa: E402
 from .services import quest as QUEST                                  # noqa: E402
 from .services import resume as RS                                    # noqa: E402
 from .services import role_instances as RI                            # noqa: E402
@@ -39,8 +38,6 @@ from .services import role_sync as RSY                               # noqa: E40
 from .services.airship import behaviors                              # noqa: E402
 from .services.role_data import ITEM_DROP, NORMAL, sync_role_message   # noqa: E402
 from .services import tutorial as TU                                  # noqa: E402
-from .services.battle import start as BS                              # noqa: E402
-from .services.battle import state as ST                              # noqa: E402
 
 log = logging.getLogger(__name__)
 # 会话状态锁（离线只有一个玩家，一把就够）：请求处理（会话层）、旧代码的定时器回调、GM 命令排队执行，
@@ -110,8 +107,6 @@ def start(design, skip_tutorials=False):
     install_energy(design)
     install_currency()
     install_achievement(design)
-    install_monster_book(design)
-    install_training(design)
     install_level(design)
     install_leveling(design)
     install_gacha(design)
@@ -466,9 +461,8 @@ def install_backpack(design):
     import quests as Q
     from .ids import C_BACKPACK
     from .modules import backpack as N
-    from .services.equipment import Wear
-    rules, legacy_grant, wear = N.Rules(design), IT.grant, Wear(design)
-    EQ._normalize_eq_attrs = lambda attr, tiid=0: wear.attrs(int(tiid or 0), attr)
+    rules, legacy_grant = N.Rules(design), IT.grant
+    EQ._normalize_eq_attrs = lambda attr, tiid=0: rules.wear.attrs(int(tiid or 0), attr)
 
     def eq(conn):
         return N.equipped_slots(conn.state.get("orbments"))
@@ -484,8 +478,6 @@ def install_backpack(design):
             return 0
         if rules.row(iid).get("_class") == N.STAR:
             return legacy_grant(conn, iid, amount, push, bp, attr)
-        if rules.row(iid).get("_class") in N.EQUIP_CLASSES:
-            attr = wear.attrs(iid, attr)
         changes = N.grant(conn.state, rules, iid, amount, bool(conn.state.get("dungeon_instance")), attr, eq(conn))
         IT._acc_loot(conn, "item", iid, amount)          # 副本战利品记账（通关报告用），落盘前记上
         Q.persist(conn)
@@ -654,41 +646,6 @@ def install_achievement(design):
     A._team_power = lambda conn: STR.total(conn.design, conn.state)
 
 
-def install_monster_book(design):
-    """旧实现的开战、胜利、副本和桥（_battle_count）调的是 legacy/battlestats.py：换成新实现。
-    和旧实现一样不在这里落盘（战斗流程自己会存）。登录时的旧档迁移（backfill、migrate_book_ids）在 LegacyConn.after_login 里照做。"""
-    import battlestats as BS
-    from .ids import C_MONSTER_BOOK
-    from .modules import monster_book as N
-    known = N.entries(design)
-
-    def push(conn, pushes):
-        for u32, strs in pushes:
-            conn.push(C_MONSTER_BOOK, uint32=u32, strings=strs)
-
-    def mobs(conn):
-        return conn.state.get("battle_mobs") or {}
-
-    def roles(conn):
-        return [int(r) for r in mobs(conn).get("roles") or []]
-
-    def watch_role(conn, rid, push_now=True):
-        rid = int(rid or 0)
-        if rid > 0:
-            pushes = N.watch(BS.book(conn), rid)
-            if push_now:
-                push(conn, pushes)
-        return rid
-
-    BS.bump = lambda conn, key, n=1: push(conn, N.count(BS.stats(conn), {key: int(n)}))
-    BS.dungeon_clear = lambda conn: push(conn, N.count(BS.stats(conn), {"dungeon": 1}))
-    BS.battle_start = lambda conn: push(conn, N.count(BS.stats(conn), {"total": 1, **N.opening(design.row("mob_group", mobs(conn).get("group")) or {})})
-                                        + N.meet(BS.book(conn), known, roles(conn)))
-    BS.battle_win = lambda conn: push(conn, N.count(BS.stats(conn), {"victory": 1, "boss": int((mobs(conn).get("cls") or 0) >= N.BOSS)}))
-    BS.watch_role = watch_role
-    BS.record_payload = lambda conn: N.record(BS.stats(conn))
-
-
 def install_quest(design):
     """旧实现里改任务、执行触发器的地方（训练关、无限之塔、战斗收尾）换成交给剧情引擎（services/story）。"""
     import design as D
@@ -718,51 +675,6 @@ def install_quest(design):
     H.send_exploration_sync = lambda conn, quests=None: conn._exploration_sync()
 
 
-
-
-def install_training(design):
-    """旧实现的战斗训练胜利收尾（training.after_battle）之后：
-    - 把这一关记进「已通关」（services/training_event）并落盘：客户端判没有任务的关卡是否通关、下一关的前置，都看同步里的 reward；
-    - 没有任务的关，第一次通关发 _clearGift（クリア奖励）：有任务的关由任务的报酬触发器发，没有任务的没人发。_rushGift（每次通关的奖励）旧收尾本来就发。"""
-    import quests as Q
-    import rewards as RW
-    import training as T
-    from .services import training_event as TE
-    from .services.rewards import Rewards
-    rewards = Rewards(design.table("giftbox"), design.table("itemdrop"))    # 旧实现的礼盒表是 PC 版的，手游的关卡奖励礼盒（3xxxx / 4xxxx）它查不到
-    original, original_rush, original_stage = T.after_battle, T._grant_stage_rewards, T.stage
-
-    def after_battle(conn, battle_tid):
-        stage = int((conn.state.get("quickbattle") or {}).get("te") or 0)          # 旧函数会把它清掉，先取
-        row = design.row("training_event", stage) if stage else None
-        first = bool(row) and not row["_quest"] and str(stage) not in (conn.state.get("training_cleared") or {})
-        done = original(conn, battle_tid)
-        if done and stage:
-            conn.count(AN.stage_cleared(design, row, {}))                        # 素材等回城实发的时候数
-            TE.mark_cleared(conn.state, stage)                                   # 先记通关再发奖：发奖中途出错或停服，重打也不会再发一遍初回奖励
-            if first and row["_clearGift"]:
-                try:
-                    RW.grant_result(conn, rewards.resolve(row["_clearGift"], force=1), tag="训练初回通关")
-                except Exception:
-                    log.exception("训练关 %s 的初回奖励 %s 发放失败", stage, row["_clearGift"])
-            Q.persist(conn)
-        return done
-
-    def grant_stage_rewards(conn, srow):
-        res = rewards.resolve(srow.get("_rushGift") or 0, force=1) if srow.get("_rushGift") else None
-        if res and any(res.values()):
-            RW.grant_result(conn, res, tag="训练礼盒%s" % srow["_rushGift"])
-            conn.count({"material": AN.stage_materials(design, srow, res["items"])})
-            T._log("> [训练] 关卡礼盒 %s 发放：%s" % (srow["_rushGift"], RW.result_summary(res)))
-            return
-        original_rush(conn, srow)
-
-    def stage_row(tid):
-        return design.row("training_event", int(tid)) or original_stage(tid)      # 旧关卡表是 PC 版的：手游新增的关（4xxx 等）它查不到，同号的关礼盒号也可能不同；设计表优先
-
-    T.after_battle = after_battle
-    T._grant_stage_rewards = grant_stage_rewards
-    T.stage = stage_row
 
 
 def install_orbment(design):
@@ -849,7 +761,7 @@ class LegacyConn(GS.Conn):
     teller = None                                    # 会话层设的 fn(ask, *args)：剧情引擎做一件事
     skip_quests = frozenset()                        # 不做的教学任务，接到就完成（配置 skip_tutorials）
     timer = None                                     # 会话层设的 fn(秒, fn, key)，见 core/context 的 after
-    opener = None                                    # 会话层设的 fn(spec, side) → 开成没有：重写的战斗开场
+    runner = None                                    # 会话层设的 fn(处理)：在自己的事务里跑 处理(ctx)
 
     def __init__(self, addr, out):
         super().__init__(None, addr)                 # 只设属性、登记到 ACTIVE_CONNS（GM 触发要用），不 start
@@ -869,19 +781,9 @@ class LegacyConn(GS.Conn):
 
         return {
             "dungeon_mirror": self._dungeon_mirror,
-            "dungeon_battle": lambda uid, spec: FIN.open_dungeon(self, uid, spec),
-            "battle_over": lambda battle: FIN.over(self, battle),
-            "battle_closed": lambda: FIN.closed(self),
-            "battle_count": self._battle_count,
-            "battle_again": self._battle_again,
-            "battle_quit": lambda battle: FIN.force_quit(self, battle),
-            "tower_battle": self._tower_battle,
-            "raid_battle": lambda spec: FIN.begin(self, spec),
-            "kit_battle": self._kit_battle,
+            "snapshot": lambda: setattr(self, "snapshot", True),
+            "quit": lambda: setattr(self, "quitting", True),
             "after_sync": self._push_star_plates,
-            "training_enter": self._training_enter,
-            "training_prepare": self._training_prepare,
-            "training_run": self._training_run,
             "resume_load": self._resume_load,
             "resume_drop": self._resume_drop,
             "resume_battle": self._resume_battle,
@@ -889,7 +791,6 @@ class LegacyConn(GS.Conn):
             "exploration_sync": self._exploration_sync,
             "skip_quests": lambda: self.skip_quests,
             "quests_finished": self._quests_finished,
-            "story_battle": self._story_battle,
             "event_shop": self._event_shop,
         }
 
@@ -911,17 +812,18 @@ class LegacyConn(GS.Conn):
             return LR.battle_messages(self)
         except Exception:
             log.exception("续战拼不出来，放弃这一场")
-            if (self.state.get("battle_mobs") or {}).get("source") in FIN.KITS:
-                self._kit_settle(self.state[BS.FIGHT])
-            FIN.drop(self)
+            fight = self.state.get(BF.FIGHT)
+            if fight:
+                self.runner(lambda ctx: BF.forfeit(ctx, fight))
+            self.runner(BF.drop)
             LR.drop(self)
             return []
 
     def _resume_drop(self, run):
         """放弃：这一场 / 这一局不算，地城的照离开地城收尾；試練の道、武術大会的算撤退。"""
-        fight = RS.thaw(self.state[RS.KEY]).get(BS.FIGHT) if self.state.get(RS.KEY) else None
-        if fight and "kits" in fight["waves"][0]:
-            self._kit_settle(fight)
+        fight = RS.thaw(self.state[RS.KEY]).get(BF.FIGHT) if self.state.get(RS.KEY) else None
+        if fight:
+            self.runner(lambda ctx: BF.forfeit(ctx, fight))
         LR.drop(self)
         if run:
             self._dungeon_mirror(None)
@@ -929,10 +831,6 @@ class LegacyConn(GS.Conn):
     def story(self, ask, *args):
         """剧情引擎做一件事。"""
         return self.teller(ask, *args)
-
-    def story_later(self):
-        """回到街区以后看看剧情有没有往下走（modules/quest.settle）。"""
-        self.timer(TOWN_DELAY, settle)
 
     def _quests_finished(self, qids):
         """任务完成之后的连带：每日任务的计数、扭蛋解锁。"""
@@ -943,7 +841,7 @@ class LegacyConn(GS.Conn):
             if self.design.row("quest", qid)["_type"] == QUEST.DAILY:
                 hooks.append(lambda: self.count({"daily_quest": 1}))
             if qid == Q.Q101:                                             # 序章剧情播完：客户端没有可以回的场景，要送进城
-                hooks.append(lambda: threading.Timer(TOWN_DELAY, FIN.to_city, (self,)).start())
+                hooks.append(lambda: self.timer(TOWN_DELAY, CT.go_home))
             for hook in hooks:
                 try:
                     hook()
@@ -951,10 +849,6 @@ class LegacyConn(GS.Conn):
                     log.exception("任务 %s 完成后的连带出错", qid)
         if qids:
             Q.persist(self)
-
-    def _story_battle(self, tid):
-        """剧情触发器开战：等客户端收到触发器应答、收掉剧情再开。"""
-        threading.Timer(0.2, FIN.open_story, (self, tid)).start()
 
     def _event_shop(self, event):
         import shops
@@ -964,45 +858,6 @@ class LegacyConn(GS.Conn):
         import resume_state
         u32, strs = CT.sync(self.design, self.state, time.time(), resume_state.should_reconnect(self))
         self.push(C_EXPLORATION, uint32=u32, strings=strs)
-
-    def _training_enter(self):
-        """打开训练活动面板（同步）时旧实现先做的事：结算上一场战斗挂起的奖励和任务、每日次数复位（落盘）。"""
-        import quests as Q
-        import training as T
-        T._flush_pending(self)
-        if T._rollover_daily(self):
-            Q.persist(self)
-
-    def _training_prepare(self, te):
-        """进训练关（Execute）之后旧实现要做的、必须赶在应答之前的：接这一关的任务（客户端要先认识它，之后的完成推送才不会被丢），记下进行中的是哪一关。"""
-        import quests as Q
-        row = self.design.row("training_event", int(te))
-        if row["_quest"]:
-            Q.start(self, row["_quest"])
-        if row["_type"] == 1:
-            self.state["quickbattle"] = {"te": int(te), "quest": int(row["_quest"]), "trigger": int(row["_trigger"])}
-
-    def _training_run(self, te):
-        """应答之后：战斗关开战，教学关（_type 0）放教学剧情或直接完成任务。
-        敌人组：有触发器取触发器的开战动作，没有触发器（手游 4273 关里 3021 个战斗关）取关卡行的 _action（都在 mob_group 里）；编成在 rules/stage_battles.json。
-        战斗背景取触发器的，没有就用默认的。"""
-        import design as D
-        import quests as Q
-        import training as T
-        row = self.design.row("training_event", int(te))
-        quest, trigger = int(row["_quest"]), int(row["_trigger"])
-        if row["_type"] == 1:
-            action = D.trigger(trigger) or {}
-            group = int(action.get("_aBattleMobGroup") or 0) if trigger else int(row["_action"])
-            first, *later = DB.waves(self.design, group, "stage-%d" % row["_id"], DB.rules(DB.STAGES), {}, action.get("_aBattleScene") or DG.BATTLE_SCENE)
-            said = (self.design.row("text_jp", row["_newDesc"]) or {}).get("_text") or ""
-            FIN.begin(self, {**first, "next": later, "trigger_id": trigger, "source": "training", **DB.stage_rules(said)})
-            return
-        lesson = T._lesson_trigger(quest, Q.done(self, quest))
-        if lesson:
-            D.fire_trigger(self, lesson)
-        elif quest and not Q.done(self, quest):
-            Q.complete(self, quest)
 
     # 旧实现读的地城状态（战斗、物品进リュック都看它）。新的进出（modules/dungeon）每次变化都经 dungeon_mirror 同步过来。
     # 清理的键和旧实现离本（dungeon.push_exit）清的一致，另加 dungeon_section、dungeon_loot
@@ -1028,101 +883,10 @@ class LegacyConn(GS.Conn):
             return
         if run["floor"] == 0:
             self._dungeon_reset()
-            state.pop(FIN.CONDITION, None)
+            state.pop(BF.CONDITION, None)
             state["dungeon_loot"] = {"item": {}, "currency": {}, "role": {}}
         state.update(in_dungeon=True, dungeon_instance=run["instance"], dungeon_section=run["section"], dungeon_floor_idx=run["floor"],
                      dungeon_floor_names=list(run["floors"]), dungeon_floor_name=run["floors"][run["floor"]])
-
-    def _battle_count(self, counts, seen):
-        """战斗里发生的事（services/battle/turn.py 的 tally）记进戦闘手帳。
-        seen：解析过的敌人，图鉴里登记，战斗中的情报面板也看它。这时奖励可能已经发了，出错只记日志。"""
-        import battlestats
-        try:
-            for what, key in (("sbreak", "sbreak"), ("counter", "evade"), ("dispel", "disarm")):
-                if n := counts.get(what):
-                    battlestats.bump(self, key, n)
-            for role in seen:
-                battlestats.watch_role(self, role)
-        except Exception:
-            log.exception("戦闘手帳的计数失败：%s %s", counts, seen)
-
-    def _battle_again(self):
-        """续战。"""
-        self.state.pop(FIN.RESULT, None)
-        self.state["in_battle"] = True
-        self.snapshot = True                                        # BC 已经扣了，这时断线也要能接着打
-
-    def _tower_battle(self, quest, team, spec):
-        """无限之塔开战（新模块已经扣了钥匙、回了 4097）：先接这一层的任务（客户端要先认识它，打赢后的完成推送才不会被丢；已完成的不重接）。"""
-        import quests as Q
-        Q.start(self, quest)
-        FIN.begin(self, spec, team)
-
-    def _kit_battle(self, spec, side):
-        """試練の道、武術大会开战（新模块已经查过、备好双方）。
-        武術大会开成了才扣次数或者 BC，马上存一份，这时断线也能接着打；没开成的推结束消息，客户端才离得开 VS 画面。"""
-        import quests as Q
-        from .services import arena as AR
-        from .services import currency as CUR
-        opened = FIN.begin(self, spec, side)
-        if spec["source"] == AR.KEY:
-            st = self.state[AR.KEY]["modes"][str(spec["mode"])]
-            if opened:
-                self.snapshot = True
-                for update in AR.charge(self.design, self.state, st, spec):
-                    index, u32, s32, strs = CUR.update_rpc(update)
-                    self.push(index, uint32=u32, sint32=s32, strings=strs)
-                Q.persist(self)
-            else:
-                self.arena_done = spec["mode"], AR.settle(st, {**spec, "fight": 0}, None)
-                self._kit_end(AR.KEY)
-
-    def _kit_settle(self, battle):
-        """試練の道、武術大会打完、撤退、中途放弃：分出胜负就记，不等客户端点完。"""
-        import quests as Q
-        from .core.clock import SystemClock, business_day
-        from .services import conquering as CQ
-        spec, won, day = battle["waves"][0], ST.winner(battle), business_day(SystemClock().now())
-        if spec["source"] == CQ.KEY:
-            st = CQ.roll(self.state.get(CQ.KEY), day)
-            CQ.settle(st, battle, won)
-            self.state[CQ.KEY] = st
-        else:
-            self._arena_settle(spec, won, day)
-        Q.persist(self)
-
-    def _arena_settle(self, spec, won, day):
-        """武術大会：分数、AP、成就和戦闘手帳；结束时要推的留给 _kit_end。"""
-        import battlestats
-        import energy
-        from .ids import C_MONSTER_BOOK
-        from .modules import monster_book as MB
-        from .services import arena as AR
-        st = AR.roll(self.state, spec["mode"], day)
-        self.arena_done = spec["mode"], AR.settle(st, spec, won)
-        if not spec["fight"]:                                       # 练习、跨了周的
-            return
-        if won:
-            energy.set_energy(self, 1, energy.get(self, 1) + 1)
-        for key in ("arena", *(["arena_wins"] if won == ST.PLAYER else [])):
-            battlestats.bump(self, key, 1)
-        if st["joined"]:                                            # 打到一半跨了周的不看
-            for u32, strs in MB.best_rank(battlestats.stats(self), AR.rank(st["score"], AR.passed(st, day)) + 1):
-                self.push(C_MONSTER_BOOK, uint32=u32, strings=strs)
-        self.count({"arena": 1})
-
-    def _kit_end(self, source):
-        """玩家点完了，客户端回面板之前要的消息。"""
-        from .modules import arena as MA
-        from .modules import conquering as MC
-        from .services import conquering as CQ
-        if source == CQ.KEY:
-            st = self.state[CQ.KEY]
-            for u32, u64, strs in [([[MC.D["BattleEnd"]], [0, st["stage"]]], [[0]], [[]]), *MC.sync_messages(st)]:
-                self.push(C_CONQUERING, uint32=u32, uint64=u64, strings=strs)
-        else:
-            for u32, s32, strs in MA.result_messages(*self.arena_done):
-                self.push(C_ARENA, uint32=u32, sint32=s32, strings=strs)
 
     def _push_star_plates(self):
         """星盘（メディカルクォーツ）没有自己的同步请求，旧实现在导力器同步之后推。"""

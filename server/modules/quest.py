@@ -6,13 +6,16 @@
   529 [任务] + [pending_step_data 的 JSON]；544 [任务, 时区, 周期分钟] + [开始, 结束]（覆盖表里的期限，要在 512 之前到，客户端收到 512 就按期限重算列表）；
   65535 [16 / 17 / 18] 接取 / 报告 / 放弃失败。
 能接的任务客户端自己按表算，512 只发存档里有的。
-没有请求的事（打赢战斗、训练关完成任务……）由旧实现那边发 story 事件进来，在自己的事务里做。
+剧情触发器开的战斗（来源 story）打完了的事也归这里：赢了接着往下演，输了送回城。
 """
 import json
 import logging
+from collections import Counter
 
 from ..ids import C_QUEST, S_QUEST
 from ..proto import MODULES
+from ..services import battle_flow as BF
+from ..services import cities as CT
 from ..services import dungeon as DG
 from ..services import quest as Q
 from ..services import story as ST
@@ -21,6 +24,9 @@ M = MODULES["quest"]
 SAVE_KEYS = ()
 TOWN_DELAY = 1.5                                     # 秒。客户端切回街区要一会儿，剧情晚一点发
 GACHA_DELAY = 20                                     # 秒。抽卡之后隔这么久才开下一个教学：翻卡动画约 10 秒，指引在抽到的角色那一页上开会挡住「確認」
+STORY_IN_DUNGEON, STORY_PROLOGUE = 2.0, 3.5          # 秒。打赢剧情战之后隔多久往下演，别的是 battle_flow.BACK
+PROLOGUE, PROLOGUE_BATTLE = 101, 60004               # 序章的任务、打完接着播剧情的那一场
+CLEARING = "story_battle_clearing"                   # 只在会话里：打赢了还没往下演的触发器，这时不能再点同一个任务点开战（modules/exploration 看它）
 log = logging.getLogger(__name__)
 
 
@@ -39,7 +45,7 @@ def new_day(ctx, day, previous):
 
 def settle(ctx):
     """看看有没有步骤的条件满足了（打够了魔兽、拿到了东西）、有没有教学该开。忙着的时候不看，下次再说。"""
-    if not any(ctx.session.get(key) for key in ("in_battle", DG.RUN, "story_battle_clearing")):
+    if not any(ctx.session.get(key) for key in (BF.IN, DG.RUN, CLEARING)):
         ST.play(ctx, "refresh")
 
 
@@ -49,10 +55,32 @@ def gacha_drawn(ctx):
     ctx.after(GACHA_DELAY, settle, key="gacha")
 
 
+def battle_over(ctx, booked, battle, how, reward):
+    """打倒的魔兽记到狩猎任务上。"""
+    if how == BF.WON:
+        ST.play(ctx, "killed", Counter(booked["roles"]))
+
+
+def battle_closed(ctx, booked, result):
+    trigger = booked["trigger_id"] if booked["source"] == "story" else 0
+    if trigger and result["how"] == BF.WON:
+        ctx.put(CLEARING, trigger)
+
+        def go_on(later):
+            later.attempt("剧情战 %s 打赢以后" % trigger, ST.play, later, "won", trigger)
+            later.put(CLEARING, None)
+        ctx.after(STORY_IN_DUNGEON if ctx.session.get(DG.RUN) else STORY_PROLOGUE if trigger == PROLOGUE_BATTLE else BF.BACK, go_on, always=True)
+    elif trigger and not ctx.session.get(DG.RUN) and (Q.get(ctx.session, PROLOGUE) or {}).get("status") != Q.COMPLETED:
+        ctx.after(BF.BACK, CT.go_home)                      # 序章里还没有可以回去的地方；之后客户端自己回得去，再推会把街区加载两遍
+    ctx.after(TOWN_DELAY, settle)
+
+
 def subscribe(events):
     events.on("new_day", new_day)
     events.on("arrived", lambda ctx: ctx.after(TOWN_DELAY, settle))
     events.on("gacha_drawn", gacha_drawn)
+    events.on("battle_over", battle_over)
+    events.on("battle_closed", battle_closed)
     events.on("story", lambda ctx, ask, args: ST.play(ctx, ask, *args))
 
 

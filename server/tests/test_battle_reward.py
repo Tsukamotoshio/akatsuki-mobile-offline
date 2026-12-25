@@ -2,16 +2,13 @@
 import os
 import random
 import sys
-import types
-
-import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from server.ids import C_ENERGY                                    # noqa: E402
+from server.core.context import Ctx                                 # noqa: E402
+from server.services import battle_flow as BF                      # noqa: E402
 from server.services import battle_reward as BR                    # noqa: E402
 from server.services.battle import state as S                      # noqa: E402
 from server.services.rewards import Rewards                        # noqa: E402
-from server.tests.squad import ENERGY, LEVEL                       # noqa: E402
 from server.tests.test_battle_skill import battle, unit            # noqa: E402
 
 TABLES = {
@@ -77,32 +74,21 @@ def test_a_duplicate_keeps_its_own_level():
     assert s["role_lv"] == {"1": {"lv": 2, "xp": 5}, "role-local-1#2": {"lv": 1, "xp": 10}}
 
 
-@pytest.fixture
-def conn(monkeypatch):
-    """旧连接的替身：刚打赢一场。公会技术每个敌人必得セピス 2 个，飞行船セピス +100%；granted：发了的货币。"""
-    from server import legacy_bridge as LB
-    c = LB.LegacyConn.__new__(LB.LegacyConn)
-    c.design, c.state, c.granted = Design(), {"roles_owned": [1, 2], "battle_result": {}}, {}
-    monkeypatch.setattr("server.services.guild.sepith", lambda design, g: [(100, 2)])
-    for name, fakes in {"currency": {"grant": lambda c, t, n: c.granted.update({t: n})}, "quests": {"persist": lambda c: None}}.items():
-        monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(**fakes))
-    monkeypatch.setattr("server.legacy_battle.battle_bonus", lambda design, session: (0, 100))
+def test_guild_and_ship_bonuses_apply_but_not_to_mira(monkeypatch):
+    given = []
+    monkeypatch.setattr("server.services.guild.sepith", lambda design, g: [(100, 2)])                  # 每个敌人必得 2 个
+    monkeypatch.setattr(BF, "battle_bonus", lambda design, session: (0, 100))
     monkeypatch.setattr("server.services.battle.damage.load", lambda: {"gift_chance": 100})
-    return c
+    monkeypatch.setattr(BF, "give", lambda ctx, got: given.append(got["currency"]))
+    ctx = Ctx(None, {"roles_owned": [1, 2], "battle_result": {}, "dungeon_run": {}}, design=Design())
+    out, levels = BF.earn(ctx, fight(90))
+    ctx.commit()
+    assert out["exps"]["0"][0]["exp"] == 48 and not levels and not ctx.out
+    assert given == [{16: 10000, 32: (5 + 6) * 2, 33: (6 + 6) * 2, **{t: 6 * 2 for t in range(34, 39)}}]
+    assert out["sepiths"] == {str(t): n for t, n in given[0].items()} and set(ctx.session["role_lv"]) == {"role-local-1", "role-local-2"}
 
 
-def test_squad_exp_from_a_battle_reports_the_levels_and_pushes_ap_only_on_a_level_up(conn, monkeypatch):
-    for name, table in {**LEVEL, "energy": ENERGY}.items():
-        monkeypatch.setitem(TABLES, name, table)
-    pushed = []
-    conn.push = lambda index, **rpc: pushed.append((index, rpc["uint32"]))
-    assert conn.gain_exp(0) == conn.gain_exp(199) == 0 and not pushed
-    assert conn.gain_exp(301) == 2 and conn.state["player_lv"] == 3 and pushed == [(C_ENERGY, [[513], []])]
-
-
-def test_guild_and_ship_bonuses_apply_but_not_to_mira(conn):
-    from server import legacy_battle as FIN
-    out = FIN.battle_reward(conn, fight(90))
-    assert out["exps"]["0"][0]["exp"] == 48
-    assert conn.granted == {16: 10000, 32: (5 + 6) * 2, 33: (6 + 6) * 2, **{t: 6 * 2 for t in range(34, 39)}}
-    assert out["sepiths"] == {str(t): n for t, n in conn.granted.items()} and set(conn.state["role_lv"]) == {"role-local-1", "role-local-2"}
+def test_items_and_currency_are_shown_on_top_of_the_battle_reward():
+    out = {"items": {"7": 1}, "sepiths": {"32": 5}}
+    BR.show(out, {"items": {7: 2, 8: 1}, "currency": {32: 1, 16: 9}, "roles": {302: 1}})
+    assert out == {"items": {"7": 3, "8": 1}, "sepiths": {"32": 6, "16": 9}}

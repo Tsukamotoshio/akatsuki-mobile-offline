@@ -1,24 +1,18 @@
-"""战斗。会话里有 FIGHT 的（还在打，或者连续战停在两战之间）归这里；分出胜负之后的 115、107 归旧实现收尾。
-规则在 services/battle：start 开战、turn 一回合。协议见本地 docs/mobile/07-进度与实施手册.md 第 9 节。
-
-开战：各来源都经过 battle.run_auto_battle，桥（install_open_battle）让旧实现记账，会话层再发 battle_open 事件；这里推 229 和 201。
-结束：分出胜负的那一手把血量交回旧实现、由它发奖励；会话里的 FIGHT 去掉（输了还能续战的留着）。
+"""战斗里客户端发来的命令。规则在 services/battle（turn 一回合），从开战到收尾的流程在 services/battle_flow。
+协议见本地 docs/mobile/07-进度与实施手册.md 第 9 节。会话里有 FIGHT 的还在打，或者连续战停在两战之间；分出胜负的那一手去掉它（输了还能续战的留着）。
 """
 import json
 import logging
 import random
 
-from ..ids import C_BACKPACK, C_BATTLE, C_STATUS, S_BATTLE
+from ..ids import C_BACKPACK, C_BATTLE, S_BATTLE
 from ..proto import MODULES
 from ..services import achievement_count as AN
 from ..services import bag
-from ..services import currency, guild
-from ..services.battle import bonus, damage, final, note, passive, start, state, turn
+from ..services import battle_flow as BF
+from ..services import currency
+from ..services.battle import damage, start, state, turn
 from ..services.battle import skill as K
-from ..services.battle.hero import Heroes
-from ..services.battle.status import APPEND, REMOVE, SYNC, TICK, USE
-from ..services.craft import Crafts, craft_data
-from ..services.role_data import RoleData
 
 M = MODULES["battle"]
 FIGHT = start.FIGHT
@@ -41,76 +35,6 @@ def ours(session):
     return bool(session.get(FIGHT))
 
 
-def sender(ctx):
-    def send(cmd, ints, strs):
-        if cmd in (SYNC, APPEND, REMOVE, TICK, USE):                          # 状态池归另一个模块，参数在 u32
-            ctx.send(C_STATUS, u32=[[cmd], ints], strs=[strs])
-        else:
-            ctx.send(C_BATTLE, u32=[[cmd], []], s32=[ints], strs=[strs])
-    return send
-
-
-def open_battle(ctx, spec, side):
-    """spec：敌人编成（services/dungeon_battle.spec），"cp" 是没打过的人开场的 CP，"next" 是连续战后面的几战；side：桥给的我方 {"starters", "bench": [(角色, uid)], "condition", "places"}。"""
-    ctx.put(FIGHT, prepare(ctx, [spec, *spec.get("next", ())], 0, side))
-    announce(ctx)
-
-
-def announce(ctx):
-    battle = ctx.state(FIGHT)
-    turn.begin(sender(ctx), battle, start.battle_input(battle))
-
-
-def prepare(ctx, waves, n, side):
-    """第 n 战（从 0 数）的状态。"""
-    design, spec, first = ctx.design, {**waves[0], **waves[n]}, len(side["starters"])
-    place = start.deployment(side.get("slots"), first + len(side["bench"]), len(spec["roles"]))
-    sheet, crafts = Heroes(design), Crafts(design)
-    kits = side.get("kits") or start.kits(design, RoleData(design), ctx.session, side["starters"] + side["bench"], crafts, craft_data(design, ctx.session))
-    everyone = start.heroes(design, sheet, kits, side["condition"], spec.get("cp", 0), place, 0, crafts)
-    start.support(design, everyone, guild.skills(design, ctx.session.get(guild.KEY)))
-    place = start.settle(design, place, spec["roles"], len(everyone))
-    pierce = spec.get("odds", 100) if 0 < spec.get("pierce", 0) <= n + 1 else 0
-    if "kits" in spec:
-        enemies = start.heroes(design, sheet, spec["kits"], {}, 0, place, len(everyone), crafts, state.ENEMY)
-    else:
-        enemies = start.mobs(design, spec["roles"], spec["uids"], spec["lv"], place, len(everyone), pierce, spec.get("only", 0), spec.get("tough", 0), spec.get("hp", 0))
-    battle = start.create(everyone[:first], everyone[first:], enemies, design.row("mob_group", spec["group"]), spec, place, n + 1, len(waves))
-    battle["waves"], battle["slots"] = waves, side.get("slots")
-    for i, (who, text, leaders) in enumerate(spec.get("notes", ())):
-        note.attach(design, battle, who, text, "rule-%d" % i, leaders)
-    if "ai_skill" in spec:
-        battle["ai_skill"] = spec["ai_skill"]
-    if "final" in spec:
-        final.arm(design, battle, spec["final"])
-    rules = damage.load()
-    battle["info"]["retreat_rate"] = rules["retreat"]
-    battle["pool"] = bonus.pool(design, rules)
-    battle["bonus"] = [bonus.roll(battle["pool"], _rng) for _ in battle["bonus"]]
-    if spec.get("unarm"):
-        start.unarm(design, battle)
-    passive.opening(battle, lambda sid: K.load(design, sid), rules, _rng, lambda sid: note.read(design, sid),
-                    first=passive.FIRST.get(battle["info"]["combat_state"]))
-    if "harden" in spec:
-        start.harden(battle, *spec["harden"])
-    if side.get("kits"):
-        battle["roles"] = {kit["role"]["uid"]: start.role_data(kit) for kit in side["kits"]}
-    log.info("开战（%d / %d）：我方 %s，敌人 %s（Lv%s）", n + 1, len(waves), [(u["role"], u["hp"]) for u in everyone], [(u["role"], u["hp"]) for u in enemies], spec["lv"])
-    return battle
-
-
-def follow(ctx, battle):
-    """连续战赢了一战：排好下一战，等客户端发 107 再开场。血量、EP、CP 接着上一战的（wiki 連続迎撃戦），状态不带；续战次数客户端收到 201 就从 0 数，这里也是。"""
-    ours = [(u["role"], u["uid"]) for _, u in sorted(battle["units"].items()) if u["side"] == state.PLAYER]
-    side = {"starters": ours, "bench": [(u["role"], u["uid"]) for u in battle["bench"]], "condition": start.condition(battle), "slots": battle["slots"]}
-    after = prepare(ctx, battle["waves"], battle["info"]["now_wave"], side)
-    ctx.put(FIGHT, {**after, "ko": battle.get("ko", False), "sepith": battle.get("sepith", 0), "waiting": True})
-
-
-def subscribe(events):
-    events.on("battle_open", open_battle)
-
-
 def register(router, rng=None, rules=None):
     rng = rng or _rng
 
@@ -124,26 +48,26 @@ def register(router, rng=None, rules=None):
                 act = moves(ctx, ctx.state(FIGHT))
                 fn(ctx, act, rpc.s32[0] if rpc.s32 else [], [json.loads(s) for s in rpc.strs[0]] if rpc.strs else [])
                 if act.seen or any(act.tally.values()):
-                    ctx.emit("count", what={key: act.tally[key] for key in COUNTED})
-                    ctx.legacy["battle_count"]({key: n for key, n in act.tally.items() if n}, act.seen)
+                    ctx.emit_each("count", what={key: act.tally[key] for key in COUNTED})
+                    ctx.emit_each("combat", what={"sbreak": act.tally["sbreak"], "evade": act.tally["counter"], "disarm": act.tally["dispel"]}, seen=act.seen)
             handler.__qualname__ = "battle." + name
             return fn
         return wrap
 
     def moves(ctx, battle):
         def settle(won):
-            """won：None 是撤退了。输了的留着，玩家可能续战；放弃的话由旧实现收尾，下一场开战时清掉。"""
+            """won：None 是撤退了。输了的留着，玩家可能续战；放弃的话 107 收尾时清掉。"""
             log.info("战斗结束：%s，%d 手", won or "撤退", battle["turns"])
             if won == state.PLAYER and battle["info"]["has_next"]:
-                follow(ctx, battle)
+                BF.follow(ctx, battle)
                 return ["true", "null", "[]"]                      # 没有奖励，客户端不出结算画面，直接发 107
             if won == state.ENEMY and battle["info"]["continue"]:
                 battle["lost"] = True
             else:
                 ctx.put(FIGHT, None)
-            return ctx.legacy["battle_over"](battle)
+            return BF.over(ctx, battle)
 
-        return turn.Turn(battle, lambda sid: K.load(ctx.design, sid), rules or damage.load(), rng, sender(ctx), settle)
+        return turn.Turn(battle, lambda sid: K.load(ctx.design, sid), rules or damage.load(), rng, BF.sender(ctx), settle)
 
     @route("StartBattle")
     def start_battle(ctx, act, ints, strs):
@@ -236,7 +160,9 @@ def register(router, rng=None, rules=None):
             log.warning("第 %d 次续战不行：价格 %s", times, price)
             return ctx.send(C_BATTLE, u32=[[M.down["Error"]], []], s32=[[M.errno["DataNotMatch"]]], strs=[[]])
         act.again()
-        ctx.legacy["battle_again"]()
+        ctx.put(BF.RESULT, None)
+        ctx.put(BF.IN, True)
+        ctx.legacy["snapshot"]()                                   # BC 扣了，这时断线也要能接着打
         for update in updates:
             index, u32, s32, strs = currency.update_rpc(update)
             ctx.send(index, u32=u32, s32=s32, strs=strs)
@@ -245,17 +171,18 @@ def register(router, rng=None, rules=None):
     def end_reward(ctx, rpc):
         """玩家点完了结算，或者输了不续战。连续战赢了一战的，接着开下一战。"""
         if not fighting(ctx.session):
-            return ctx.legacy["battle_closed"]()
+            return BF.closed(ctx)
         if not waiting(ctx.session):                               # 重复的
             return
         ctx.send(C_BATTLE, u32=[[M.down["EndReward"]], []], s32=[[]], strs=[[]])
         ctx.state(FIGHT).pop("waiting")
-        announce(ctx)
+        BF.announce(ctx)
 
     @router.route(S_BATTLE, M.up["ForceQuitBattle"])
     def force_quit(ctx, rpc):
-        """「緊急脱出」：还在打的算输，已经分出胜负的收尾，客户端收到应答就重启。旧实现没有应答，都归这里。"""
+        """「緊急脱出」：还在打的算输，已经分出胜负的收尾，客户端收到应答就重启。"""
         battle = start.running(ctx.session)
         ctx.put(FIGHT, None)
-        ctx.legacy["battle_quit"](battle)
+        ctx.legacy["quit"]()
+        BF.force_quit(ctx, battle)
         ctx.send(C_BATTLE, u32=[[M.down["ForceQuitBattle"]], []], s32=[[]], strs=[[]])

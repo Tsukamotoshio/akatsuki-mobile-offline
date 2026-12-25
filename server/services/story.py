@@ -15,6 +15,7 @@ import json
 from ..ids import C_BACKPACK, C_ENERGY, C_QUEST, C_TRIGGER
 from ..proto import MODULES
 from . import bag as B
+from . import battle_flow as BF
 from . import currency as CUR
 from . import energy as EN
 from . import level as LV
@@ -36,6 +37,7 @@ UPDATE_STEP = MODULES["quest"].down["UpdateStep"]
 TRAINING = 33                                               # QuestType
 FINISH, ACCEPT, STEP, DROP, SKIP = 1, 2, 3, 4, 5            # QuestTriggerAtype
 PLAYER = 1                                                  # LevelType
+BATTLE_DELAY = 0.2                                          # 秒：等客户端收到触发器应答、收掉剧情再开战
 JOINS = 3                    # 触发器的 _aRoleType：3 的编进队伍（序章的クロエ）；0 和礼物盒里的（练级用的みっしぃ）只入库
 GIFTS = ("currency", "energy", "item", "giftbox", "role", "level_xp")
 
@@ -390,5 +392,5 @@ def play(ctx, ask, *args, tell=True):
     if moved or story.exp:                                  # 任务走到新的地方、升级后能接的任务变了：能去的城市重发一次
         ctx.after_send(lambda: ctx.legacy["exploration_sync"]())
     if story.battle:
-        ctx.after_send(lambda: ctx.legacy["story_battle"](story.battle))
+        ctx.after(BATTLE_DELAY, lambda later: BF.open_story(later, story.battle))
     return result

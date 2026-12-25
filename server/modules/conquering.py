@@ -1,5 +1,5 @@
 """試練の道（讨伐）：同步、编成、出击、领奖、リセット。规则和协议见 services/conquering。
-战斗归重写的战斗，桥排站位、收尾（legacy_bridge.install_kit_battles，provider kit_battle）。
+分出胜负就记账，客户端回面板之前要的消息等玩家点完结算再推。
 
 步骤：本地 docs/mobile/07-进度与实施手册.md 的 W4c-5。命令号和错误码：proto.MODULES["conquering"]（从客户端枚举生成）。
 """
@@ -7,12 +7,16 @@ import logging
 
 from ..core.clock import business_day
 from ..core.context import utf8_chunks
+from ..core.errors import GameError
 from ..ids import C_BACKPACK, C_CONQUERING, S_CONQUERING
+from ..net.rpc import Rpc
 from ..proto import MODULES
 from ..services import bag as B
+from ..services import battle_flow as BF
 from ..services import conquering as CQ
 from ..services import currency as CUR
 from ..services.battle import start as BS
+from ..services.battle import state as S
 from ..services.battle.hero import Heroes
 from ..services.craft import Crafts, craft_data
 from ..services.rewards import Rewards
@@ -37,6 +41,25 @@ def pieces(name, text, request):
 
 def _request(rpc):
     return [rpc.u64[0][0] if rpc.u64 and rpc.u64[0] else 0]
+
+
+def battle_over(ctx, booked, battle, how, reward):
+    if booked["source"] == CQ.KEY:
+        st = CQ.roll(ctx.state(CQ.KEY), business_day(ctx.clock.now()))
+        CQ.settle(st, battle, S.winner(battle))
+        ctx.put(CQ.KEY, st)
+
+
+def battle_closed(ctx, booked, result):
+    if booked["source"] == CQ.KEY:
+        st = ctx.state(CQ.KEY)
+        for u32, u64, strs in [([[D["BattleEnd"]], [0, st["stage"]]], [[0]], [[]]), *sync_messages(st)]:
+            ctx.send(C_CONQUERING, u32=u32, u64=u64, strs=strs)
+
+
+def subscribe(events):
+    events.on("battle_over", battle_over)
+    events.on("battle_closed", battle_closed)
 
 
 def register(router):
@@ -111,11 +134,8 @@ def register(router):
         ctx.put(CQ.KEY, st)
         log.info("試練の道第 %d 关，第 %d 队出击：%s，敌人 %s", stage, team, side["starters"] + side["bench"], spec["roles"])
         ctx.send(C_CONQUERING, u32=[[D["BattleStart"]], [0, stage]], u64=[_request(rpc)], strs=[[]])
-
-        def run():
-            ctx.legacy["kit_battle"](spec, side)
-            return []
-        ctx.defer(run)
+        if not BF.begin(ctx, spec, side):
+            raise GameError("开不了战", Rpc.make(C_CONQUERING, u32=[[D["BattleStart"]], [M.errno["BattleStartError"]]], u64=[_request(rpc)], strs=[[]]))
         return None, None
 
     @route("Reward", 1)

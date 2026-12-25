@@ -1,5 +1,5 @@
 """武術大会（竞技场）：同步、参加、编成、换对手、挑战、排名、战绩、报酬表。规则和存档见 services/arena。
-战斗归重写的战斗，桥排站位、收尾（legacy_bridge.install_kit_battles，provider kit_battle）。
+开成了才扣次数，分出胜负就记账，客户端回面板之前要的消息等玩家点完结算再推。
 
 上行 PlayerArenaServerCmd(cmd, 赛制, List<int>, List<string>)；下行都是 [[命令], [赛制]] + 整数 + 字符串：
   272 / 274（登录）同步 → 784 [名次（从 0 数）, 分数, 总人数, 上周名次, 上周分数, 赛制名的文本, 今天打了几场]
@@ -20,10 +20,12 @@ from ..ids import C_ARENA, C_BACKPACK, C_ENERGY, C_MAIL, S_ARENA
 from ..proto import MODULES
 from ..services import arena as AR
 from ..services import bag as B
+from ..services import battle_flow as BF
 from ..services import currency as CUR
 from ..services import energy as EN
 from ..services import mail, rival
 from ..services.battle import start as BS
+from ..services.battle import state as S
 from ..services.battle.hero import Heroes
 from ..services.craft import Crafts, craft_data
 from ..services.role_data import RoleData
@@ -31,6 +33,7 @@ from ..services.role_data import RoleData
 M = MODULES["arena"]
 D = M.down
 SAVE_KEYS = (AR.KEY,)
+DONE = "arena_done"                                              # 只在会话里：(赛制, 刚打完的一场的结算)，等玩家点完结算
 KEYS = (AR.KEY, "currencies", "mails", *B.STORE, *EN.KEYS)
 READ = ("player_lv", "orbments", "backpack_buys", "ship_bonus")
 log = logging.getLogger(__name__)
@@ -40,6 +43,40 @@ def result_messages(mode, done):
     """打完一场要推的 [(u32, s32, strs)]。"""
     out = [([[D["battle_end"]], [mode]], [[]], [[]]), ([[D["vs_end"]], [mode]], [[done["add"], 0, done["before"], 0]], [[AR.record_json(done["record"])]])]
     return out + ([([[D["arena_bonus"]], [mode]], [[done["sweep"]]], [[]])] if done["sweep"] else [])
+
+
+def finish(ctx, mode, done):
+    for u32, s32, strs in result_messages(mode, done):
+        ctx.send(C_ARENA, u32=u32, s32=s32, strs=strs)
+
+
+def battle_over(ctx, booked, battle, how, reward):
+    """分出胜负就记：分数、AP、成就和戦闘手帳。客户端回面板之前要的消息留到点完结算。"""
+    if booked["source"] != AR.KEY:
+        return
+    now, won = ctx.clock.now(), S.winner(battle)
+    work = ctx.work((AR.KEY, *EN.KEYS), read=("player_lv",))
+    st = AR.roll(work, booked["mode"], business_day(now))
+    ctx.put(DONE, (booked["mode"], AR.settle(st, booked, won)))
+    if booked["fight"]:                                            # 练习、跨了周的不算
+        if won:
+            for text in EN.grant(work, EN.Rules(ctx.design), EN.ACTION, 1, now.timestamp())[1]:
+                ctx.send(C_ENERGY, u32=[[EN.UPDATE], []], strs=[[text]])
+        rank = AR.rank(st["score"], AR.passed(st, business_day(now))) + 1 if st["joined"] else 0       # 打到一半跨了周的不看
+        ctx.emit("combat", what={"arena": 1, "arena_wins": int(won == S.PLAYER)}, rank=rank)
+        ctx.emit("count", what={"arena": 1})
+    ctx.put_work(work)
+
+
+def battle_closed(ctx, booked, result):
+    if booked["source"] == AR.KEY:
+        finish(ctx, *ctx.state(DONE))
+        ctx.put(DONE, None)
+
+
+def subscribe(events):
+    events.on("battle_over", battle_over)
+    events.on("battle_closed", battle_closed)
 
 
 class Hall:
@@ -182,7 +219,13 @@ def register(router):
         plus = sum(ctx.design.row("role", kit["role"]["id"])["_roleGroup"] in hall.plus for kit in kits)
         spec, side = AR.begin(hall.st, hall.mode, kits, hall.me(kits), sum(score for score, _ in hall.scored(kits)) // max(1, len(kits)), plus)
         log.info("武術大会 %s 开战：%s（%d）对 %s（%d）", AR.MODE_NAME[hall.mode], [rid for rid, _ in side["starters"]], spec["me"]["tbp"], spec["roles"], spec["foe"]["tbp"])
-        ctx.defer(lambda: ctx.legacy["kit_battle"](spec, side) or [])
+        if BF.begin(ctx, spec, side):                              # 开成了才扣次数或者 BC
+            ctx.legacy["snapshot"]()                               # 这时断线也要能接着打
+            for update in AR.charge(ctx.design, hall.work, hall.st, spec):
+                index, u32, s32, texts = CUR.update_rpc(update)
+                ctx.send(index, u32=u32, s32=s32, strs=texts)
+        else:                                                      # 没开成也要结束，客户端才离得开 VS 画面
+            finish(ctx, hall.mode, AR.settle(hall.st, {**spec, "fight": 0}, None))
 
     @route("ranking_board")
     def ranking(ctx, hall, ints, strs):

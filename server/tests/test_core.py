@@ -94,3 +94,36 @@ def test_work_copy_refuses_undeclared_keys_and_writes_back_only_declared_ones():
     ctx.put_work(work)
     ctx.commit()
     assert session == {"items": {"1": 3}, "role_lv": {"u": 1}, "quests": {"9": 1}, "other": 5}
+
+
+def test_a_failing_subscriber_only_loses_its_own_part(caplog):
+    from server.core.events import Events
+    events, session = Events(), {"n": 1, "list": [1]}
+    held = []
+
+    def broken(ctx):
+        held[0].append(9)
+        ctx.put("n", 5)
+        ctx.put("extra", 1)
+        ctx.send(MOD, u32=[[9], []])
+        ctx.after(1, None)
+        raise ValueError
+    events.on("login", broken)
+    events.on("login", lambda ctx: ctx.put("n", ctx.state("n") + 1))
+    timers = []
+    ctx = Ctx(None, session, events=events, timer=lambda *args: timers.append(args))
+    held.append(ctx.state("list"))
+    kept = ctx.state("n")
+    ctx.emit_each("login")
+    ctx.commit()
+    ctx.run_later()
+    assert kept == 1 and session == {"n": 2, "list": [1]} and not ctx.out and not timers and "出错" in caplog.text
+
+
+def test_what_a_failure_did_not_touch_stays_the_same_object():
+    ctx = Ctx(None, {"mine": [1]})
+    mine = ctx.state("mine")
+    ctx.attempt("", lambda: 1 / 0)
+    mine.append(2)
+    ctx.commit()
+    assert ctx.session["mine"] == [1, 2]

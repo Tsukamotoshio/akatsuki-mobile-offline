@@ -200,7 +200,7 @@ def test_drawing_finishes_the_gacha_lesson_and_looks_again_after_the_cards():
     quest_module.gacha_drawn(ctx)
     ctx.commit()
     ctx.run_later()
-    assert open_ones(s) == [] and [(seconds, key) for seconds, _, key in started] == [(quest_module.GACHA_DELAY, "gacha")]
+    assert open_ones(s) == [] and [(seconds, key) for seconds, _, key, _ in started] == [(quest_module.GACHA_DELAY, "gacha")]
     for busy in ("in_battle", "dungeon_run", "story_battle_clearing"):
         ctx = TS.ctx({**s, busy: 1})
         started[0][1](ctx)
@@ -224,4 +224,4 @@ def test_coming_to_town_looks_at_the_story_again():
             patch.setattr(exploration.CT, "city_maps", lambda design: {})
             router.dispatch(ctx, Rpc.make(S_EXPLORATION, u32=[[exploration.M.up[name]], [1]]))
     ctx.run_later()
-    assert [(seconds, fn) for seconds, fn, _ in started] == [(quest_module.TOWN_DELAY, quest_module.settle)] * 3
+    assert [(seconds, fn) for seconds, fn, *_ in started] == [(quest_module.TOWN_DELAY, quest_module.settle)] * 3

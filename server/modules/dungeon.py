@@ -1,7 +1,7 @@
 """地城（活动副本）。已接管：GET_LIST 6（6a）、进本 ENTER_DUNGEON 0、楼层建好 BEGIN_TRIGGER 22、重连的 GAME_START 18、撤退 RETREAT 7、
 离开 EXIT_DUNGEON 5（6b）、交互 INTERACT 2（敌人开战、门、出口去下一层，6c）。
-宝箱、破坏箱（6d），最后一层的出口 = 通关结算（6e，services/dungeon_result）。断线重连 RECONNECT 20（6h）。开战经桥 dungeon_battle。规则和应答格式见 services/dungeon。
-旧实现的战斗、物品进リュック都看它自己的地城键：进本、下一层、离开时经桥 dungeon_mirror 同步过去。
+宝箱、破坏箱（6d），最后一层的出口 = 通关结算（6e，services/dungeon_result）。断线重连 RECONNECT 20（6h）。规则和应答格式见 services/dungeon。
+旧实现物品进リュック看它自己的地城键：进本、下一层、离开时经桥 dungeon_mirror 同步过去。
 
 步骤：本地 docs/mobile/07-进度与实施手册.md 的 6b – 6e、6h。命令号在 sint32 桶。
 命令号：proto.MODULES["dungeon"]（从客户端枚举生成）；下行命令号是客户端的常量类 DungeonRpcReplyCmd，用到哪个写哪个。
@@ -15,6 +15,7 @@ import random
 from ..core.clock import business_day
 from ..ids import C_BACKPACK, C_DUNGEON, C_ENERGY, C_GENERAL, S_DUNGEON
 from ..proto import MODULES
+from ..services import battle_flow as BF
 from ..services import dungeon as DG
 from ..services import achievement_count as AN
 from ..services import bag as B
@@ -36,7 +37,8 @@ from ..services.strength import roles
 M = MODULES["dungeon"]
 SAVE_KEYS = (DG.RUN, DL.WATER, *DR.KEYS)
 REPLY_NEXT, REPLY_INTERACT, REPLY_REWARD, REPLY_EXIT, REPLY_LIST, REPLY_GAME_START, REPLY_BREAK_BOX, REPLY_CHECK_SKILL, REPLY_SALVAGE, REPLY_ERROR = 257, 258, 259, 261, 262, 276, 278, 289, 515, 2457
-REPLY_USE_SKILL, REPLY_REORDER = 272, 532
+REPLY_USE_SKILL, REPLY_REORDER, REMOVE_INTERACT = 272, 532, 514
+DONE, KO = "dungeon_mob_done", "dungeon_ko"                               # 会话里：打死的怪 {楼层: [uid]}、有没有人倒下过（评价看）。进出地城时桥清掉
 CHANGE_CHECKPOINT, EXPLORATION = 532, 16                                 # 通用模块的改检查点，回探索场景
 SHOW_SEPITH, SHOW_NONE, SHOW_BC = 2, 4, 5                                # 破坏箱的显示类型（BreakBoxType）
 log = logging.getLogger(__name__)
@@ -54,6 +56,40 @@ def _error(ctx, code, strs=()):
 def fighters(ctx, run):
     """这一局的 [[先发], [替补]]，每人是战斗用的 RoleData。"""
     return [roles(ctx.design, ctx.session, row) for row in DG.members(ctx.session, run)]
+
+
+def remove_mob(ctx, uid):
+    """地图上的怪不会自己消失，也不能再打。"""
+    ctx.send(C_DUNGEON, s32=[[REMOVE_INTERACT], []], strs=[["[[%s,%d,1,0]]" % (uid, DG.MOB)]])
+
+
+def open_battle(ctx, uid, spec, run):
+    """碰到敌人。不开、返回 False 的：开场出错；正在打；这只怪这一层已经打死了（客户端抹掉它之前偶尔再发一次交互），补推一次抹掉。"""
+    if ctx.state(BF.IN):
+        return False
+    if str(uid) in (ctx.state(DONE) or {}).get(run["floors"][run["floor"]], ()):
+        remove_mob(ctx, uid)
+        return False
+    return BF.begin(ctx, {**spec, "mob": uid})
+
+
+def battle_over(ctx, booked, battle, how, reward):
+    run = ctx.state(DG.RUN)
+    if RS.in_dungeon(run) and battle.get("ko"):
+        ctx.put(KO, 1)
+    if booked["source"] == "dungeon" and how == BF.WON:
+        done, floor = ctx.state(DONE) or {}, run["floors"][run["floor"]]                  # 按楼层分开：uid 只在一层里不重复
+        ctx.put(DONE, {**done, floor: [*done.get(floor, ()), str(booked["mob"])]})
+
+
+def battle_closed(ctx, booked, result):
+    if booked["source"] == "dungeon" and result["how"] == BF.WON:
+        ctx.after(BF.BACK, lambda later: remove_mob(later, booked["mob"]))
+
+
+def subscribe(events):
+    events.on("battle_over", battle_over)
+    events.on("battle_closed", battle_closed)
 
 
 def register(router, rng=None):
@@ -95,7 +131,7 @@ def register(router, rng=None):
             return ctx.send(C_GENERAL, u32=[[CHANGE_CHECKPOINT], [EXPLORATION]], strs=[[]])        # 客户端固定要弹一个字符串数组
         battle = ctx.legacy["resume_load"](run)
         log.info("地城重连：副本 %s / %s，第 %s 层%s", run["instance"], run["section"], run["floor"] + 1, "，战斗中" if battle else "")
-        done = (ctx.state("dungeon_mob_done") or {}).get(run["floors"][run["floor"]]) or ()
+        done = (ctx.state(DONE) or {}).get(run["floors"][run["floor"]]) or ()
         team = DG.team_rows(ctx.design, run, fighters(ctx, run))
         ctx.send(C_DUNGEON, s32=[[DG.REPLY_ENTER], [run["instance"], 1, 0]],
                  strs=[DG.reconnect_strings(DG.floors(), run, team, ctx.legacy["team_condition"](), done)])
@@ -161,7 +197,7 @@ def register(router, rng=None):
         if how == "battle":
             sid = DG.find(data, run, uid, kind)[2]
             spec = DB.spec(ctx.design, sid, uid, DB.rules(), data.get("groups") or {}, DG.BATTLE_SCENE)
-            if spec and ctx.legacy["dungeon_battle"](uid, dict(spec, source="dungeon", cp=ctx.design.row("dgn_section_info", run["section"])["_defalutCP"])):
+            if spec and open_battle(ctx, uid, dict(spec, source="dungeon", cp=ctx.design.row("dgn_section_info", run["section"])["_defalutCP"]), run):
                 log.info("地城开战：%s，敌人组 %s → %s（Lv%s）", uid, sid, spec["roles"], spec["lv"])
                 return ctx.send(C_DUNGEON, s32=[[REPLY_INTERACT], DG.interact_reply(uid, kind, True)], strs=[[]])
             log.info("地城开不了战：%s（敌人组 %s 配不出敌人，或者正在战斗）", uid, sid)
@@ -265,7 +301,7 @@ def register(router, rng=None):
         return True
 
     def looted(ctx, run):
-        """这一局到手的：地图上的（记在 run 里）加上战斗的（旧实现记的）。"""
+        """这一局到手的：记在 run 里的，加上旧实现记的。"""
         got, fought = run.get("loot") or {}, ctx.state("dungeon_loot") or {}
         return DR.add(DR.add({}, {"currency": got.get("currency"), "items": got.get("items")}),
                       {"currency": fought.get("currency"), "items": fought.get("item"), "roles": fought.get("role")})
@@ -279,8 +315,8 @@ def register(router, rng=None):
         section = run["section"]
         section_row = ctx.design.row("dgn_section_info", section) or {}
         configured = DR.rules()
-        counts = DR.tally(data, run, ctx.state("dungeon_mob_done"))
-        ko = bool(ctx.state("dungeon_ko"))
+        counts = DR.tally(data, run, ctx.state(DONE))
+        ko = bool(ctx.state(KO))
         letter = DR.rank(configured, counts, ko)
         first_s = DR.record(work, section, letter, day)
         rewards = Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop"))

@@ -40,7 +40,7 @@ TABLES = {
         row(8, _quest=10), row(9, _cTrigger=900), row(10, _ap=0, _consumItem=KEY), row(11, _ap=50),
         row(12, _book=2, _weekday="6", _dateStart="202611200600", _dateEnd="202611210559"))},
     "quest": {10: {"_id": 10, "_stepCount": 1, "_triggerOnQualify": 0, "_triggerOnBrowse": 0, "_triggerOnReward": 0, "_stepTriggersOnCheck": [0] * 20}},
-    "trigger": {900: {**ITEMS_OFF, "_cItemEnabled": True, "_cItem1Id": KEY, "_cItem1Cmp": 1, "_cItem1Val": 1, "_id": 900}},
+    "trigger": {900: {**ITEMS_OFF, "_aAvgEnabled": False, "_cItemEnabled": True, "_cItem1Id": KEY, "_cItem1Cmp": 1, "_cItem1Val": 1, "_id": 900}},
     "energy": {t: {"_energyDefault": d, "_energyCapDefault": c, "_energyAutoFillType": 0, "_energyAutoFillParam": p}
                for t, (d, c, p) in {1: (40, 40, "360"), 16: (8, 8, "3600"), 17: (3, 3, "3600"), 256: (3, 3, "21600"), 4096: (10, 10, "900")}.items()},
     "item": {KEY: {"_class": 2, "_setting": 14, "_storage_stack": 99}, TE.RUSH_ITEM: {"_class": 2, "_setting": 14, "_storage_stack": 999}},
@@ -78,10 +78,10 @@ def no_historic(monkeypatch):
     monkeypatch.setattr(TE, "HISTORIC_BEFORE", "000101010000")
 
 
-def call(session, rid=7, enter=lambda: None):
+def call(session, rid=7):
     router = Router()
     N.register(router)
-    ctx = Ctx(FixedClock(NOW), session, design=D, legacy={"training_enter": enter})
+    ctx = Ctx(FixedClock(NOW), session, design=D)
     return router.dispatch(ctx, Rpc.make(S_TRAINING_EVENT, u32=[[1]], u64=[[rid]]))
 
 
@@ -92,12 +92,11 @@ def test_sync_route_replies_with_the_request_id_the_server_time_and_the_five_dic
     assert json.loads(out.strs[0][0]) == {"hidden": {}, "reward": {"5": 1}, "reset": {}, "entrance": {"6": 3}, "purchase": {}}
 
 
-def test_sync_route_lets_the_old_code_settle_first_and_sees_what_it_changed():
-    def enter():
-        s["qb_entrance"] = {}                      # 旧代码每日复位直接改会话状态；应答要是复位之后的
-    s = {"qb_entrance": {"6": 3}}
-    [out] = call(s, enter=enter)
-    assert json.loads(out.strs[0][0])["entrance"] == {}
+def test_a_new_day_resets_only_the_stages_with_a_limit():
+    s = {"qb_entrance": {"5": 2, "1": 3, "99999": 4}}
+    N.new_day(ctx := Ctx(FixedClock(NOW), s, design=D), "2026-11-20", "2026-11-19")
+    ctx.commit()
+    assert s["qb_entrance"] == {"1": 3, "99999": 4} and not ctx.out
 
 
 def test_sync_execute_and_rush_are_the_taken_over_routes():
@@ -173,23 +172,33 @@ def test_enter_refuses_without_enough_ap_or_the_item_and_takes_one_item():
     assert r["changes"] and s["items"][str(KEY)]["a"] == 1
 
 
-def execute(session, te, calls=None):
+def execute(session, te, calls=None, opens=True):
+    """calls：按顺序记下剧情引擎做的事、开的战斗；应答的位置记 "reply"。"""
     router = Router()
     N.register(router)
     calls = calls if calls is not None else []
-    legacy = {"training_enter": lambda: calls.append("enter"),
-              "training_prepare": lambda t: calls.append(("prepare", t)), "training_run": lambda t: calls.append(("run", t))}
-    ctx = Ctx(FixedClock(NOW), session, design=D, legacy=legacy)
-    return router.dispatch(ctx, Rpc.make(S_TRAINING_EVENT, u32=[[2], [te]], u64=[[9]]))
+    ctx = Ctx(FixedClock(NOW), session, design=D)
+    send = ctx.send
+
+    def reply(index, **buckets):
+        if index == C_TRAINING_EVENT:
+            calls.append("reply")
+        send(index, **buckets)
+    ctx.send = reply
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(N.ST, "play", lambda ctx, ask, *args: calls.append((ask, *args)))
+        patch.setattr(N.BF, "begin", lambda ctx, spec: calls.append(("battle", spec)) or opens)
+        patch.setattr(N.TE, "battle_spec", lambda design, row: row["_id"])
+        return router.dispatch(ctx, Rpc.make(S_TRAINING_EVENT, u32=[[2], [te]], u64=[[9]]))
 
 
-def test_execute_updates_ap_then_replies_zero_and_the_stage_and_runs_the_old_code_around_it():
+def test_execute_updates_ap_then_replies_and_opens_the_battle():
     s = stage_state()
     calls = []
     out = execute(s, 1, calls)
     assert [o.index for o in out] == [C_ENERGY, C_TRAINING_EVENT]
     assert out[1].u32 == ((18,), (0, 1, 1, 0)) and out[1].u64 == ((9,),)             # [错误码, 关卡, 今天的进入次数, 通关标记]
-    assert calls == ["enter", ("prepare", 1), ("run", 1)] and s["qb_entrance"] == {"1": 1}
+    assert calls == ["reply", ("battle", 1)] and s["qb_entrance"] == {"1": 1}
     assert EN.get(s, EN.Rules(D), EN.ACTION, NOW_TS) == 35
 
 
@@ -199,17 +208,17 @@ def test_execute_with_an_entry_item_replies_and_pushes_the_backpack_change_throu
     out = execute(s, 10, calls)
     assert [o.index for o in out] == [C_BACKPACK, C_TRAINING_EVENT]            # AP 为 0 的关没有 AP 更新
     assert out[1].u32 == ((18,), (0, 10, 1, 0)) and s["items"][str(KEY)]["a"] == 1 and s["qb_entrance"] == {"10": 1}
-    assert calls == ["enter", ("prepare", 10), ("run", 10)]
+    assert calls == ["reply", ("battle", 10)]
 
 
-def test_the_old_code_is_only_started_after_everything_that_can_fail_has_worked(monkeypatch):
+def test_a_route_that_fails_starts_and_changes_nothing(monkeypatch):
     def broken(*args):
         raise RuntimeError("拼背包推送出错")
     monkeypatch.setattr(N.B, "change_rpcs", broken)
     s = stage_state(items={str(KEY): {"slot": 1, "a": 2}})
     calls = []
     assert execute(s, 10, calls) == []                                          # 路由出错：不应答、不提交
-    assert calls == ["enter"] and s["items"][str(KEY)]["a"] == 2 and "qb_entrance" not in s
+    assert calls == [] and s["items"][str(KEY)]["a"] == 2 and "qb_entrance" not in s
 
 
 def test_execute_failure_replies_the_error_changes_nothing_and_starts_nothing():
@@ -217,103 +226,84 @@ def test_execute_failure_replies_the_error_changes_nothing_and_starts_nothing():
     calls = []
     out = execute(s, 2, calls)                                                  # 前置关卡没通关
     assert [o.u32 for o in out] == [((18,), (18,))] and out[0].u64 == ((9,),)
-    assert calls == ["enter"] and "qb_entrance" not in s and not s["energies"]
+    assert calls == ["reply"] and "qb_entrance" not in s and not s["energies"]
     assert [o.u32 for o in execute(stage_state(), 11)] == [((18,), (18,))]      # AP 不够
 
 
-def fake_modules(monkeypatch, original):
-    import types
-    gifts = []
-    persisted = []
-    logs, old_rush = [], []
-    monkeypatch.setitem(sys.modules, "training", types.SimpleNamespace(
-        after_battle=original, _grant_stage_rewards=lambda conn, srow: old_rush.append(srow["_id"]), _log=logs.append,
-        stage=lambda tid: {"_id": int(tid), "old": 1} if int(tid) in (1003, 35) else None))
-    monkeypatch.setitem(sys.modules, "quests", types.SimpleNamespace(persist=lambda conn: persisted.append(1)))
-    monkeypatch.setitem(sys.modules, "rewards", types.SimpleNamespace(
-        result_summary=lambda res: "摘要", grant_result=lambda conn, res, tag="": gifts.append((res, tag))))
-    return gifts, persisted, old_rush
+def test_a_battle_that_does_not_open_costs_nothing_and_a_second_tap_is_refused():
+    s = stage_state()
+    assert [o.u32 for o in execute(s, 1, opens=False)] == [((18,), (18,))] and "qb_entrance" not in s and not s["energies"]
+    execute(s, 1)
+    calls, s["in_battle"] = [], True
+    assert [o.u32 for o in execute(s, 1, calls)] == [((18,), (18,))] and calls == ["reply"] and s["qb_entrance"] == {"1": 1}
 
 
-class Conn:
-    def __init__(self, state):
-        self.state, self.counted = state, []
-
-    def count(self, what):
-        self.counted.append({event: n for event, n in what.items() if n})
-
-
-def finish(conn, tid):
-    """旧收尾：匹配上进行中的那一关才有返回，匹配上会把 quickbattle 清掉。"""
-    qb = conn.state.get("quickbattle")
-    if not qb or int(qb.get("trigger") or 0) != tid:
-        return []
-    conn.state.pop("quickbattle")
-    return [(1, 2)]
+def win(monkeypatch, s, te):
+    """打赢这一关。返回 (给了的, 达成的成就, 结算画面的奖励, 计数)。"""
+    given, stars, counted = [], [], Counted()
+    monkeypatch.setattr(N, "give", lambda ctx, got: given.append(got))
+    monkeypatch.setattr(N.AN, "achieve", lambda ctx, ids: stars.extend(ids))
+    ctx, reward = Ctx(FixedClock(NOW), s, design=D, events=counted), {"items": {}, "sepiths": {"16": 1}}
+    for how in ("lost", "won"):
+        N.battle_over(ctx, {"source": "training", "te": te}, {}, how, reward)
+    ctx.commit()
+    assert C_LEVEL not in [m.index for m in ctx.out]                                         # 等级等点完结算再推
+    [got] = given
+    return got, stars, reward, counted
 
 
-def test_bridge_hook_marks_the_stage_cleared_when_the_old_finish_matched_and_gives_the_first_clear_gift_only_to_quest_less_stages(monkeypatch):
-    from server import legacy_bridge as LB
-    TABLES["training_event"][21] = row(21, _clearGift=3001)                          # 没有任务、没有触发器的战斗关
-    TABLES["training_event"][22] = row(22, _quest=10, _clearGift=3002)               # 有任务的关：初回奖励归任务的报酬触发器
-    TABLES["giftbox"] = {3001: {"_typeData": [1], "_pidData": [16], "_amountData": [7], "_id": 3001}}     # 手游的关卡礼盒只在设计表里
-    TABLES["itemdrop"] = {}
-    gifts, persisted, _ = fake_modules(monkeypatch, finish)
-    LB.install_training(D)
-    import training
-    conn = Conn({"quickbattle": {"te": 21, "trigger": 0}})
-    assert training.after_battle(conn, 5) == [] and "training_cleared" not in conn.state     # 别的战斗：不记
-    assert training.after_battle(conn, 0) == [(1, 2)] and conn.state["training_cleared"] == {"21": 1} and conn.counted == [{"explore": 1}]
-    assert [(g[0]["currency"], g[1]) for g in gifts] == [({16: 7}, "训练初回通关")] and persisted == [1]                   # 触发器是 0 也记；第一次发初回奖励
-    conn.state["quickbattle"] = {"te": 21, "trigger": 0}
-    training.after_battle(conn, 0)
-    assert len(gifts) == 1                                                                   # 打第二次：已通关，不再发初回奖励
-    conn2 = Conn({"quickbattle": {"te": 22, "trigger": 0}})
-    training.after_battle(conn2, 0)
-    assert len(gifts) == 1 and conn2.state["training_cleared"] == {"22": 1}                  # 有任务的关不在这里发
+def test_winning_a_stage_gives_its_gift_every_time_and_the_first_clear_gift_once(monkeypatch):
+    TABLES["training_event"][21] = row(21, _rushGift=3003, _clearGift=3001, _rewardExp=30, _stageAchv=[5, 0, 6])
+    TABLES["giftbox"] = {3001: {"_typeData": [1], "_pidData": [16], "_amountData": [7], "_id": 3001}, 3003: {"_typeData": [1, 2, 3], "_pidData": [16, KEY, 77], "_amountData": [9, 2, 1], "_id": 3003}}
+    TABLES["itemdrop"], s = {}, {}
+    got, stars, reward, counted = win(monkeypatch, s, 21)
+    assert got == {"currency": {16: 16}, "items": {KEY: 2}, "roles": {77: 1}} and stars == [5, 6] and counted == [{"explore": 1}]
+    assert reward == {"items": {str(KEY): 2}, "sepiths": {"16": 17}} and s["training_cleared"] == {"21": 1} and s["player_xp"] == 30
+    assert win(monkeypatch, s, 21)[0]["currency"] == {16: 9} and not s.get(TE.PENDING)
 
 
-def test_a_failing_first_clear_gift_still_marks_the_stage_cleared_so_a_replay_cannot_give_it_twice(monkeypatch):
-    from server import legacy_bridge as LB
-    TABLES["training_event"][36] = row(36, _clearGift=3001)
-    TABLES["giftbox"] = {3001: {"_typeData": [1], "_pidData": [16], "_amountData": [7], "_id": 3001}}
-    TABLES["itemdrop"] = {}
-    _, persisted, _ = fake_modules(monkeypatch, finish)
-
-    def broken(conn, res, tag=""):
-        raise RuntimeError("发奖出错")
-    sys.modules["rewards"].grant_result = broken
-    LB.install_training(D)
-    import training
-    conn = Conn({"quickbattle": {"te": 36, "trigger": 0}})
-    assert training.after_battle(conn, 0) == [(1, 2)]                                        # 异常不外冒（外层会静默吞掉，后面的结算就没了）
-    assert conn.state["training_cleared"] == {"36": 1} and persisted == [1]
+def test_the_quest_of_a_stage_is_finished_when_the_panel_opens_again(monkeypatch):
+    TABLES["training_event"][22] = row(22, _quest=11, _clearGift=3002)                       # 初回奖励归任务的报酬触发器
+    TABLES["quest"][11] = {**TABLES["quest"][10], "_id": 11, "_stepTriggersOnCheck": [70] + [0] * 19}
+    s, asked = {}, []
+    assert win(monkeypatch, s, 22)[0]["currency"] == {} and s[TE.PENDING] == {"quest": 11} and s["training_cleared"] == {"22": 1}
+    monkeypatch.setattr(N.ST, "play", lambda ctx, *args: asked.append(args))
+    call(s)
+    call(s)
+    assert asked == [("server_trigger", 70)] and s[TE.PENDING] is None
+    s["quests"] = {"11": {"status": 4}}
+    win(monkeypatch, s, 22)
+    assert not s[TE.PENDING]                                                                 # 任务早就做完了的，重打没有事
 
 
-def test_bridge_grants_the_rush_gift_from_the_design_table_and_falls_back_to_the_old_one(monkeypatch):
-    from server import legacy_bridge as LB
-    TABLES["giftbox"] = {3003: {"_typeData": [1], "_pidData": [16], "_amountData": [9], "_id": 3003}}
-    TABLES["itemdrop"] = {}
-    gifts, _, old_rush = fake_modules(monkeypatch, finish)
-    LB.install_training(D)
-    import training
-    training._grant_stage_rewards(Conn({}), row(31, _rushGift=3003))
-    assert [(g[0]["currency"], g[1]) for g in gifts] == [({16: 9}, "训练礼盒3003")] and old_rush == []
-    training._grant_stage_rewards(Conn({}), {"_id": 32, "_rushGift": 9999})                  # 设计表里没有：交给旧实现（它还有 _rewardType 数组可退）
-    training._grant_stage_rewards(Conn({}), {"_id": 33, "_rushGift": 0})
-    assert len(gifts) == 1 and old_rush == [32, 33]
+def test_a_win_saved_by_the_old_server_still_gives_its_gift(monkeypatch):
+    TABLES["training_event"][31] = row(31, _rushGift=3003)
+    TABLES["giftbox"], TABLES["itemdrop"] = {3003: {"_typeData": [1], "_pidData": [16], "_amountData": [9], "_id": 3003}}, {}
+    given = []
+    monkeypatch.setattr(N, "give", lambda ctx, got: given.append(got["currency"]))
+    s = {TE.PENDING: {"te": 31, "quest": 0, "check": 0}}
+    call(s)
+    call(s)
+    assert given == [{16: 9}]
 
 
-def test_bridge_falls_back_to_the_design_table_for_stages_the_old_table_lacks(monkeypatch):
-    from server import legacy_bridge as LB
-    TABLES["training_event"][34] = row(34, _rewardExp=100)
-    fake_modules(monkeypatch, finish)
-    LB.install_training(D)
-    import training
-    TABLES["training_event"][35] = row(35, _rewardExp=7)
-    assert training.stage(1003) == {"_id": 1003, "old": 1}                                   # 设计表没有、旧表有：用旧表
-    assert training.stage("34")["_rewardExp"] == 100 and training.stage(99999) is None       # 旧表没有：用设计表；都没有还是 None
-    assert training.stage(35)["_rewardExp"] == 7 and "old" not in training.stage(35)         # 两边都有：设计表优先（旧表是 PC 版的，同号可能不同）
+def test_a_failing_finish_keeps_the_panel_working_and_is_tried_again(monkeypatch):
+    TABLES["quest"][11] = {**TABLES["quest"][10], "_id": 11, "_stepTriggersOnCheck": [70] + [0] * 19}
+    monkeypatch.setattr(N.ST, "play", lambda *args: 1 / 0)
+    s = {TE.PENDING: {"quest": 11}}
+    assert len(call(s)) == 1 and s[TE.PENDING] == {"quest": 11}
+
+
+def test_lessons_play_their_story_and_other_quest_stages_just_finish():
+    blank = {"_aAvgEnabled": True, "_aQuestId": 0, "_cQuestId": 0, "_cQuestEnabled": False, "_cQuestStatus": 0, "_aQuestEnabled": False, "_aQuestAtype": 0}
+    TABLES["trigger"].update({801: {**blank, "_aAvgEnabled": False, "_aQuestId": 12}, 802: {**blank, "_cQuestId": 12, "_cQuestEnabled": True, "_cQuestStatus": 4},
+                              803: {**blank, "_aQuestId": 12, "_aQuestEnabled": True, "_aQuestAtype": 1}})
+    TABLES["quest"].update({q: {**TABLES["quest"][10], "_id": q} for q in (12, 13)})
+    TABLES["training_event"].update({27: row(27, _type=0, _quest=12), 28: row(28, _type=2, _quest=13)})
+    for te, quest, again, asked in ((27, 12, False, [("server_trigger", 803)]), (27, 12, True, [("server_trigger", 802)]), (28, 13, False, [("force_finish", 13)]), (28, 13, True, [])):
+        calls = []
+        execute(stage_state(**({"quests": {str(quest): {"status": 4}}} if again else {})), te, calls)
+        assert calls == [("force_accept", quest), "reply", *asked]
 
 
 def test_chest_stage_gives_rush_gift_each_time_and_clear_gift_the_first_time_and_marks_cleared():
@@ -332,15 +322,6 @@ def test_chest_stage_gives_rush_gift_each_time_and_clear_gift_the_first_time_and
     assert TE.open_chest(D, stage_state(), 24, rw)["got"] == {"currency": {}, "items": {}}   # 没有奖励的宝箱也算通关
 
 
-def test_execute_on_a_chest_stage_that_has_a_quest_goes_through_the_old_code_like_a_battle_stage():
-    TABLES["training_event"][26] = row(26, _type=2, _quest=10, _ap=0)
-    s = stage_state()
-    calls = []
-    out = execute(s, 26, calls)
-    assert out[-1].u32 == ((18,), (0, 26, 1, 0))                                             # 通关标记 0：任务由旧代码接、完成
-    assert calls == ["enter", ("prepare", 26), ("run", 26)] and "training_cleared" not in s
-
-
 def test_execute_on_a_chest_stage_replies_cleared_and_never_starts_the_old_battle_code():
     TABLES["giftbox"] = {5003: {"_typeData": [1], "_pidData": [16], "_amountData": [50], "_id": 5003}}
     TABLES["itemdrop"] = {}
@@ -349,7 +330,7 @@ def test_execute_on_a_chest_stage_replies_cleared_and_never_starts_the_old_battl
     calls = []
     out = execute(s, 25, calls)
     assert [o.u32[0] for o in out] == [(513,), (18,)] and out[-1].u32 == ((18,), (0, 25, 1, 1))      # 货币更新、应答 [0, 关卡, 次数, 通关标记 1]
-    assert calls == ["enter"] and s["training_cleared"] == {"25": 1} and s["currencies"]["16"] == [50, 0]
+    assert calls == ["reply"] and s["training_cleared"] == {"25": 1} and s["currencies"]["16"] == [50, 0]
 
 
 def test_execute_on_a_story_stage_without_a_quest_clears_it_and_opens_the_next_stage():
@@ -361,7 +342,7 @@ def test_execute_on_a_story_stage_without_a_quest_clears_it_and_opens_the_next_s
         TE.startable(D, s, 28, NOW_TS)
     calls = []
     assert execute(s, 27, calls)[-1].u32 == ((18,), (0, 27, 1, 1))                           # 剧情由客户端自己放
-    assert calls == ["enter"] and s["training_cleared"] == {"27": 1} and s["currencies"]["16"] == [30, 0]
+    assert calls == ["reply"] and s["training_cleared"] == {"27": 1} and s["currencies"]["16"] == [30, 0]
     TE.startable(D, s, 28, NOW_TS)
     assert execute(s, 27, calls)[-1].u32 == ((18,), (0, 27, 2, 1)) and s["currencies"]["16"] == [30, 0]      # 重看不再给
 
@@ -430,9 +411,8 @@ def rush_route(session, te, times, calls=None):
     router = Router()
     N.register(router)
     calls = calls if calls is not None else []
-    legacy = {"training_enter": lambda: calls.append("enter")}
     counted = Counted()
-    ctx = Ctx(FixedClock(NOW), session, design=D, legacy=legacy, events=counted)
+    ctx = Ctx(FixedClock(NOW), session, design=D, events=counted)
     ctx.defer(lambda: calls.extend(counted) or [])
     return router.dispatch(ctx, Rpc.make(S_TRAINING_EVENT, u32=[[4], [te, times]], u64=[[9]]))
 
@@ -443,7 +423,7 @@ def test_rush_route_replies_the_five_ints_and_the_gift_json_adds_the_exp():
     out = rush_route(s, 40, 2, calls)
     assert [o.index for o in out][-2:] == [C_TRAINING_EVENT, C_LEVEL] and out[-2].u32 == ((20,), (0, 40, 100, 3, 0)) and out[-2].u64 == ((9,),)
     assert json.loads(out[-2].strs[0][0]) == {"currency": {"16": 200}, "item": {}, "role": {}}      # 三个键都要有，客户端的报告界面不认缺键
-    assert calls == ["enter", {"rush": 2, "explore": 2}] and s["player_xp"] == 100 and s["qb_entrance"] == {"40": 3}
+    assert calls == [{"rush": 2, "explore": 2}] and s["player_xp"] == 100 and s["qb_entrance"] == {"40": 3}
 
 
 def test_rush_route_replies_the_error_and_changes_nothing_when_refused():
@@ -451,7 +431,7 @@ def test_rush_route_replies_the_error_and_changes_nothing_when_refused():
     calls = []
     out = rush_route(s, 40, 1, calls)
     assert [o.u32 for o in out] == [((20,), (20,))] and out[0].u64 == ((9,),)
-    assert calls == ["enter"] and s["qb_entrance"] == {"40": 1} and s["items"][str(TE.RUSH_ITEM)]["a"] == 5
+    assert calls == [] and s["qb_entrance"] == {"40": 1} and s["items"][str(TE.RUSH_ITEM)]["a"] == 5
 
 
 # ---- T5：历史关卡（日期窗已过的活动关卡、大乱闘）靠 hidden 开关 ----
@@ -558,7 +538,7 @@ def test_sync_remembers_what_it_sent_and_new_day_pushes_only_the_difference(hist
     from server.core.events import Events
     router = Router()
     N.register(router)
-    ctx = Ctx(FixedClock(NOW), {}, design=historic, legacy={"training_enter": lambda: None})
+    ctx = Ctx(FixedClock(NOW), {}, design=historic)
     [reply] = router.dispatch(ctx, Rpc.make(S_TRAINING_EVENT, u32=[[1]], u64=[[7]]))
     assert {"10", "11", "12"} <= set(json.loads(reply.strs[0][0])["hidden"])
     ctx.commit()
@@ -585,23 +565,14 @@ def test_new_day_before_the_session_has_synced_pushes_nothing(historic):
 
 
 def test_a_stage_battle_takes_its_lineup_from_the_stage_file(monkeypatch):
-    import types
-    from server import legacy_bridge as LB
-    ran = []
-    for name in ("design", "quests", "training"):
-        monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(trigger=lambda tid: {"_aBattleMobGroup": 71, "_aBattleScene": 118} if tid else None))
-    monkeypatch.setattr(LB.FIN, "begin", lambda conn, spec: ran.append(spec))
-    monkeypatch.setattr(LB.DB, "rules", lambda path: {"70": {"enemies": [[5, 2]], "lv": 9}, "71": {"enemies": [[5, 1]], "lv": 3}} if path == LB.DB.STAGES else {})
-    TABLES["training_event"].update({41: row(41, _type=1, _action=70, _newDesc=5), 42: row(42, _type=1, _trigger=900, _action=0, _newDesc=0)})
+    monkeypatch.setattr(TE.DB, "rules", lambda path: {"70": {"enemies": [[5, 2]], "lv": 9}, "71": {"enemies": [[5, 1]], "lv": 3}} if path == TE.DB.STAGES else {})
+    TABLES["training_event"].update({41: row(41, _type=1, _action=70, _newDesc=5), 42: row(42, _type=1, _trigger=901, _action=0, _newDesc=0)})
+    TABLES["trigger"][901] = {"_aBattleMobGroup": 71, "_aBattleScene": 118}
     TABLES["text_jp"] = {5: {"_text": "※このバトルはBCで復活できません"}}
     TABLES["role"], TABLES["mob_group"] = {5: {"_spd": 10, "_hp": 30, "_commonAtk": 6}}, {70: {"_mobClass": 2, "_deployment": 3, "_nextMobGroup": 71}, 71: {"_deployment": 0, "_combatState": 3}}
-    conn = LB.LegacyConn.__new__(LB.LegacyConn)
-    conn.state, conn.design = {}, D
-    conn._training_run(41)
-    conn._training_run(42)
-    plain, triggered = ran
+    plain, triggered = (TE.battle_spec(D, D.row("training_event", te)) for te in (41, 42))
     assert (plain["roles"], plain["uids"], plain["lv"], plain["group"], plain["cls"], plain["scene"]) == ([5, 5], ["stage-41", "stage-41-1"], 9, 70, 2, 1)
-    assert plain["source"] == "training" and plain["trigger_id"] == 0
-    assert (triggered["group"], triggered["scene"], triggered["trigger_id"]) == (71, 118, 900)
+    assert (plain["source"], plain["te"], plain["trigger_id"]) == ("training", 41, 0)
+    assert (triggered["group"], triggered["scene"], triggered["trigger_id"]) == (71, 118, 901)
     assert [one["group"] for one in plain["next"]] == [71] and triggered["next"] == [] and (plain["continue"], triggered["continue"]) == (False, True)
     assert (plain["deployment"], triggered["deployment"]) == (3, 1)

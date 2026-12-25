@@ -6,6 +6,7 @@ import random
 import sys
 from collections import Counter
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -15,6 +16,7 @@ from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_BACKPACK, C_BATTLE, C_CURRENCY, C_STATUS, S_BATTLE              # noqa: E402
 from server.modules import battle as module                        # noqa: E402
 from server.net.rpc import Rpc, encode_rpcs                                     # noqa: E402
+from server.services import battle_flow as BF                      # noqa: E402
 from server.services import resume as RS                           # noqa: E402
 from server.services.battle import ai                             # noqa: E402
 from server.services.battle import damage as D                     # noqa: E402
@@ -189,7 +191,14 @@ class World:
     def fight(self):
         return self.session[module.FIGHT]
 
-    def _settle(self, battle):
+    def emit(self, name, ctx, what, seen=()):
+        self.counts.update({key: n for key, n in what.items() if n})
+        self.seen.extend(seen)
+
+    def subscribers(self, name):
+        return [lambda ctx, **data: self.emit(name, ctx, **data)]
+
+    def _settle(self, ctx, battle):
         won = S.winner(battle)                                     # 撤退了是 None
         self.over.append(won)
         return ["true", "{}", "[]"] if won == S.PLAYER else ["false", "{}", "[]"]
@@ -204,8 +213,9 @@ class World:
             assert self.over and cmd == 115
             return []
         before = {o: (u["pos"], u["attrs"][11]) for o, u in (self.fight or {"units": {}})["units"].items()}
-        shut = []
-        out = self.router.dispatch(Ctx(None, self.session, design=Design(), legacy={"battle_over": self._settle, "battle_count": lambda counts, seen: (self.counts.update(counts), self.seen.extend(seen)), "battle_again": lambda: self.agains.append(1), "battle_closed": lambda: self.over and shut.append((209, [], [])), "battle_quit": self.quit.append}), rpc)
+        closed = lambda ctx: self.over and ctx.send(C_BATTLE, u32=[[209], []], s32=[[]], strs=[[]])
+        with patch.multiple(BF, over=self._settle, closed=closed, force_quit=lambda ctx, battle: self.quit.append(battle)):
+            out = self.router.dispatch(Ctx(None, self.session, design=Design(), events=self, legacy={"snapshot": lambda: self.agains.append(1), "quit": lambda: None}), rpc)
         encode_rpcs(out)                                               # 参数放错位置的，编码时才报错
         self.pushed += [m for m in out if m.index == C_BACKPACK]
         self.money = [m for m in out if m.index == C_CURRENCY]
@@ -213,7 +223,7 @@ class World:
         assert all(m.index == (C_STATUS if 512 <= m.u32[0][0] <= 516 else C_BATTLE) for m in out)
         shown = [json.loads(m.strs[0][0], parse_float=lambda text: pytest.fail("225 里有小数 " + text)) for m in out if m.u32[0][0] == 225]
         self._check_cells(before, {int(o) for infos in shown for info in infos for o, a in info["attackees_info"].items() if "new_position" in a})
-        return shut + [(m.u32[0][0], m.s32[0] if m.s32 else m.u32[1], m.strs[0]) for m in out]
+        return [(m.u32[0][0], m.s32[0] if m.s32 else m.u32[1], m.strs[0]) for m in out]
 
     def _check_cells(self, before, pushed):
         if not self.fight or self.fight.get("waiting"):
@@ -483,9 +493,9 @@ def test_a_winning_item_does_not_undo_the_rewards():
         u["hp"] = 0
     settle = world._settle
 
-    def reward(battle):
-        world.session["items"]["900"] = {"a": 1, "slot": 900, "bp": 3}
-        return settle(battle)
+    def reward(ctx, battle):
+        ctx.state("items")["900"] = {"a": 1, "slot": 900, "bp": 3}
+        return settle(ctx, battle)
 
     world._settle = reward
     world(106, [100, 500], [json.dumps([me["order"] + 1])] * 2 + ['{"x": 1, "y": 1}'])
@@ -625,7 +635,7 @@ def test_what_happened_is_counted():
             won += 1
             assert world.counts["kill"] >= foes
         total.update(world.counts)
-    assert won and all(total[key] for key in ("arts", "ko", "counter"))
+    assert won and all(total[key] for key in ("arts", "ko", "evade"))
     world, me = ready_world()
     foe = next(u for u in world.fight["units"].values() if u["side"] == S.ENEMY)
     use(world, me, 504, target=foe)
@@ -653,15 +663,6 @@ def test_breaking_an_enemy_cast_and_curing_are_counted():
         unit.update(cp=200, hp=unit["attrs"][S.MAX_HP])
         act._strike(unit, [], act.skill(SCRAFT), unit["pos"], unit["pos"])
     assert act.tally["scraft"] == 1                                # 敌人放的不算
-
-
-def test_counts_reach_the_combat_record(monkeypatch):
-    from server.legacy_bridge import LegacyConn
-    conn, book = LegacyConn.__new__(LegacyConn), []
-    conn.state = {}
-    monkeypatch.setitem(sys.modules, "battlestats", SimpleNamespace(bump=lambda c, key, n: book.append((key, n)), watch_role=lambda c, role: book.append(role)))
-    conn._battle_count({"scraft": 1, "sbreak": 1, "arts": 1, "kill": 3, "ko": 2, "dispel": 1, "cure": 1, "counter": 2}, [100113])
-    assert book == [("sbreak", 1), ("evade", 2), ("disarm", 1), 100113] and conn.state == {}
 
 
 # ---- 格子 ----
@@ -721,7 +722,7 @@ def test_winning_a_wave_opens_the_next_one_with_what_is_left(monkeypatch):
         world.fight["info"].update(now_wave=1, max_wave=2, has_next=True)
         world.fight.update(waves=["甲", "乙"], slots=[1, 2])
         second.fight["info"].update(now_wave=2, max_wave=2)
-        monkeypatch.setattr(module, "prepare", lambda ctx, *args: asked.append(args) or second.fight)
+        monkeypatch.setattr(BF, "prepare", lambda ctx, *args: asked.append(args) or second.fight)
         first = world.fight
         if not world.client.fight(auto=2):
             assert not asked and len(world.over) == 1
@@ -741,7 +742,7 @@ def test_quitting_between_waves_counts_as_a_battle_still_going(monkeypatch):
     fight = world.fight
     fight["waiting"] = True
     assert module.waiting(world.session) and BS.running(world.session) is fight
-    world.router.dispatch(Ctx(None, world.session, design=Design(), legacy={"battle_quit": world.quit.append}), Rpc.make(S_BATTLE, u32=[[121]], s32=[[]], strs=[[]]))
+    world(121, [], [])
     assert world.quit and not world.session[module.FIGHT]
 
 
@@ -775,9 +776,7 @@ def test_stage_rules_change_the_enemies(monkeypatch):
     assert hard["triggers"][0]["when"] == TR.STRIKE and set(add["cases"]) == set(M.SHIELDS)
 
 
-def test_the_session_opens_the_battle_with_what_the_source_and_the_enemy_group_say(monkeypatch):
-    from server.core.events import Events
-    from server.net.session import Session
+def test_a_battle_opens_with_what_the_source_and_the_enemy_group_say(monkeypatch):
     world, given, hard = World(5), [], []
     units = world.fight["units"]
     ours, foes = [u for u in units.values() if u["side"] == S.PLAYER], [u for u in units.values() if u["side"] == S.ENEMY]
@@ -789,40 +788,42 @@ def test_the_session_opens_the_battle_with_what_the_source_and_the_enemy_group_s
     monkeypatch.setattr(BS, "heroes", lambda *args: given.append(args[4]) or ours)
     monkeypatch.setattr(BS, "mobs", lambda *args: hard.append((args[6], args[9])) or foes)
     monkeypatch.setattr(BS, "settle", lambda design, place, roles, first: place)
-    monkeypatch.setattr(module.bonus, "pool", lambda *args: POOL)
-    monkeypatch.setattr(module.guild, "skills", lambda design, g: [g])
+    monkeypatch.setattr(BF.bonus, "pool", lambda *args: POOL)
+    monkeypatch.setattr(BF.guild, "skills", lambda design, g: [g])
     monkeypatch.setattr(BS, "support", lambda design, units, skills: aided.append((units, skills)))
     for name in ("RoleData", "Heroes", "Crafts"):
-        monkeypatch.setattr(module, name, lambda design: None)
-    monkeypatch.setattr(module, "craft_data", lambda design, s: {})
-    monkeypatch.setattr(module.note, "read", lambda design, sid: ())
-    events, sent, state, aided = Events(), [], {"guild": 501}, []
-    module.subscribe(events)
-    s = Session.__new__(Session)
-    s._clock, s._store, s._design, s._events, s.send = None, None, Table(), events, sent.append
-    s.legacy = SimpleNamespace(state=state, providers=dict)
+        monkeypatch.setattr(BF, name, lambda design: None)
+    monkeypatch.setattr(BF, "craft_data", lambda design, s: {})
+    monkeypatch.setattr(BF.note, "read", lambda design, sid: ())
+    state, aided = {"guild": 501}, []
+
+    def opened(spec, side):
+        ctx = Ctx(None, state, design=Table())
+        ok = BF.begin(ctx, spec, side)
+        ctx.commit()
+        return ok, len(ctx.out)
     spec = {"roles": [u["role"] for u in foes], "uids": [u["uid"] for u in foes], "lv": 1, "group": 3, "scene": 9, "cp": 40, "deployment": 2, "trigger_id": 77}
     side = {"starters": [(1, u["uid"]) for u in ours], "bench": [], "condition": {}, "slots": None}
     monkeypatch.setattr(BS, "deployment", lambda *args: world.fight["place"])
-    assert s.open_battle(spec, side) is True and given == [40] and len(sent) == 1 and aided == [(ours, [501])]
+    ok, sent = opened(spec, side)
+    assert ok and sent and given == [40] and aided == [(ours, [501])]
     fight = state[module.FIGHT]
     assert fight["units"][fight["line"][0][0]]["side"] == S.ENEMY and (fight["info"]["deployment"], fight["info"]["trigger_id"]) == (2, 77)
     later = {**spec, "group": 2, "trigger_id": 0}
     given.clear(), hard.clear(), state.clear()
-    assert s.open_battle({**spec, "next": [later], "pierce": 2, "odds": 50, "hp": 30, "ai_skill": 100, "notes": [(S.PLAYER, "行動終了時、CP+5", [])], "continue": False}, side)
+    assert opened({**spec, "next": [later], "pierce": 2, "odds": 50, "hp": 30, "ai_skill": 100, "notes": [(S.PLAYER, "行動終了時、CP+5", [])], "continue": False}, side)[0]
     fight = state[module.FIGHT]
     assert (fight["info"]["now_wave"], fight["info"]["max_wave"], fight["info"]["has_next"], fight["info"]["continue"]) == (1, 2, True, False)
     assert {u["side"] for u in fight["units"].values() if any(t.get("key") == "rule-0-0" for t in u["triggers"])} == {S.PLAYER}
     fight["again"], fight["sepith"] = 2, 4
     ctx = Ctx(None, state, design=Table())
-    module.follow(ctx, fight)
+    BF.follow(ctx, fight)
     fight = ctx.state(module.FIGHT)
     assert (fight["info"]["now_wave"], fight["info"]["has_next"], fight["info"]["continue"], fight["info"]["mob_group_id"]) == (2, False, False, 2)
     assert hard == [(0, 30), (50, 30)] and fight["waiting"] and fight["ai_skill"] == 100 and fight["sepith"] == 4 and "again" not in fight                    # 第二战起无视护盾；续战次数重新数
     monkeypatch.setattr(BS, "heroes", None)
     state.clear()
-    sent[1:] = []
-    assert s.open_battle(spec, side) is False and module.FIGHT not in state and len(sent) == 1
+    assert opened(spec, side) == (False, 0) and not any(state.values())
 
 
 @pytest.mark.parametrize("state, first", [(3, S.ENEMY), (2, S.PLAYER)])

@@ -144,15 +144,15 @@ def test_an_opened_gate_is_remembered_once():
 
 
 def test_entering_a_dungeon_drops_the_ledger_of_the_last_battle():
-    from server.legacy_bridge import FIN, LegacyConn
+    from server.legacy_bridge import BF, LegacyConn
     conn = LegacyConn.__new__(LegacyConn)
     conn._dungeon_reset = lambda: None
-    conn.state = {FIN.CONDITION: {"a": {"1": 37}}, "quests": QUESTS}
+    conn.state = {BF.CONDITION: {"a": {"1": 37}}, "quests": QUESTS}
     conn._dungeon_mirror(RUN)
-    assert FIN.CONDITION not in conn.state and conn.state["quests"] == QUESTS
-    conn.state[FIN.CONDITION] = {"a": {"1": 50}}
+    assert BF.CONDITION not in conn.state and conn.state["quests"] == QUESTS
+    conn.state[BF.CONDITION] = {"a": {"1": 50}}
     conn._dungeon_mirror(dict(RUN, floor=1))                                                           # 下一层：血量接着用
-    assert conn.state[FIN.CONDITION] == {"a": {"1": 50}}
+    assert conn.state[BF.CONDITION] == {"a": {"1": 50}}
 
 
 def test_a_repeated_continue_does_not_roll_the_session_back():

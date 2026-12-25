@@ -1,4 +1,4 @@
-"""レイドバトル（services / modules challenge、legacy_bridge.install_challenge）。不依赖游戏数据，表是假的。"""
+"""レイドバトル（services / modules challenge）。不依赖游戏数据，表是假的。"""
 import json
 import os
 import sys
@@ -52,16 +52,16 @@ def state(**kw):
 def call(session, cmd, ints=(), at=NOW, battles=None):
     router = Router()
     N.register(router)
-    legacy = {"raid_battle": lambda spec: battles.append(spec), "team": lambda: "[[],[]]", "role_extra": lambda *a: None}
-    ctx = Ctx(FixedClock(at), session, design=D, legacy=legacy)
-    return [(r.index, r.u32[0][0], list(r.s32[0]) if r.s32 else [], list(r.strs[0]) if r.strs else []) for r in
-            router.dispatch(ctx, Rpc.make(S_CHALLENGE, u32=[[cmd]], s32=[list(ints)]))]
+    ctx = Ctx(FixedClock(at), session, design=D)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(N.BF, "begin", lambda ctx, spec: battles.append(spec) or True)
+        out = router.dispatch(ctx, Rpc.make(S_CHALLENGE, u32=[[cmd]], s32=[list(ints)]))
+    return [(r.index, r.u32[0][0], list(r.s32[0]) if r.s32 else [], list(r.strs[0]) if r.strs else []) for r in out]
 
 
 def test_spec_is_the_weekday_boss_with_its_minions():
     spec = CH.battle_spec(D, DAY)
     assert spec["roles"] == [1000031, 1000038, 1000039, 1000040] and spec["group"] == 90001 and spec["scene"] == 18
-    assert sum(spec["hps"]) == FULL
     assert (spec["source"], spec["type"], spec["ai_skill"], spec["final"]["turns"], spec["final"]["skill"]) == ("raid", 2, 100, 30, 1000036)
     assert CH.battle_spec(D, DAY + timedelta(days=1))["roles"] == [1000033, 1000044, 1000045, 1000046]      # 周二 火
     assert CH.battle_spec(D, DAY + timedelta(days=6))["roles"] == [1000037, 1000056, 1000057, 1000058]      # 周日 幻

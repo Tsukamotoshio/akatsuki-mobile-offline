@@ -11,11 +11,18 @@
   count(what, best)           成就计数：{事件: 次数}，事件名见 rules/achievement_counts.json；best（可省）{计数: 值} 只记历来最高的。发出点：各玩法模块。
   arrived()                   客户端到了街区、换了城市。发出点：modules/exploration。
   gacha_drawn()               抽了一次卡。发出点：modules/gacha。
-  combat(what)                戦闘手帳的计数：{计数名: 增量}，名字见 modules/monster_book.COUNTERS。发出点：各玩法模块。
-  battle_open(spec, side)     重写的战斗开场（modules/battle）。spec 敌人编成，side 我方名单和站位。发出点：net/session.py，旧实现开战时。
+  combat(what, seen, rank)    戦闘手帳：what {计数名: 增量}，名字见 modules/monster_book.COUNTERS；seen（可省）解析过的敌人；rank（可省）武術大会的名次。发出点：各玩法模块。
+  下面三个的 booked 是这一场的敌人编成（services/dungeon_battle.spec，连续战的几战合成一份），booked["source"] 是哪种来源，各玩法模块只管自己的。
+  订阅者各管各的，一个出错不连累别的（Ctx.emit_each）。发出点：services/battle_flow。
+  battle_opened(booked)       开战了。
+  battle_over(booked, battle, how, reward)
+                              分出胜负（还没给玩家看结算）：how 是 battle_flow 的 WON / LOST / FLED，battle 是最后的战斗状态，
+                              reward 是结算画面的奖励（{"items", "sepiths", …}），订阅者发了东西就往里加。输了又续战的，一场会来几次。
+  battle_closed(booked, result)
+                              玩家点完了结算，或者输了不续战：result {"how", "damage"}。一场只来一次。
 """
 
-KNOWN = {"new_day", "login", "battle_open", "count", "combat", "arrived", "gacha_drawn", "story"}
+KNOWN = {"new_day", "login", "battle_opened", "battle_over", "battle_closed", "count", "combat", "arrived", "gacha_drawn", "story"}
 
 
 class Events:
@@ -27,8 +34,11 @@ class Events:
             raise ValueError("没有登记过的事件：%s（先在 core/events.py 的 KNOWN 里登记）" % name)
         self._subs.setdefault(name, []).append(fn)
 
-    def emit(self, name, ctx, **data):
+    def subscribers(self, name):
         if name not in KNOWN:
             raise ValueError("没有登记过的事件：%s" % name)
-        for fn in self._subs.get(name, ()):
+        return tuple(self._subs.get(name, ()))
+
+    def emit(self, name, ctx, **data):
+        for fn in self.subscribers(name):
             fn(ctx, **data)

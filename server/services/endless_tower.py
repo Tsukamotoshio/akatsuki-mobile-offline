@@ -36,7 +36,7 @@
 
 每次通关奖励（wiki 各层的「分隊 / ミラ / ドロップ」三栏）：分队经验 _rExp（主塔每层 50，其余塔空）+ _wipeOutGift（ミラ = _rAmounts，
   掉落 = 说明文本 _rRewardTextId 写的那件；「【確率でもらえる】」的层礼盒里是抽取池，概率没有资料，每次抽一件，和自动攻略一样）。
-  正常打赢由桥在结算时发（legacy_bridge.install_endless_tower），物品进结算画面的「獲得物一覧」。
+  正常打赢由 modules/endless_tower.battle_over 在结算时发，物品进结算画面的「獲得物一覧」。
   itemdrop 里和 _rRewardTextId 同号的行（86101…）内容和说明对不上（装备和别的池），是撞号，不用。
 
 买钥匙 BuyKey 3 [层, 个数, 是否自动攻略] → 4099 [错误码, 层, 是否自动攻略]（反汇编 PanelEndlessTower.HandleKeyNotEnoughAfterUpdate、BuyKeyRply）：
@@ -78,7 +78,7 @@ MAIN_GROUP = 0
 CLEAR_ACHV_PARENT, CLEAR_ACHV_STEP = 471, 10                       # 「無限の塔攻略」：第 k 个成就 = 主塔第 10k 层
 BUY_KEYS = (*EN.KEYS, "currencies", PD.KEY)
 WIPE_KEYS = (*EN.KEYS, *B.STORE, "currencies")
-READ = ("quests", "achievements", "player_lv", "orbments", "backpack_buys", "ship_bonus", "in_battle")      # in_battle：旧实现开战记、结束清
+READ = ("quests", "achievements", "player_lv", "orbments", "backpack_buys", "ship_bonus", "in_battle")      # in_battle：services/battle_flow
 RULES = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules")
 LINEUPS_PATH, EFFECTS_PATH = os.path.join(RULES, "tower_battles.json"), os.path.join(RULES, "tower_effects.json")
 SKILL_RATE = 100                                     # 敌人能用战技时用的概率（%），自定
@@ -171,7 +171,7 @@ def save_team(saved, design, group, members, deploy, default, owned):
     return out, list(members), [int(v) for v in deploy]
 
 
-def _done(s, qid):
+def done(s, qid):
     return ((s.get("quests") or {}).get(str(qid)) or {}).get("status") == 4
 
 
@@ -183,7 +183,7 @@ def _open_floor(design, s, tower, day):
     if row["_group"] not in schedule.open_towers(design, day):
         raise Refused(INVALID_TOWER_ID, "塔组 %s 今天没开" % row["_group"])
     prev = next((r for r in design.table("endless_tower").values() if r["_group"] == row["_group"] and r["_sort"] == row["_sort"] - 1), None)
-    if prev and not _done(s, prev["_quest"]):
+    if prev and not done(s, prev["_quest"]):
         raise Refused(INVALID_TOWER_ID, "上一层（%s）还没打过" % prev["_id"])
     return row
 

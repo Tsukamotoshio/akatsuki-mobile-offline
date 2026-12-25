@@ -1,5 +1,5 @@
 """レイドバトル（Challenge）：同步和排行 272、出击 528、领奖 529。规则和协议见 services/challenge。
-战斗本身、打完的记账和参加赏由桥接到旧实现的收尾（legacy_bridge.install_challenge，provider raid_battle）。
+打完的记账和参加赏在 battle_closed：输了还能续战，点完结算才算打完。
 
 步骤：本地 docs/mobile/07-进度与实施手册.md 的 6g。命令号和错误码：proto.MODULES["challenge"]（从客户端枚举生成）。
 """
@@ -8,18 +8,46 @@ import logging
 
 from ..core.clock import business_day
 from ..core.context import UID, utf8_chunks
+from ..core.errors import GameError
 from ..ids import C_BACKPACK, C_CHALLENGE, S_CHALLENGE
 from ..proto import MODULES
+from ..services import achievement_count as AN
 from ..services import bag as B
+from ..services import battle_flow as BF
 from ..services import challenge as CH
 from ..services import currency as CUR
+from ..services import guild as G
 from ..services import role_data as RD
 from ..services import team as TM
+from ..services.gifts import give
+from ..services.strength import total
 
 M = MODULES["challenge"]
 D = M.down
 SAVE_KEYS = (CH.KEY,)
 log = logging.getLogger(__name__)
+
+
+def subscribe(events):
+    events.on("battle_closed", battle_closed)
+
+
+def battle_closed(ctx, booked, result):
+    """赢、输、撤退都算：记伤害、发参加赏、推 786（客户端重开面板）、记成就。在公会里打的另给ギルドポイント，重发成员名单。"""
+    if booked["source"] != "raid":
+        return
+    now, hurt, member = ctx.clock.now(), result["damage"], ctx.session.get(G.KEY)
+    st = CH.settle(ctx.state(CH.KEY), business_day(now), hurt, bool(member))
+    ctx.put(CH.KEY, st)
+    got = CH.fight_reward(ctx.design)
+    give(ctx, {"items": dict(got), "currency": {G.POINTS: G.RAID_POINTS} if member else {}})
+    AN.record(ctx, AN.raid, hurt)
+    if member:
+        for index, u32, strs in G.member_rpcs({**ctx.session, CH.KEY: st}, now, total(ctx.design, ctx.session)):
+            ctx.send(index, u32=u32, strs=strs)
+    _send_sync(ctx, st)
+    ctx.send(C_CHALLENGE, u32=[[D["battle_end_reply"]]], s32=[[]], strs=[[CH.items_json(got)]])
+    log.info("レイドバトル打完：伤害 %s，今天累计 %s", hurt, st["damage"])
 
 
 def sync_rpc(st, now):
@@ -97,11 +125,8 @@ def register(router):
             ctx.send(index, u32=u32, s32=s32, strs=strs)
         _send_sync(ctx, work[CH.KEY])
         log.info("レイドバトル出击：敌人 %s，免费用了 %s 次，BC 打了 %s 次", spec["roles"], work[CH.KEY]["free"], work[CH.KEY]["paid"])
-
-        def run():
-            ctx.legacy["raid_battle"](spec)
-            return []
-        ctx.defer(run)
+        if not BF.begin(ctx, spec):
+            raise GameError("开不了战")
 
     @router.route(S_CHALLENGE, M.up["reward_get"])
     def reward_get(ctx, rpc):

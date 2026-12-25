@@ -147,7 +147,7 @@ def create(starters, bench, enemies, group, spec, place, wave=1, of=1):
     info = {"type": spec.get("type", 0), "mob_ids": spec["roles"] if "kits" not in spec else [], "mob_uids": spec["uids"], "mob_lv": spec["lv"],
             "enemy_roles": [role_data(kit) for kit in spec["kits"]] if "kits" in spec else None, "battle_scene_id": spec["scene"],
             "combat_state": group["_combatState"], "total_mob_ids": spec["roles"], "mob_group_id": spec["group"], "deployment": spec.get("deployment", 0), "trigger_id": spec.get("trigger_id", 0),
-            "continue": spec.get("continue", True), "retreat_rate": 0,                   # 成功率由 modules/battle 按 rules 填；0 的话客户端锁住「撤退」
+            "continue": spec.get("continue", True), "retreat_rate": 0,                   # 成功率由 battle_flow.prepare 按 rules 填；0 的话客户端锁住「撤退」
             "now_wave": wave, "max_wave": of, "has_next": wave < of, "dead_disappear": False, "deny_change": True, "can_force_retreat": False}
     return {**battle, "bench": bench, "bonus": [B.EMPTY] * B.SLOTS, "pool": [], "turns": 0, "ready": False, "sbreak": None, "place": place, "info": info}
 

@@ -9,8 +9,8 @@
             现在 ≤ 这个时刻就不显示）；reset 同理看 _extraResetType（全表为 0，空）。
             客户端的 _closeType 现有表里全是 0，设计包补丁（design/training_event_open.py）把日期窗已过的历史关卡（historic）改成 1、_closeParam 0，值给 HIDDEN_AT（一个早已过去的时刻），
             开不开由排期定：大乱闘当周、管理页选中的活动（见 open_rows）。Sync 发全量，换日时推 Activate 22 / Inactivate 23（modules/training_event.new_day）。
-存档键 training_cleared：{关卡号字符串: 1}，战斗训练胜利时由桥记下（旧实现 training.after_battle 是胜利的收尾钩子），宝箱关和没有任务的剧情关由 open_chest 记。
-entrance（qb_entrance）、purchase（qb_purchase）沿用旧实现的键，Execute 由这里记账，每天复位还在旧代码（training._rollover_daily）。
+存档键 training_cleared：{关卡号字符串: 1}，战斗关打赢时记，宝箱关和没有任务的剧情关由 open_chest 记。
+entrance（qb_entrance）、purchase（qb_purchase）沿用旧实现的键，Execute 由这里记账，换日时复位（new_day）。
 
 客户端的「现在」（反汇编 PlayerTrainingEvent）：Sync 应答的第二个整数是服务器时间（秒），客户端用 1970-01-01 加它再加上本机经过的时间；
 判断关卡开放时：星期 = (现在 − 6 小时) 的星期几（日曜 = 1 … 土曜 = 7，_weekday 列写的就是这个编号，空串 = 每天）、日期窗 = 开始 ≤ 现在 < 结束。
@@ -24,13 +24,16 @@ from datetime import date, datetime, timedelta, timezone
 from ..core.clock import business_day
 from . import bag as B
 from . import currency as CUR
+from . import dungeon as DG
+from . import dungeon_battle as DB
 from . import energy as EN
 from . import trigger as TR
 from . import schedule
 from .mail import bag_fits
 from .gacha_pools import QuestView
 
-SAVE_KEYS = ("training_cleared", "qb_entrance", "qb_purchase")
+PENDING = "qb_pending"                                                    # 打赢了、任务还没完成的一关 {"quest": 任务}：面板重开时才完成，报酬的弹窗要在街区里弹（旧存档里带 "te"，礼盒也还没发）
+SAVE_KEYS = ("training_cleared", "qb_entrance", "qb_purchase", PENDING)
 KEYS = (*SAVE_KEYS, *EN.KEYS, *B.STORE, "currencies")
 READ = ("quests", "player_lv", "orbments", "backpack_buys", "ship_bonus", "achievements")             # backpack_buys：背包变化推送里算容量要读；achievements：扫荡要看评价星达成了没有
 RUSH_ITEM, RUSH_MAX = 98, 10                                              # TrainingEventRushDefine：自動訓練チケット（物品 98）每回 1 张，一次 1 – 10 回
@@ -48,6 +51,31 @@ class Refused(Exception):
 
 def mark_cleared(s, stage):
     s[CLEARED] = {**(s.get(CLEARED) or {}), str(int(stage)): 1}
+
+
+def new_day(design, s):
+    """每天的进入次数复位；不限次数的关一直累加。"""
+    rows = {te: stage(design, te) for te in s.get("qb_entrance") or {}}
+    s["qb_entrance"] = {te: n for te, n in (s.get("qb_entrance") or {}).items() if not rows[te] or rows[te]["_dailyTimes"] <= 0}
+
+
+def battle_spec(design, row):
+    """战斗关的敌人编成。敌人组：有触发器取触发器的开战动作，没有触发器（4273 关里 3021 个战斗关）取关卡行的 _action；编成在 rules/stage_battles.json。
+    背景取触发器的，没有就用默认的；关卡说明里写的规则见 dungeon_battle.stage_rules。"""
+    action = design.row("trigger", row["_trigger"]) or {}
+    group = action.get("_aBattleMobGroup") or 0 if row["_trigger"] else int(row["_action"])
+    first, *later = DB.waves(design, group, "stage-%d" % row["_id"], DB.rules(DB.STAGES), {}, action.get("_aBattleScene") or DG.BATTLE_SCENE)
+    said = (design.row("text_jp", row["_newDesc"]) or {}).get("_text") or ""
+    return {**first, "next": later, "te": row["_id"], "trigger_id": row["_trigger"], "source": "training", **DB.stage_rules(said)}
+
+
+def lesson(design, quest, done):
+    """教学关（_type 0）放教学剧情的触发器：没做完的找带剧情、能完成任务的那个，重看的找条件是任务已完成的那个；没有给 0。"""
+    for tid, t in design.table("trigger").items():
+        if t["_aAvgEnabled"] and quest in (t["_aQuestId"], t["_cQuestId"]):
+            if (t["_cQuestEnabled"] and t["_cQuestStatus"] == TR.COMPLETED) if done else (t["_aQuestEnabled"] and t["_aQuestAtype"] == 1):
+                return tid
+    return 0
 
 
 def panel_seconds(now_ts):
