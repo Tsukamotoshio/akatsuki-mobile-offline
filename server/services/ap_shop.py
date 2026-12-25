@@ -23,6 +23,10 @@ BUY_AP_TRIGGER = 999
 KEYS = ("buy_ap_day", "buy_ap_times")
 
 
+class Full(Failed):
+    """AP 已经到上限。"""
+
+
 def day_number(business_day):
     """业务日（date）→ 存档里记的序号（和旧实现的 business_day 同一个数）。"""
     return (business_day - EPOCH).days
@@ -62,7 +66,7 @@ def buy_ap(design, s, rules, now, today):
     if unit <= 0 or gain <= 0:
         raise Failed("没有价格或加量")
     if EN.get(s, rules, EN.ACTION, now) >= EN.cap(s, rules, EN.ACTION):
-        raise Failed("AP 已满")
+        raise Full("AP 已满")
     if not CUR.can_pay(s, [(CUR.BC, unit)]):
         raise Failed("BC 不够")
     paid, updates = CUR.spend(s, [(CUR.BC, unit)])
@@ -83,7 +87,7 @@ def use_potion(design, s, rules, item_id, amount, now):
     if B.count(s, item_id, equipped) < amount:
         raise Failed("药不够")
     if EN.get(s, rules, EN.ACTION, now) >= EN.cap(s, rules, EN.ACTION):
-        raise Failed("AP 已满")
+        raise Full("AP 已满")
     taken, changes = B.take(s, item_id, amount, equipped)
     if not taken:
         raise RuntimeError("物品校验过了却扣不掉")

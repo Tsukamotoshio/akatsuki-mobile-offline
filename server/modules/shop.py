@@ -5,8 +5,8 @@
   257 购买 [商品行…] + [份数…] → 513 [商品行…] + [份数…]（客户端按这个更新已售数量并弹购买成功）；失败 65535 [2]
   259 卖耀晶片 [商品行…] + [份数…] → 515 [0]；失败 65535 [4]
   261 快捷购买 [商品行…]（客户端选中的 QuickShopIds，每行一份）→ 517（无数据）；失败 65535 [6]
-  262 买 AP（BC 买 +100）→ 518 [1] 再推 520 [下一次的档位]；失败 65535 [7]
-  263 用 AP 药 [物品, 个数] → 519 [1]；失败 65535 [7]（AP 满了客户端自己先拦，服务器也拒）
+  262 买 AP（BC 买 +100）→ 518 [0] 再推 520 [下一次的档位]；失败 65535 [7]
+  263 用 AP 药 [物品, 个数] → 519 [0]；失败 65535 [7]。262 / 263 在 AP 已满时回 [1]
   264 查 AP 购买次数 → 520 [档位]（登录同步链里就会问；按业务日重置）
   258 卖物品、260 合成石英：客户端没有发这两条的代码（PlayerShop 里只有处理函数），不做
 买之后：145 背包变化、货币更新、有新角色的整套角色同步（先于 513）；角色栏满弹文本 83。成就计数（日常「特販ショップで買い物」、新人訓練「工房でクオーツ 2 個を購入」）还在旧实现（桥 shop_bought）。
@@ -29,6 +29,7 @@ M = MODULES["shop"]
 log = logging.getLogger(__name__)
 OPEN, BUY, SELL_SEPITH, QUICK_BUY, BUY_AP, USE_AP_ITEM, AP_TIMES = 256, 257, 259, 261, 262, 263, 264
 QUICK_BUY_REPLY, BUY_AP_REPLY, USE_AP_ITEM_REPLY, AP_TIMES_REPLY = 517, 518, 519, 520
+DONE, AT_CAP = 0, 1                                   # 518 / 519 的结果：客户端收到 1 弹「已到上限」（文本 76 / 75）
 ERROR, BUY_ERROR, OPEN_ERROR, SELL_SEPITH_ERROR, QUICK_BUY_ERROR, AP_ERROR = 65535, 2, 1, 4, 6, 7
 SAVE_KEYS = ("shop_sold", *AP.KEYS)
 KEYS = (*SAVE_KEYS, *EN.KEYS, "player_lv", "items", "item_slot_next", "currencies", "backpack_buys", "ship_bonus", "orbments", "roles_owned", "role_dupes", "role_base_gone",
@@ -149,6 +150,8 @@ def register(router):
         work = ap_state(ctx)
         try:
             result = AP.buy_ap(ctx.design, work, EN.Rules(ctx.design), ctx.clock.now().timestamp(), today(ctx))
+        except AP.Full:
+            return ctx.send(C_SHOP, u32=[[BUY_AP_REPLY], [AT_CAP]], strs=[[]])
         except Failed as e:
             log.info("买 AP 失败：%s", e)
             return fail(ctx, AP_ERROR)
@@ -160,7 +163,7 @@ def register(router):
             index, u32, s32, strs = CUR.update_rpc(update)
             ctx.send(index, u32=u32, s32=s32, strs=strs)
         send_energy(ctx, result["ap_updates"])
-        ctx.send(C_SHOP, u32=[[BUY_AP_REPLY], [1]], strs=[[]])
+        ctx.send(C_SHOP, u32=[[BUY_AP_REPLY], [DONE]], strs=[[]])
         ctx.send(C_SHOP, u32=[[AP_TIMES_REPLY], [result["times"]]], strs=[[]])
         ctx.defer(lambda: ctx.legacy["ap_bought"]() or [])
 
@@ -172,6 +175,8 @@ def register(router):
             if len(args) < 2:
                 raise Failed("请求不对")
             result = AP.use_potion(ctx.design, work, EN.Rules(ctx.design), args[0], args[1], ctx.clock.now().timestamp())
+        except AP.Full:
+            return ctx.send(C_SHOP, u32=[[USE_AP_ITEM_REPLY], [AT_CAP]], strs=[[]])
         except Failed as e:
             log.info("用 AP 药失败：%s", e)
             return fail(ctx, AP_ERROR)
@@ -183,7 +188,7 @@ def register(router):
             u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
             ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
         send_energy(ctx, result["ap_updates"])
-        ctx.send(C_SHOP, u32=[[USE_AP_ITEM_REPLY], [1]], strs=[[]])
+        ctx.send(C_SHOP, u32=[[USE_AP_ITEM_REPLY], [DONE]], strs=[[]])
 
     @router.route(S_SHOP, AP_TIMES)
     def ap_times(ctx, rpc):

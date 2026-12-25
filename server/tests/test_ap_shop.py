@@ -128,12 +128,21 @@ def test_buy_ap_route_replies_518_then_520_and_updates_energy_and_currency():
     out, log = call(s, N.BUY_AP)
     order = [(r.index, r.u32[0][0]) for r in out]
     assert (C_CURRENCY, 513) in order and (C_ENERGY, 513) in order
-    assert order[-2:] == [(C_SHOP, 518), (C_SHOP, 520)] and out[-2].u32 == ((518,), (1,)) and out[-1].u32 == ((520,), (2,)) and log == [("ap",)]
+    assert order[-2:] == [(C_SHOP, 518), (C_SHOP, 520)] and out[-2].u32 == ((518,), (0,)) and out[-1].u32 == ((520,), (2,)) and log == [("ap",)]
     assert s["energies"]["1"] == 120 and s["buy_ap_times"] == 2
 
 
-def test_buy_ap_route_errors_reply_65535_7_and_keep_the_save():
+def test_at_the_cap_both_reply_1_and_keep_the_save():
+    """客户端只有收到 1 才弹「已到上限」。"""
     s = setup(energies={"1": 40})
+    before = copy.deepcopy(s)
+    assert call(s, N.USE_AP_ITEM, [POTION, 1])[0][0].u32 == ((519,), (1,))
+    out, log = call(s, N.BUY_AP)
+    assert [(r.index, r.u32) for r in out] == [(C_SHOP, ((518,), (1,)))] and s == before and not log
+
+
+def test_buying_ap_without_enough_bc_replies_an_error_and_keeps_the_save():
+    s = setup(currencies={})
     before = copy.deepcopy(s)
     out, log = call(s, N.BUY_AP)
     assert [(r.index, r.u32) for r in out] == [(C_SHOP, ((65535,), (7,)))] and s == before and not log
@@ -150,7 +159,7 @@ def test_use_potion_route_replies_519_after_the_backpack_and_energy_updates():
     s = setup(energies={"1": 30})
     out, _ = call(s, N.USE_AP_ITEM, [POTION, 2])
     order = [(r.index, r.u32[0][0]) for r in out]
-    assert order.index((C_BACKPACK, 145)) < order.index((C_ENERGY, 513)) < order.index((C_SHOP, 519)) and out[-1].u32 == ((519,), (1,))
+    assert order.index((C_BACKPACK, 145)) < order.index((C_ENERGY, 513)) < order.index((C_SHOP, 519)) and out[-1].u32 == ((519,), (0,))
     assert s["energies"]["1"] == 40 and TS.count(s, POTION) == 1
     out, _ = call(s, N.USE_AP_ITEM, [POTION, 9])
     assert out[0].u32 == ((65535,), (7,)) and call(s, N.USE_AP_ITEM, [POTION])[0][0].u32 == ((65535,), (7,))
