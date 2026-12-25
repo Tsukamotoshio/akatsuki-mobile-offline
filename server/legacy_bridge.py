@@ -464,6 +464,7 @@ def install_backpack(design):
     客户端显示装备回数 / 强化等级要用）按原版补（services/equipment.Wear.attrs：已有的回数不动，没有的给表里的初始回数）；
     旧代码别处（登录时整理背包、拼角色数据）也调 equip._normalize_eq_attrs 补这个块，原来一律写 −1（不限回数），一起换掉。
     离开探索地自动搬回倉庫是原作者加的，关掉。穿脱装备（33）在新模块。"""
+    import achv
     import equip as EQ
     import handlers as H
     import items as IT
@@ -495,6 +496,8 @@ def install_backpack(design):
         Q.persist(conn)
         if push:
             send_changes(conn, changes)
+        if iid in N.COUNTED:
+            achv.sync_progress(conn)
         log.info("物品 +%d x%d（现有 %d）", iid, amount, N.count(conn.state, iid, eq(conn)))
         return N.count(conn.state, iid, eq(conn))
 
@@ -683,14 +686,15 @@ def install_achievement(design):
     import achv as A
     rows = design.table("achievement")
     from .services import beginner_carnival as BC
-    from .services.achievement import POWER, WEEKLY_RAID, daily_ids, daily_progress, on_mobile, reward_of, weekly_raid_progress
-    legacy_daily, progress = A.DAILY_ALL_IDS, A.progress_map
+    from .services.achievement import POWER, WEEKLY_RAID, cumulative_needs, daily_ids, daily_progress, notification_of, on_mobile, reward_of, weekly_raid_progress
+    legacy_daily, progress, needs = A.DAILY_ALL_IDS, A.progress_map, cumulative_needs(design)
 
     def progress_map(conn):
         old = progress(conn)
         prog = on_mobile(design, {k: v for k, v in old.items() if k not in legacy_daily})
         prog.update(daily_progress(design, A._daily(conn).get("counts") or {}))
         prog.update(weekly_raid_progress(design, A._period(conn, "week").get("counts") or {}))
+        prog.update({i: (int((conn.state.get(book) or {}).get(key) or 0), need) for i, (book, key, need) in needs.items()})
         try:
             prog.update(BC.progress(design, conn.state, old.get(POWER[1], (0, 0))[0]))
         except Exception:                                                       # 别的成就照算
@@ -722,6 +726,34 @@ def install_achievement(design):
             "notifications": {str(i): r["_achvNotification"] for i, r in rows.items() if r["_achvNotification"]},
             "check_counts": {str(i): r["_checkCount"] for i, r in rows.items() if r["_checkCount"]}}
     A._load_meta = lambda: meta
+    drop_note, notes = A._remove_reward_notification, {}
+    for i, r in rows.items():
+        if r["_achvNotification"] and rewards[i]:
+            notes.setdefault(r["_achvNotification"], set()).add(i)
+
+    def waiting(conn, nid, but=0):
+        """共用通知 nid 的成就里还有达成了没领的（実績チャレンジ和它的 Bonus UP 四条共用一个）。"""
+        done, claimed = conn.state.get("achievements") or {}, conn.state.get("achv_rewarded") or ()
+        return any(i != but and str(i) in done and i not in claimed for i in notes.get(nid, ()))
+
+    def remove_note(conn, aid):
+        if not waiting(conn, notification_of(design, aid), int(aid)):
+            drop_note(conn, aid)
+
+    def ensure_notes(conn):
+        """登录时补齐：有没领的就该挂着通知，都领了的清掉。返回补了几条。"""
+        import notifications as NF
+        added = 0
+        for nid in notes:
+            want, there = waiting(conn, nid), NF.has(conn, nid)
+            if want and not there:
+                NF.add(conn, nid)
+                added += 1
+            elif there and not want:
+                NF.remove(conn, nid)
+        return added
+
+    A._remove_reward_notification, A.ensure_reward_notifications = remove_note, ensure_notes
 
 
 def install_monster_book(design):

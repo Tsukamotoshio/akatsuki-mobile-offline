@@ -36,7 +36,7 @@ from ..services.role_data import instances, sync_role_message
 SYNC, SYNC_REPLY = 81, 82
 WEAR, WEAR_REPLY = 33, 34
 UNKNOWN, UNKNOW_ITEM = 1, 12
-SAVE_KEYS = ("equip_times_v1",)
+SAVE_KEYS = ("equip_times_v1", GAINED)
 SELL, SELL_REPLY, DROP, DROP_REPLY, EXCHANGE, EXCHANGE_REPLY, BUY_CAPACITY, BUY_CAPACITY_REPLY = 3, 4, 23, 24, 25, 26, 29, 30
 BUY_COST = 70                   # BC，每次扩容（客户端 BuyBackpackCapacity / BuyStorageCapacity 写死）
 

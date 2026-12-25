@@ -57,8 +57,28 @@ POWER = (9508, 9536)                    # 「チーム総戦力 1800P / 6000P」
 PERIOD_NEED = {9322: 50}
 
 
+# 期限付き実績里按累计数达成的：
+#   「イベントアイテムGET」（200091000）：累计获得的火のエレメント（bag.GAINED）；
+#   「実績チャレンジ」（971）：毎日実績通算 N 回（achv_cum 的 cum_daily_done，日間成就每达成一个 +1，换日不清）；它的 Bonus UP 小 / 中 / 大三组条件是
+#     「バッジ購入＆毎日実績通算 N 回」，_checkCount 都填 1，N 和 971 的同一档相同。バッジ原版要付费买，这里付费内容免费，不要バッジ。
+EVENT_ITEM, CHALLENGE, BONUS_UP = 200091000, 971, (981, 991, 100000000)
+
+
 class Refused(Exception):
     pass
+
+
+def cumulative_needs(design):
+    """{成就: (存档键, 里面的计数键, 门槛)}。"""
+    groups = {}
+    for i, r in sorted(design.table("achievement").items()):
+        groups.setdefault(r.get("_achvParent"), []).append((i, r.get("_checkCount")))
+    steps = groups.get(CHALLENGE, [])
+    out = {i: (B.GAINED, str(B.COUNTED[0]), need) for i, need in groups.get(EVENT_ITEM, [])}
+    out.update({i: ("achv_cum", "cum_daily_done", need) for i, need in steps})
+    for group in BONUS_UP:
+        out.update({i: ("achv_cum", "cum_daily_done", need) for (i, _), (_, need) in zip(groups.get(group, []), steps)})
+    return out
 
 
 def daily_ids(design):

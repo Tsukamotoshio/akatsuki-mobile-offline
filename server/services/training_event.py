@@ -31,7 +31,7 @@ from .mail import bag_fits
 from .gacha_pools import QuestView
 
 SAVE_KEYS = ("training_cleared", "qb_entrance", "qb_purchase")
-KEYS = (*SAVE_KEYS, *EN.KEYS, "items", "item_slot_next", "currencies")
+KEYS = (*SAVE_KEYS, *EN.KEYS, "items", "item_slot_next", "currencies", B.GAINED)
 READ = ("quests", "player_lv", "orbments", "backpack_buys", "ship_bonus", "achievements")             # backpack_buys：背包变化推送里算容量要读；achievements：扫荡要看评价星达成了没有
 RUSH_ITEM, RUSH_MAX = 98, 10                                              # TrainingEventRushDefine：自動訓練チケット（物品 98）每回 1 张，一次 1 – 10 回
 JST_HOURS, RESET_HOURS = 9, 6

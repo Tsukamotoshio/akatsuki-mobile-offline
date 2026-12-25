@@ -12,6 +12,7 @@
   - 实例有增减就记 _orbment_dirty：下一次 513 后补发导力器同步（新实例没有导力器条目时客户端面板不切换）。
 """
 from ..ids import C_GENERAL
+from .bag import GAINED
 from .kizuna_book import drop as drop_kizuna
 from .star_book import unlink as unlink_stars
 from .role_data import STARTER_ROLES, base_uid, instances, owned_roles
@@ -22,7 +23,7 @@ NEW, OWNED, FULL = "new", "owned", "full"
 # 发角色（grant / add_dupes）和连带的背包、货币会动的存档键：模块做工作副本时用
 GRANT_KEYS = ("items", "item_slot_next", "currencies", "backpack_buys", "ship_bonus", "orbments", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override",
               "role_dupe_serial", "role_lv", "role_attr_bonus", "role_luck", "role_locked", "equip_items", "role_max_extra", "role_book", "equip_lv",
-              "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub", "_orbment_dirty")
+              "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub", "_orbment_dirty", GAINED)
 
 
 def capacity(s):

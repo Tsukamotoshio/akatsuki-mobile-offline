@@ -95,9 +95,16 @@ def count(s, iid, equipped=()):
     return sum(r["a"] for _, r in _recs(s, iid) if r["slot"] not in equipped)
 
 
+COUNTED = (8351,)                      # 火のエレメント：活动成就「火のエレメントGET」数累计获得多少个。能发它的模块都要声明 GAINED
+GAINED = "gained_items"                # 存档键 {物品: 累计获得数}
+
+
 def grant(s, rules, iid, amount, in_dungeon, attr=None, equipped=()):
     """发放：先补满同页签已有的叠层，再开新格。给了 attr = 按实例发放（脱下归还等），每件一格不合并。
-    返回 [变化]。"""
+    返回 [变化]。COUNTED 里的物品另记累计获得数。"""
+    if iid in COUNTED:
+        gained = s.setdefault(GAINED, {})
+        gained[str(iid)] = gained.get(str(iid), 0) + amount
     page = rules.page(iid)
     # 任务物品、キューブ（未鉴定）、灵魂、星石各有自己的包（キューブ初始 10 格，手游 wiki），探索中也不进リュック
     rucksack = in_dungeon and page in (STORAGE, STORAGE_EQ, STORAGE_MAT, QUARTZ) and rules.rucksack_ok(iid)

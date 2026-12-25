@@ -14,6 +14,7 @@ from server.modules import achievement as N                        # noqa: E402
 from server.modules import role as R                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import achievement as A                       # noqa: E402
+from server.services import bag as B                               # noqa: E402
 from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
 
 TABLES = copy.deepcopy(BASE_TABLES)
@@ -183,7 +184,13 @@ def test_the_bridge_turns_the_mobile_table_into_the_metadata_the_legacy_counting
     fake.progress_map = lambda conn: {9122: (3, 10), 9999: (1, 1), 2: (1, 2)}
     fake._daily = lambda conn: {"counts": {"d_tower": 6}}
     fake._period = lambda conn, kind: {}
+    dropped, listed = [], {5209710}
+    fake._remove_reward_notification = lambda conn, aid: dropped.append(aid)
+    monkeypatch.setitem(sys.modules, "notifications", types.SimpleNamespace(
+        has=lambda conn, nid: nid in listed, add=lambda conn, nid: listed.add(nid), remove=lambda conn, nid: listed.discard(nid)))
     monkeypatch.setitem(sys.modules, "achv", fake)
+    monkeypatch.setitem(TABLES["achievement"], 9710, row(9710, 1, 16, 5, note=5209710))
+    monkeypatch.setitem(TABLES["achievement"], 9811, row(9811, 1, 16, 5, note=5209710))
     TABLES["achievement"][9122] = dict(row(9122), _achvParent=911, _checkCount=5)
     monkeypatch.setitem(TABLES, "beginner_carnival", {})
     conn = types.SimpleNamespace(state={})
@@ -198,11 +205,19 @@ def test_the_bridge_turns_the_mobile_table_into_the_metadata_the_legacy_counting
         assert conn.state == {"char_train_count": 1, "train_count": 3} and daily == [("d_char", 1), ("d_prof", 3)]
         monkeypatch.setitem(TABLES, "beginner_carnival", {1: {}})           # フェスティバル算不出来，别的照算
         assert fake.progress_map(conn)[2] == (1, 2)
+        conn.state = {"achievements": {"9710": 1, "9811": 1}, "achv_rewarded": [9710]}
+        fake._remove_reward_notification(conn, 9710)                        # 9811 共用这条通知，还没领
+        assert dropped == [] and fake.ensure_reward_notifications(conn) == 0 and listed == {5209710}
+        listed.clear()
+        assert fake.ensure_reward_notifications(conn) == 1 and listed == {5209710}
+        conn.state["achv_rewarded"].append(9811)
+        fake._remove_reward_notification(conn, 9811)
+        assert dropped == [9811] and fake.ensure_reward_notifications(conn) == 0 and not listed
     finally:
         del TABLES["achievement"][9122]
     meta = fake._load_meta()
     assert meta["rewards"]["1"] == [1, 16, 500] and meta["points"] == {"1": 10, "2": 5} and "5" not in meta["rewards"] and meta["rewards"]["10"] == [7, 777, 1]
-    assert set(meta["rewarded_ids"]) == {1, 2, 3, 6, 7, 8, 9, 10, 12}
+    assert set(meta["rewarded_ids"]) == {1, 2, 3, 6, 7, 8, 9, 10, 12, 9710, 9811}
 
 
 def test_other_progress_takes_the_mobile_needs():
@@ -233,3 +248,20 @@ def test_daily_need_follows_the_text_where_the_table_disagrees():
         def table(self, name):
             return {9111: {"_achvParent": 911, "_checkCount": 1}} if name == "achievement" else {}
     assert A.daily_progress(Daily(), {"d_battle": 1})[9111] == (1, 3)
+
+
+def test_challenge_and_event_items_count_what_was_done_over_time():
+    def step(parent, need):
+        return {"_achvParent": parent, "_checkCount": need}
+
+    class Steps:
+        def table(self, name):
+            return {9710: step(971, 1), 9711: step(971, 90), 9811: step(981, 1), 9812: step(981, 1), 9911: step(991, 1),
+                    200091001: step(200091000, 1000), 5: step(4, 3)}
+    assert A.cumulative_needs(Steps()) == {9710: ("achv_cum", "cum_daily_done", 1), 9711: ("achv_cum", "cum_daily_done", 90), 9811: ("achv_cum", "cum_daily_done", 1),
+                                           9812: ("achv_cum", "cum_daily_done", 90), 9911: ("achv_cum", "cum_daily_done", 1), 200091001: ("gained_items", "8351", 1000)}
+    s = state(items={}, item_slot_next=1)
+    for item, amount in ((8351, 10), (8351, 15), (POTION, 3)):
+        B.grant(s, B.Rules(D), item, amount, False)
+    B.take(s, 8351, 20)                                             # 花掉的不减
+    assert s["gained_items"] == {"8351": 25}
