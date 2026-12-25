@@ -17,7 +17,7 @@ legacy/*.tsv
 !legacy/tower_floor_lineups.json
 !legacy/mob_overrides.json
 logs/
-legacy/*.jsonl
+legacy/*.jsonl*
 legacy/*.sqlite3
 save_state.json.bak
 save_state.json.before_unlock_*

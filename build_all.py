@@ -124,7 +124,7 @@ class Build:
         if not self.a.apk:
             print("没给 --apk：不改包")
             return
-        out = os.path.join(WORK, "brcmjp-local-%s.apk" % self.lang)
+        out = os.path.join(WORK, "brcmjp-local-%s%s.apk" % (self.lang, "-host" if self.a.host else ""))
         where = ["--host", self.a.host] if self.a.host else ["--embed", self.a.cache, "--obb", self.a.obb]
         self.run("patch_apk.py", self.a.apk, "-o", out, *where, "--lang", self.lang, *(["--java", self.a.java] if self.a.java else []))
         print("改好的 APK：%s" % out)
