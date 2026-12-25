@@ -6,6 +6,7 @@ import zipfile
 
 import app_boot
 import embed
+import local_server
 
 
 def make_apk(path, version, files):
@@ -69,13 +70,41 @@ def test_package_skips_hidden_folders(tmp_path, monkeypatch):
     (tmp_path / "server" / ".cache" / "x").write_text("x")
     (tmp_path / "server" / "main.py").write_text("x")
     monkeypatch.setattr(embed, "HERE", str(tmp_path))
-    assert [name for name, _ in embed.server_files(str(tmp_path / "none"))] == ["server/main.py"]
+    assert [name for name, _ in embed.server_files()] == ["server/main.py"]
 
 
-def test_package_leaves_out_saves_and_tests(tmp_path):
-    (tmp_path / "art").mkdir()
-    (tmp_path / "art" / "x.unity3d").write_text("x")
-    names = {name for name, _ in embed.server_files(str(tmp_path))}
-    assert {"server/main.py", "legacy/battle_log.py", "cache/art/x.unity3d"} <= names
-    bad = ("server/tests/", "data/saves/", "data/accounts", "data/backups/", "legacy/save_state.json", "legacy/_test_", "config/", "logs/")
+def test_package_leaves_out_saves_and_tests():
+    names = {name for name, _ in embed.server_files()}
+    assert {"server/main.py", "legacy/battle_log.py"} <= names
+    bad = ("server/tests/", "data/saves/", "data/accounts", "data/backups/", "data/overlay/", "legacy/save_state.json", "legacy/_test_", "config/", "logs/")
     assert not [n for n in names if n.startswith(bad)]
+
+
+def test_updated_bundles_replace_the_old_ones_in_the_apk(tmp_path, monkeypatch):
+    cache, overlay = tmp_path / "cache", tmp_path / "data" / "overlay"
+    for path, text in ((cache / "art" / "a_1600000002.unity3d", "newer"), (cache / "art" / "b_1600000002.unity3d", "newer"),
+                       (overlay / "art" / "b_1700000000.unity3d", "ours"), (cache / "board" / "x.json", "board"),
+                       (cache / "holder" / "assetbundleHolder.unity3d", "holder 2"), (cache / "dpdncs" / "Mesh_1_1600000002.unity3d", "mesh 2")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    monkeypatch.setattr(embed, "HERE", str(tmp_path))
+    apk, obb = tmp_path / "x.apk", tmp_path / "x.obb"
+    with zipfile.ZipFile(apk, "w") as z:
+        z.writestr("classes.dex", "x")
+    with zipfile.ZipFile(obb, "w") as z:
+        for name in ("a_1500000000", "b_1500000000", "c_1500000000"):
+            z.writestr("assets/art/%s.unity3d" % name, "old")
+        z.writestr("assets/holder/assetbundleHolder.unity3d", "holder 1")
+        z.writestr("assets/holder/holderVersion.txt", "123")
+        z.writestr("assets/dpdncs/Mesh_1_1500000000.unity3d", "mesh 1")
+    embed.add_files(str(apk), str(cache), str(obb))
+    with zipfile.ZipFile(apk) as z:
+        assert {n: z.read(n).decode() for n in z.namelist() if n.startswith("assets/art/")} == {
+            "assets/art/a_1600000002.unity3d": "newer", "assets/art/b_1700000000.unity3d": "ours", "assets/art/c_1500000000.unity3d": "old"}
+        assert z.read("assets/holder/assetbundleHolder.unity3d") == b"holder 2" and z.read("assets/holder/holderVersion.txt") != b"123"
+        assert z.read("assets/dpdncs/Mesh_1_1500000000.unity3d") == b"mesh 1" and z.read("assets/dpdncs/Mesh_1_1600000002.unity3d") == b"mesh 2"
+    handler = local_server.Patch.__new__(local_server.Patch)
+    handler.cfg = types.SimpleNamespace(roots=[local_server.Archive(apk, app_boot.FILES), local_server.Archive(apk, "assets/")])
+    assert handler._read("art/b_1700000000.unity3d") == b"ours"
+    assert handler._read("board/x.json") == b"board"
+    assert handler._read("art/none.unity3d") is None

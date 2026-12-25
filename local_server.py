@@ -25,6 +25,7 @@ import re
 import socket
 import threading
 import time
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -106,6 +107,30 @@ class WebApi(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
+class Folder:
+    def __init__(self, path):
+        self.path = os.path.abspath(path)
+
+    def read(self, rel):
+        p = os.path.normpath(os.path.join(self.path, rel))
+        if os.path.commonpath([p, self.path]) == self.path and os.path.isfile(p):
+            with open(p, "rb") as f:
+                return f.read()
+        return None
+
+
+class Archive:
+    """zip（APK）里的一个目录：装在应用里时直接从安装包读，不用先解出来。"""
+
+    def __init__(self, path, prefix):
+        self._zip, self._prefix = zipfile.ZipFile(path), prefix
+        self._names = {n for n in self._zip.namelist() if n.startswith(prefix)}
+
+    def read(self, rel):
+        name = self._prefix + rel
+        return self._zip.read(name) if name in self._names else None
+
+
 class Patch(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
     cfg = None
@@ -113,27 +138,25 @@ class Patch(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def _find(self, rel):
+    def _read(self, rel):
         cands = [rel]
         m = STAMP.match(rel)
         if m:
             cands.append(m.group(1) + m.group(2))
-        for root in [*self.cfg.overlay, self.cfg.cache]:
+        for root in self.cfg.roots:
             for c in cands:
-                p = os.path.normpath(os.path.join(root, c))
-                if os.path.commonpath([p, root]) == root and os.path.isfile(p):
-                    return p
+                if (body := root.read(c)) is not None:
+                    return body
         return None
 
     def do_GET(self):
         rel = unquote(urlparse(self.path).path).lstrip("/")
-        p = self._find(rel)
-        if not p:
+        body = self._read(rel)
+        if body is None:
             log("patch", "404 %s" % self.path)
             self.send_response(404)
             self.end_headers()
             return
-        body = open(p, "rb").read()
         log("patch", "200 %s（%d 字节）" % (self.path, len(body)))
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
@@ -145,10 +168,10 @@ class Patch(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
 
-def start(argv=None):
-    """在后台线程里起两个服务，马上返回。手机里（app_boot.py）和游戏服在同一个进程，直接调用这个。"""
+def start(argv=None, roots=None):
+    """在后台线程里起两个服务，马上返回。手机里（app_boot.py）和游戏服在同一个进程，直接调用这个，roots 是补丁服找文件的地方（不给就是 --overlay 和 --cache 的目录）。"""
     ap = argparse.ArgumentParser(description="日服手游的本地 Web API + 补丁服")
-    ap.add_argument("--cache", required=True, help="下载缓存目录（Android/data/.../files/ 解出来的）")
+    ap.add_argument("--cache", required=roots is None, help="下载缓存目录（Android/data/.../files/ 解出来的）")
     ap.add_argument("--overlay", action="append", default=[], help="覆盖目录（先于 --cache 找），可重复")
     ap.add_argument("--game-host", default="10.0.2.2", help="下发给客户端的游戏服地址（客户端看到的电脑地址）")
     ap.add_argument("--game-port", type=int, default=22710, help="下发给客户端的游戏服端口；默认是 server.main 的 22710")
@@ -158,8 +181,7 @@ def start(argv=None):
     ap.add_argument("--bind", default="127.0.0.1", help="监听地址；真机连局域网时用 0.0.0.0")
     ap.add_argument("--wait-for-game", action="store_true", help="应答前等本机的游戏服就绪（装在应用里时用：两边同时启动，客户端可能先到）")
     c = ap.parse_args(argv)
-    c.cache = os.path.abspath(c.cache)
-    c.overlay = [os.path.abspath(d) for d in c.overlay]
+    c.roots = roots or [Folder(d) for d in (*c.overlay, c.cache)]
     c.web_url = "http://%s:%d/" % (c.game_host, c.web_port)
     c.patch_host = "%s:%d/" % (c.game_host, c.patch_port)
     WebApi.cfg = Patch.cfg = c

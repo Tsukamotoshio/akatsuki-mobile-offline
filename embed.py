@@ -1,9 +1,10 @@
 """把服务器装进游戏 APK（patch_apk.py --embed 用）：装上就能玩，不用另开电脑。
 
 往 apktool 解开的目录里加：
-- lib/<ABI>/：Python 3.14 和它的依赖库
+- lib/<ABI>/：Python 3.13 和它的依赖库
 - assets/orpheus/python.zip：标准库、JNI 桥、入口 app_boot.py 和 local_server.py（ServerService.java 解到应用数据目录）
-- assets/orpheus/server.zip：服务器代码、规则、生成好的数据、下载缓存（app_boot.py 解）
+- assets/orpheus/server.zip：服务器代码、规则、生成好的数据（app_boot.py 解）
+- assets/：OBB 的资源和更新过的资源包；assets/orpheus/files/：补丁服发的其他文件。都直接从安装包读（add_files）
 - classesN.dex：apk_inject_java/ 的两个类和 Chaquopy 的 Java 类；清单里登记 provider 和单独进程的 service
 
 Python 用 Chaquopy（MIT 许可证）发布在 Maven Central 的现成组件，不需要 Android SDK：Java 用 ecj 编译、r8 转成 dex，都是下载来的 jar，
@@ -16,7 +17,10 @@ import shutil
 import subprocess
 import urllib.request
 import zipfile
+import zlib
 
+from app_boot import FILES
+from local_server import STAMP
 from server import rowfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,17 +28,18 @@ JAVA_SRC = os.path.join(HERE, "apk_inject_java", "orpheus")
 ABI = "arm64-v8a"
 CENTRAL = "https://repo.maven.apache.org/maven2/"
 CHAQUO = CENTRAL + "com/chaquo/python/"
+# 用 3.13，不用 3.14：3.14.8 在 MuMu（把 arm 指令翻译成 x86 跑）里会写坏内存，几个线程同时干活时大多数会段错误；3.13 同样的测试没有问题
 PARTS = {
-    "target": (CHAQUO + "target/3.14.8-0/target-3.14.8-0-arm64-v8a.zip",
-               "13e1b17b2bd52983e13bf830a47317109f51a00ed23ecd91e8bc7d007c3f9033"),
-    "stdlib": (CHAQUO + "target/3.14.8-0/target-3.14.8-0-stdlib-pyc.zip",
-               "5d31a87468ad6d7db6783e34b7857dcebb7405cf4b33dfeac077e2f9ad20e9f3"),
-    "bootstrap": (CHAQUO + "runtime/bootstrap/17.2.0/bootstrap-17.2.0-3.14.imy",
-                  "159e157116566534ae79df48d4cea413e250e923e5647c25d2e64237d12dea56"),
-    "bridge": (CHAQUO + "runtime/chaquopy/17.2.0/chaquopy-17.2.0-3.14-arm64-v8a.so",
-               "f88a24ef3ba606519ef4418aad7e197147a9a42dd1c268bda7dff157ddccbbcd"),
-    "jni": (CHAQUO + "runtime/libchaquopy_java/17.2.0/libchaquopy_java-17.2.0-3.14-arm64-v8a.so",
-            "de578f4afcbb89037f27fa15f24ff5c162230e5bfd3269440543fe90d6131a71"),
+    "target": (CHAQUO + "target/3.13.16-0/target-3.13.16-0-arm64-v8a.zip",
+               "fae8cfd4d3910b6f978b22279fe820c0c6ba49d0ea20f7b106aa6130f1c8f355"),
+    "stdlib": (CHAQUO + "target/3.13.16-0/target-3.13.16-0-stdlib-pyc.zip",
+               "170942687a810350589202a65b4ee3b4b4c6344c5ddd750cdef35ab6cb727066"),
+    "bootstrap": (CHAQUO + "runtime/bootstrap/17.2.0/bootstrap-17.2.0-3.13.imy",
+                  "7f9baf492f6f55ffaf92de492e239b7d4e8e5ca7a0ab3a07698a35f413495276"),
+    "bridge": (CHAQUO + "runtime/chaquopy/17.2.0/chaquopy-17.2.0-3.13-arm64-v8a.so",
+               "24fdece46f44d5a0037191235d33f700d65cd6761742b747dd7594c5bc0924ad"),
+    "jni": (CHAQUO + "runtime/libchaquopy_java/17.2.0/libchaquopy_java-17.2.0-3.13-arm64-v8a.so",
+            "afc927a07bb62edd108315ed062fe5276029e7bebe692465fa95ae17fff1e3a2"),
     "classes": (CHAQUO + "runtime/chaquopy_java/17.2.0/chaquopy_java-17.2.0.jar",
                 "9cf6f66ba74f89e334f9da3ffade49cfd3f48ed06030557299087216d7054c35"),
     # 再新的 ecj 要用 java.compiler 模块，裁剪过的 JRE（如 jadx 自带的）里没有
@@ -45,11 +50,12 @@ PARTS = {
     "r8": ("https://dl.google.com/dl/android/maven2/com/android/tools/r8/9.6.3/r8-9.6.3.jar",
            "1b6a1ae2e088c7821256c71e1e5df7b0d0b1e4ed397bede779bfe116754895ac"),
 }
+HOLDER_VERSION = "assets/holder/holderVersion.txt"
 MIN_API = "24"
 COMPONENTS = ('<provider android:authorities="com.userjoy.brcmjp.orpheus.server" android:exported="false" android:name="orpheus.ServerStarter"/>\n'
               '        <service android:exported="false" android:name="orpheus.ServerService" android:process=":server"/>')
 # 不进包的：个人的存档和日志、只有生成数据时才用的、测试
-DATA_SKIP = {"build", "backups", "saves", "legacy_build", "legacy_json", "legacy_pc_backup",
+DATA_SKIP = {"overlay", "build", "backups", "saves", "legacy_build", "legacy_json", "legacy_pc_backup",
              "accounts.json", "accounts.json.bak", "gacha_wiki.html"}
 LEGACY_SKIP = ("save_state.json", "chatroom_state.json", "live_stats.json", "dev_", "_")
 BIG = 500_000                      # 字节
@@ -71,8 +77,8 @@ def fetch(key, folder):
     return path
 
 
-def server_files(cache):
-    """[(包里的路径, 本机路径)]：和 tools/jp_mobile 的目录结构一样，另加 cache/。"""
+def server_files():
+    """[(包里的路径, 本机路径)]：和 tools/jp_mobile 的目录结构一样。"""
     out = []
 
     def add(top, keep):
@@ -88,10 +94,23 @@ def server_files(cache):
     add("data", lambda rel: rel.split(os.sep)[1] not in DATA_SKIP)
     add("legacy", lambda rel: rel.count(os.sep) == 1 and not os.path.basename(rel).startswith(LEGACY_SKIP)
         and rel.endswith((".py", ".json", ".tsv")))
-    for root, dirs, files in os.walk(cache):
-        dirs.sort()
-        out += [("cache/" + os.path.relpath(os.path.join(root, n), cache).replace(os.sep, "/"), os.path.join(root, n)) for n in sorted(files)]
     return out
+
+
+def stem(name):
+    """资源包去掉文件名里的更新时间，认出同一个包的新旧版本。dpdncs 的尾数是内容校验值，不同的数是不同的包。"""
+    return name if "dpdncs/" in name else STAMP.sub(r"\1\2", name)
+
+
+def patch_files(cache):
+    """补丁服发给客户端的文件 {相对路径: 本机路径}：原版的下载缓存，我们改过的（overlay）盖住同名的。"""
+    found = {}
+    for top in (cache, os.path.join(HERE, "data", "overlay")):
+        for root, _, files in os.walk(top):
+            for name in files:
+                rel = os.path.relpath(os.path.join(root, name), top).replace(os.sep, "/")
+                found[stem(rel)] = (rel, os.path.join(root, name))
+    return dict(sorted(found.values()))
 
 
 def compact(name, path):
@@ -116,8 +135,8 @@ def write_zip(path, entries):
                     data = f.read()
             digest.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
             info = zipfile.ZipInfo(name, FIXED_TIME)
-            # Unity 的包已经压过，再压只会拖慢安装后的第一次启动
-            info.compress_type = zipfile.ZIP_STORED if name.endswith((".unity3d", ".so", ".zip")) else zipfile.ZIP_DEFLATED
+            # 压过的和要直接读的不再压，省第一次启动的时间
+            info.compress_type = zipfile.ZIP_STORED if name.endswith((".so", ".zip")) else zipfile.ZIP_DEFLATED
             z.writestr(info, data)
     return digest.hexdigest()
 
@@ -160,11 +179,37 @@ def add_classes(work, parts, java, tmp, run, number):
     shutil.move(os.path.join(dex, "classes.dex"), os.path.join(work, "classes%d.dex" % number))
 
 
-def embed(work, cache, lang, java, tools_dir, tmp, run, dex_number):
+def add_files(apk, cache, obb):
+    """往还没签名的 APK 里加大文件（不经过 apktool，省得解出来再压一遍）。
+    OBB 里的资源并进来：Unity 的资源在 OBB 里和在 APK 里路径一样，没有 OBB 时引擎直接从 APK 读，装一个文件就能玩。
+    资源包有更新的直接换成新的（连同登记它们的 holder），客户端第一次打开就是最新，不用下载。"""
+    files = patch_files(cache)
+    bundles = {rel: path for rel, path in files.items() if rel.endswith(".unity3d")}
+    newer = {"assets/" + stem(rel) for rel in bundles}
+    with zipfile.ZipFile(apk, "a") as z, zipfile.ZipFile(obb) as src:
+        taken = set(z.namelist())
+        for info in src.infolist():
+            if info.is_dir() or info.filename == HOLDER_VERSION or stem(info.filename) in newer:
+                continue
+            if info.filename in taken:
+                raise SystemExit("OBB 和 APK 里都有 %s" % info.filename)
+            new = zipfile.ZipInfo(info.filename, info.date_time)
+            new.compress_type = info.compress_type
+            z.writestr(new, src.read(info))
+        for rel, path in files.items():
+            bundle = rel in bundles
+            z.write(path, ("assets/" if bundle else FILES) + rel, zipfile.ZIP_STORED if bundle else zipfile.ZIP_DEFLATED)
+        # 客户端记着上次见过的这个数，变了才按包里的 holder 重新登记资源版本；不改的话，升级安装后会去下载、甚至找不到换过的包
+        with open(bundles["holder/assetbundleHolder.unity3d"], "rb") as f:
+            z.writestr(HOLDER_VERSION, str(zlib.crc32(f.read()) & 0x7FFFFFFF or 1))
+    print("加完文件：%.0f MB" % (os.path.getsize(apk) / 1e6))
+
+
+def embed(work, lang, java, tools_dir, tmp, run, dex_number):
     parts = {k: fetch(k, tools_dir) for k in PARTS}
     assets = os.path.join(work, "assets", "orpheus")
     os.makedirs(assets)
-    for name, entries in (("python", add_python(work, parts)), ("server", [compact(*e) for e in server_files(cache)] + [("app.json", json.dumps({"lang": lang, "game_host": "127.0.0.1"}).encode())])):
+    for name, entries in (("python", add_python(work, parts)), ("server", [compact(*e) for e in server_files()] + [("app.json", json.dumps({"lang": lang, "game_host": "127.0.0.1"}).encode())])):
         path = os.path.join(assets, name + ".zip")
         version = write_zip(path, entries)
         with open(os.path.join(assets, name + ".version"), "w", newline="") as f:

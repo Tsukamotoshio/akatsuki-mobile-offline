@@ -1,8 +1,13 @@
 package orpheus;
 
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Binder;
+import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 import com.chaquo.python.Python;
@@ -20,12 +25,40 @@ public class ServerService extends Service implements Runnable {
     private static final String TAG = "orpheus";
     private static final String[] LIBS = {
         "crypto_chaquopy", "ssl_chaquopy", "sqlite3_chaquopy", "crypto_python", "ssl_python", "sqlite3_python",
-        "python3.14", "python3", "chaquopy_java"};
+        "python3.13", "python3", "chaquopy_java"};
 
     @Override
     public void onCreate() {
         super.onCreate();
+        try {
+            startForeground(1, notification());
+        } catch (Exception e) {
+            Log.w(TAG, "not in the foreground", e);
+        }
         new Thread(null, this, "server", 8 << 20).start();
+    }
+
+    /**
+     * 前台服务要挂的通知，点它回到游戏。不当前台服务的话，游戏切到后台后系统会冻结这个进程，在浏览器里导出、导入存档就没有回应。
+     * 编译用的 android.jar 是 4.1 的，8.0 才有的通知渠道只能反射调用。
+     */
+    private Notification notification() throws ReflectiveOperationException {
+        Notification.Builder builder;
+        if (Build.VERSION.SDK_INT >= 26) {
+            Class<?> type = Class.forName("android.app.NotificationChannel");
+            Object channel = type.getConstructor(String.class, CharSequence.class, int.class)
+                .newInstance(TAG, getApplicationInfo().loadLabel(getPackageManager()), 2);        // IMPORTANCE_LOW：不响
+            NotificationManager.class.getMethod("createNotificationChannel", type)
+                .invoke(getSystemService(Context.NOTIFICATION_SERVICE), channel);
+            builder = Notification.Builder.class.getConstructor(Context.class, String.class).newInstance(this, TAG);
+        } else {
+            builder = new Notification.Builder(this);
+        }
+        Intent game = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        return builder.setSmallIcon(android.R.drawable.star_on)
+            .setContentTitle(getApplicationInfo().loadLabel(getPackageManager()))
+            .setContentIntent(PendingIntent.getActivity(this, 0, game, 1 << 26))        // FLAG_IMMUTABLE
+            .setOngoing(true).build();
     }
 
     /** 游戏进程没了：服务器跟着结束。Python 在一个进程里只能启动一次，留着这个进程下次开游戏会起不来。 */

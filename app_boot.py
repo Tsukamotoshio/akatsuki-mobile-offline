@@ -1,5 +1,6 @@
 """手机里的服务器入口：由 ServerService.java 调用 main(apk, root)，在应用自己的进程里跑游戏服、Web API 和补丁服。
 
+补丁服发的文件（assets/ 下的资源包和 assets/orpheus/files/）直接从安装包读。
 安装包里的 assets/orpheus/server.zip 是 tools/jp_mobile 的程序和生成好的数据（embed.py 打的），解到 root/app，目录结构和电脑上一样，
 所以服务器代码按相对位置找数据、写存档都不用改。升级应用时只覆盖包里带的文件：存档、配置、日志不在包里，不会动。
 """
@@ -11,6 +12,7 @@ import traceback
 import zipfile
 
 ASSET = "assets/orpheus/server.zip"
+FILES = "assets/orpheus/files/"
 VERSION = "assets/orpheus/server.version"
 
 
@@ -102,8 +104,8 @@ def main(apk, root):
         print("==== 启动 %s" % time.strftime("%Y-%m-%d %H:%M:%S"))
         import local_server
         # 客户端一打开就会来问服务器列表：先把这个起来，由它等游戏服就绪
-        local_server.start(["--cache", os.path.join(app, "cache"), "--overlay", os.path.join(app, "data", "overlay"),
-                            "--game-host", "127.0.0.1", "--wait-for-game"])
+        local_server.start(["--game-host", "127.0.0.1", "--wait-for-game"],
+                           [local_server.Archive(apk, FILES), local_server.Archive(apk, "assets/")])
         unpack(apk, app)
         os.chdir(app)
         sys.path.insert(0, app)

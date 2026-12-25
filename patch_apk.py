@@ -32,10 +32,10 @@
   放进新的 classesN.dex，在清单里登记成 ContentProvider（应用启动时系统先建它，它再挂 Activity 生命周期回调），游戏自己的代码不动。
   --admin-port 0 不加。管理页只听 127.0.0.1：服务器装在应用里（--embed）时手机和模拟器都能用，服务器在电脑上时只有模拟器能用。
 
-包名不变，OBB 仍放在 Android/obb/com.userjoy.brcmjp/。签名换成调试密钥，装之前要先卸载原版。
+包名不变，--embed 的包里已经有 OBB 的内容；--host 的包，OBB 仍放在 Android/obb/com.userjoy.brcmjp/。签名换成调试密钥，装之前要先卸载原版。
 
 用法：
-  python tools/jp_mobile/patch_apk.py <原版 APK> -o <输出 APK> --embed <下载缓存目录>    服务器装在应用里
+  python tools/jp_mobile/patch_apk.py <原版 APK> -o <输出 APK> --embed <下载缓存目录> --obb <OBB>    服务器装在应用里
   python tools/jp_mobile/patch_apk.py <原版 APK> -o <输出 APK> --host 10.0.2.2           服务器在电脑上（开发用）
 
 需要 Java 17+（--java，或 PATH 里的 java）。apktool 和 uber-apk-signer 不在时会下载到 --tools-dir，
@@ -322,6 +322,7 @@ def main():
     where = ap.add_mutually_exclusive_group(required=True)
     where.add_argument("--host", help="服务器在电脑上：从手机 / 模拟器看到的电脑地址，如 MuMu 里是 10.0.2.2")
     where.add_argument("--embed", metavar="CACHE", help="把服务器装进 APK（见 embed.py），连应用自己；值是客户端下载缓存的目录")
+    ap.add_argument("--obb", help="--embed 要的：OBB 的内容并进 APK，装一个文件就能玩")
     ap.add_argument("--lang", choices=sorted(LANGS), default="jp", help="界面语言：jp 日文（默认）、zh 繁中")
     ap.add_argument("--web-port", type=int, default=8081, help="游戏 Web API 端口（默认 8081）")
     ap.add_argument("--patch-port", type=int, default=8082, help="补丁服端口（默认 8082）")
@@ -332,6 +333,8 @@ def main():
                     help="apktool / uber-apk-signer 存放目录")
     ap.add_argument("--keep-work", action="store_true", help="保留解包目录（调试用）")
     a = ap.parse_args()
+    if a.embed and not a.obb:
+        ap.error("--embed 还要 --obb")
     a.java = shutil.which(a.java) or a.java
     if os.path.exists(a.java):
         a.java = os.path.abspath(a.java)       # Windows 的 CreateProcess 不认带 / 的相对路径
@@ -353,9 +356,11 @@ def main():
         if a.admin_port:
             inject_admin_dot(work, "http://%s:%d/" % (a.host, a.admin_port))
         if a.embed:
-            add_components(work, embed.embed(work, os.path.abspath(a.embed), a.lang, a.java, a.tools_dir, tmp, run, next_dex(work)))
+            add_components(work, embed.embed(work, a.lang, a.java, a.tools_dir, tmp, run, next_dex(work)))
         unsigned = os.path.join(tmp, "unsigned.apk")
         run([a.java, "-jar", apktool, "b", "-o", unsigned, work])
+        if a.embed:
+            embed.add_files(unsigned, os.path.abspath(a.embed), a.obb)
         signed_dir = os.path.join(tmp, "signed")
         run([a.java, "-jar", signer, "-a", unsigned, "-o", signed_dir, "--allowResign"])
         outs = [f for f in os.listdir(signed_dir) if f.endswith(".apk")]
