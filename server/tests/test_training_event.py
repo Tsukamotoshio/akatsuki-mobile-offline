@@ -493,6 +493,9 @@ def test_the_historic_cutoff_is_the_same_in_the_design_patch_and_the_server():
     spec.loader.exec_module(patch)
     assert patch.HISTORIC_BEFORE == "203001010000"
     assert patch.convert([hist(1, 3, 1, "202008131100", "202009031100"), row(2, _dateStart="201901010600", _dateEnd="203012310600")]) == 1
+    texts = [{"_id": 100060018, "_text": "{0}~{1}期間限定"}, {"_id": 7, "_text": "{0}~{1}"}]
+    assert patch.undate(texts) == 1 and [r["_text"] for r in texts] == ["期間限定", "{0}~{1}"]      # 日期窗清空了，不清会显示 01/01~01/01
+    assert patch.undate(texts) == 0
 
 
 def test_catalog_splits_history_into_brawl_weeks_and_activity_runs(historic):
