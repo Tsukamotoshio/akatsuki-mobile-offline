@@ -9,11 +9,13 @@
   story(ask, args, tell)      剧情引擎做一件事（modules/quest），没有客户端请求的时候用：打赢战斗、训练关和无限之塔的任务……ask 是 services/story.Story 的方法名，tell 假 = 只改状态不发消息。
                               发出点：net/session.py，旧实现那边。
   count(what, best)           成就计数：{事件: 次数}，事件名见 rules/achievement_counts.json；best（可省）{计数: 值} 只记历来最高的。发出点：各玩法模块。
+  arrived()                   客户端到了街区、换了城市。发出点：modules/exploration。
+  gacha_drawn()               抽了一次卡。发出点：modules/gacha。
   combat(what)                戦闘手帳的计数：{计数名: 增量}，名字见 modules/monster_book.COUNTERS。发出点：各玩法模块。
   battle_open(spec, side)     重写的战斗开场（modules/battle）。spec 敌人编成，side 我方名单和站位。发出点：net/session.py，旧实现开战时。
 """
 
-KNOWN = {"new_day", "login", "battle_open", "count", "combat", "story"}
+KNOWN = {"new_day", "login", "battle_open", "count", "combat", "arrived", "gacha_drawn", "story"}
 
 
 class Events:

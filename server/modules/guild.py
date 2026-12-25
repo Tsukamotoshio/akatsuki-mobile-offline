@@ -18,6 +18,7 @@ from ..proto import MODULES
 from ..services import currency as CUR
 from ..services import guild as G
 from ..services import quest as Q
+from ..services import strength as ST
 
 M = MODULES["guild"]
 SAVE_KEYS = G.KEY, G.DONATE
@@ -49,7 +50,7 @@ def register(router):
         return G.donations_left(work, business_day(ctx.clock.now()))
 
     def members(ctx, work):
-        for index, u32, strs in G.member_rpcs(work, ctx.clock.now(), ctx.legacy["team_power"]()):
+        for index, u32, strs in G.member_rpcs(work, ctx.clock.now(), ST.total(ctx.design, ctx.session)):
             ctx.send(index, u32=u32, strs=strs)
 
     def paid(ctx, updates):

@@ -10,6 +10,7 @@ from .services.battle import modifier as M
 from .services.battle import start as BS
 from .services.battle import state as ST
 from .services.battle import status as STATUS
+from .services.strength import SEEN, roles
 
 log = logging.getLogger(__name__)
 START_TURN = 109
@@ -40,7 +41,7 @@ def after(conn):
 
 def saved_keys():
     import quests as Q
-    return Q.SAVE_KEYS
+    return *Q.SAVE_KEYS, SEEN                        # 战力的缓存不用跟着续玩
 
 
 def load(conn):
@@ -72,7 +73,7 @@ def units(conn, fight):
     """全部战斗单位。能力值客户端按表算，这里只给现值和被状态改了的。"""
     given = {**fight.get("roles", {}), **{data["uid"]: data for data in fight["info"]["enemy_roles"] or ()}}
     lost = [(u["role"], u["uid"]) for u in BS.members(fight).values() if u["side"] == ST.PLAYER and not given.get(u["uid"])]
-    given.update((data["uid"], data) for data in conn.battle_roles(lost))
+    given.update((data["uid"], data) for data in roles(conn.design, conn.state, lost))
     out, there = [], {u["order"] for u in ST.on_field(fight)}               # 倒下的敌人给了上场就又站在原地
     for order, u in sorted(BS.members(fight).items()):
         ours = u["side"] == ST.PLAYER

@@ -2,7 +2,6 @@
 import json
 import os
 import sys
-import types
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -55,14 +54,14 @@ def at(hour, minute=0, day=23):
 
 @pytest.fixture
 def call(monkeypatch):
+    monkeypatch.setattr(guild.ST, "total", lambda design, s: 777)
     monkeypatch.setattr(MK, "_cache", {2: {"token": 0, "goods": [[STAR, 10, 1], [STAR, 5, 1]]}, 3: {"token": 0, "goods": [[STAR, 1, 3]]}, 4: {"token": TOKEN, "goods": [[STAR, 2, 2]]}})
     s, router, seen = {"currencies": {str(MIRA): 1100000, str(BC): 1000, str(EARTH): 1000}, "items": {}, "quests": {str(G.QUEST): {"status": Q.COMPLETED}}}, Router(), Counted()
     guild.register(router)
     market.register(router)
 
     def send(cmd, *ints, strs=(), now=at(10), index=S_GUILD):
-        legacy = {"team_power": lambda: 777}
-        return router.dispatch(Ctx(FixedClock(now), s, design=Design(), legacy=legacy, events=seen), Rpc.make(index, [[cmd], list(ints)], strs=[list(strs)]))
+        return router.dispatch(Ctx(FixedClock(now), s, design=Design(), events=seen), Rpc.make(index, [[cmd], list(ints)], strs=[list(strs)]))
     send.s, send.seen = s, seen
     return send
 

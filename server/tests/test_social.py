@@ -31,7 +31,8 @@ class Design:
 
 
 @pytest.fixture
-def call():
+def call(monkeypatch):
+    monkeypatch.setattr(friend.ST, "total", lambda design, s: 777)
     s = {"roles_owned": [201, 302], "role_dupes": {"201": ["role-local-201#1"]}, "role_lv": {"role-local-302": {"lv": 99, "xp": 7}, "role-local-201#1": {"lv": 5, "xp": 3}},
          "deploy_uids": ["gone", "role-local-302"], "player_lv": 12, "player_xp": 34, "player_name": "ロイド", "currencies": {"16": [5000, 0]}, "personal": {"icon": 9, "teamname": "支援課"}}
     router = Router()
@@ -39,7 +40,7 @@ def call():
         module.register(router)
 
     def go(index, u32=(), strs=(), s32=(), seconds=0):
-        ctx = Ctx(FixedClock(NOW + timedelta(seconds=seconds)), s, design=Design(), legacy={"team_power": lambda: 777})
+        ctx = Ctx(FixedClock(NOW + timedelta(seconds=seconds)), s, design=Design())
         return router.dispatch(ctx, Rpc.make(index, u32, (), s32, strs))
     go.s = s
     return go

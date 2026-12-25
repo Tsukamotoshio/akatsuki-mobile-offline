@@ -17,7 +17,7 @@
   274 强化返还 "uid" → 566 [1 成功 / 0 失败]；成功后退回的角色、物品、货币和整套角色同步一起发（规则见 services/role_power）
   267 升级羁绊关系（friendship_unlock 表是空的，没有可解锁的内容，不开放）→ 523 [0]
   268 设羁绊成员 "主角色 uid,成员 uid,…" → 524 [1] + [KizunaModifyData JSON]（role_uid / old_members / new_members / score_list / group_id_list）；
-      失败 524 [0]。成员战力分的能力值由桥 member_attrs 算，规则见 services/kizuna
+      失败 524 [0]。成员战力分的能力值见 services/strength，规则见 services/kizuna
   271 图鉴 → 529 ["[角色组, …]"]。规则见 services/role_manage
   257 同步 → 513
   258 保存当前套 [单套 JSON] → 514 [套号] + [存下的那套]（没存成就回原来那套，客户端按它显示；不回保存按钮会一直转圈）
@@ -51,6 +51,7 @@ from ..services.role_advancing import advance
 from ..services.kizuna import MODIFY_REPLY, RELATION_REPLY, modify_json, set_members
 from ..services.role_power import inherit, role_return
 from ..services.role_manage import DISBAND_MAX, book, change_avatar, disband, expand
+from ..services.strength import attrs
 from ..services.role_training import Failed, train
 from ..services.role_instances import capacity
 from ..services.role_sync import ADDITIONAL, old_save_extra, push
@@ -297,7 +298,7 @@ def register(router):
         uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]
         work = work_copy(ctx, ("kizuna",))
         try:
-            result = set_members(ctx.design, work, uids[0] if uids else "", uids[1:], ctx.legacy["member_attrs"])
+            result = set_members(ctx.design, work, uids[0] if uids else "", uids[1:], lambda uid, rid: attrs(ctx.design, ctx.session, uid, rid))
         except Failed as e:
             log.info("设羁绊成员失败：%s（请求 %r）", e, rpc.strs)
             return ctx.send(C_ROLE, u32=[[MODIFY_REPLY], [0]], strs=[[""]])

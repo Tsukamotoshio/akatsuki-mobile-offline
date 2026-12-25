@@ -65,10 +65,12 @@ def register(router):
 
     @router.route(S_EXPLORATION, M.up["Sync"])
     def sync(ctx, rpc):
+        ctx.emit("arrived")
         ctx.defer(lambda: ctx.legacy["exploration_sync"]() or [])
 
     @router.route(S_EXPLORATION, M.up["SwitchCity"])
     def switch_city(ctx, rpc):
+        ctx.emit("arrived")
         city = rpc.u32[1][0] if len(rpc.u32) > 1 and rpc.u32[1] else 0
         if city not in CT.city_maps(ctx.design) or city not in CT.open_cities(ctx.design, ctx.session, ctx.clock.now().timestamp()):
             log.info("去不了城市 %s：没有开放", city)
@@ -79,6 +81,7 @@ def register(router):
 
     @router.route(S_EXPLORATION, M.up["UpdateLocation"])
     def update_location(ctx, rpc):
+        ctx.emit("arrived")
         city = rpc.u32[1][1] if len(rpc.u32) > 1 and len(rpc.u32[1]) > 1 else 0
         if city in CT.city_maps(ctx.design):
             arrive(ctx, city)

@@ -46,9 +46,6 @@ class Conn:
     def gain_exp(self, exp):
         self.told.append(("exp", exp))
 
-    def team_power(self):
-        return 9
-
     def story_later(self):
         self.told.append("later")
 

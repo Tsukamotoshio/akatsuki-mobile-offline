@@ -15,7 +15,6 @@ from server.ids import C_ACHIEVEMENT, C_BACKPACK, C_CURRENCY, C_ENERGY, C_LEVEL,
 from server.modules import achievement as N                        # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import achievement as A                       # noqa: E402
-from server.services import bag as B                               # noqa: E402
 from server.tests.squad import ENERGY, LEVEL                    # noqa: E402
 from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
 
@@ -120,15 +119,10 @@ def test_poll_returns_the_queue_once():
     assert A.poll(s) is None and s["achv_pending"] == []
 
 
-class AchLegacy(Legacy):
-    def providers(self):
-        return dict(super().providers(), recent_power=lambda: 0)
-
-
 def call(session, cmd, ints=(), legacy=None):
     router = Router()
     N.register(router)
-    providers = (legacy or AchLegacy()).providers()
+    providers = (legacy or Legacy()).providers()
     ctx = Ctx(FixedClock(datetime(2026, 12, 23, 12, tzinfo=timezone.utc)), session, design=Design(), legacy=providers)
     return router.dispatch(ctx, Rpc.make(S_ACHIEVEMENT, u32=[[cmd], list(ints)], u64=[[88]]))
 

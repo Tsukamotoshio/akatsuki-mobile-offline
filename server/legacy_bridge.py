@@ -21,27 +21,25 @@ import game_server as GS                                              # noqa: E4
 from . import legacy_battle as FIN                                   # noqa: E402
 from . import legacy_resume as LR                                     # noqa: E402
 from . import rewrite as RW                                           # noqa: E402
-from .core.dispatch import command                                   # noqa: E402
-from .ids import C_ARENA, C_CONQUERING, C_ENERGY, C_EXPLORATION, C_NOTIFICATION, S_EXPLORATION   # noqa: E402
-from .proto import MODULES                                           # noqa: E402
+from .ids import C_ARENA, C_CONQUERING, C_ENERGY, C_EXPLORATION, C_NOTIFICATION   # noqa: E402
+from .modules.quest import TOWN_DELAY, settle                      # noqa: E402
 from .core.clock import SystemClock                                    # noqa: E402
 from .services import achievement_count as AN                         # noqa: E402
 from .services import notification as NT                              # noqa: E402
 from .services import energy as EN                                    # noqa: E402
 from .services import level as LV                                      # noqa: E402
-from .services.craft import Crafts, craft_data                        # noqa: E402
 from .services import cities as CT                                    # noqa: E402
 from .services import dungeon as DG                                   # noqa: E402
 from .services import dungeon_battle as DB                             # noqa: E402
 from .services import quest as QUEST                                  # noqa: E402
 from .services import resume as RS                                    # noqa: E402
 from .services import role_instances as RI                            # noqa: E402
+from .services import strength as STR                              # noqa: E402
 from .services import role_sync as RSY                               # noqa: E402
 from .services.airship import behaviors                              # noqa: E402
-from .services.role_data import ITEM_DROP, NORMAL, RoleData, sync_role_message   # noqa: E402
+from .services.role_data import ITEM_DROP, NORMAL, sync_role_message   # noqa: E402
 from .services import tutorial as TU                                  # noqa: E402
 from .services.battle import start as BS                              # noqa: E402
-from .services.battle.hero import Heroes                              # noqa: E402
 from .services.battle import state as ST                              # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -653,7 +651,7 @@ def install_achievement(design):
         if name.startswith(("on_", "sync_", "heal_")) or name in ("bump", "ensure_reward_notifications"):
             setattr(A, name, nothing)
     A.grant = lambda conn, ids, silent=False: conn.achieve(ids, silent)
-    A._team_power = lambda conn: conn.team_power()
+    A._team_power = lambda conn: STR.total(conn.design, conn.state)
 
 
 def install_monster_book(design):
@@ -720,9 +718,6 @@ def install_quest(design):
     H.send_exploration_sync = lambda conn, quests=None: conn._exploration_sync()
 
 
-STORY_DELAY = 1.5                                    # 秒。客户端收到战斗结算之后切回街区要一会儿，剧情晚一点发
-POWER_FRESH = 60                                     # 秒
-GACHA_DELAY = 20                                     # 秒。抽卡之后隔这么久才开下一个教学：翻卡动画约 10 秒，指引在抽到的角色那一页上开会挡住「確認」
 
 
 def install_training(design):
@@ -846,9 +841,6 @@ def add_save_keys(store, keys):
     Q.SAVE_KEYS = tuple(store.keys)
 
 
-ARRIVALS = [MODULES["exploration"].up[k] for k in ("Sync", "SwitchCity", "UpdateLocation")]         # 客户端到了街区 / 换了城市
-
-
 class LegacyConn(GS.Conn):
     design = None                                    # install_role 设（新模块拼同步数据要用）
     snapshot = False                                 # 这条请求处理完就存一份战斗，不等下一个 109
@@ -856,7 +848,7 @@ class LegacyConn(GS.Conn):
     store = None                                     # 登录的账号的 Store（会话层设）
     teller = None                                    # 会话层设的 fn(ask, *args)：剧情引擎做一件事
     skip_quests = frozenset()                        # 不做的教学任务，接到就完成（配置 skip_tutorials）
-    power_seen = 0, None                             # 上次算的总战力和时刻
+    timer = None                                     # 会话层设的 fn(秒, fn, key)，见 core/context 的 after
     opener = None                                    # 会话层设的 fn(spec, side) → 开成没有：重写的战斗开场
 
     def __init__(self, addr, out):
@@ -876,9 +868,6 @@ class LegacyConn(GS.Conn):
         state = self.state
 
         return {
-            "gacha_drawn": self._gacha_drawn,
-            "member_attrs": self._member_attrs,
-            "team_roles": self._team_roles,
             "dungeon_mirror": self._dungeon_mirror,
             "dungeon_battle": lambda uid, spec: FIN.open_dungeon(self, uid, spec),
             "battle_over": lambda battle: FIN.over(self, battle),
@@ -902,8 +891,6 @@ class LegacyConn(GS.Conn):
             "quests_finished": self._quests_finished,
             "story_battle": self._story_battle,
             "event_shop": self._event_shop,
-            "team_power": self.team_power,
-            "recent_power": self.recent_power,
         }
 
     def push(self, index, uint32=None, uint64=None, sint32=None, strings=None):
@@ -943,18 +930,9 @@ class LegacyConn(GS.Conn):
         """剧情引擎做一件事。"""
         return self.teller(ask, *args)
 
-    gacha_timer = None
-
-    def story_later(self, delay=STORY_DELAY):
-        """过一会儿看看有没有步骤的条件满足了（打够了魔兽、拿到了东西）、有没有教学该开：客户端回到街区以后才播得了剧情。"""
-        def settle():
-            busy = self.state.get("in_battle") or self.state.get(DG.RUN) or self.state.get("story_battle_clearing")
-            if self in GS.ACTIVE_CONNS and self.store is not None and not self.quitting and not busy:       # 断线了的下次登录再说
-                self.story("refresh")
-        timer = threading.Timer(delay, settle)
-        timer.daemon = True
-        timer.start()
-        return timer
+    def story_later(self):
+        """回到街区以后看看剧情有没有往下走（modules/quest.settle）。"""
+        self.timer(TOWN_DELAY, settle)
 
     def _quests_finished(self, qids):
         """任务完成之后的连带：每日任务的计数、扭蛋解锁。"""
@@ -965,7 +943,7 @@ class LegacyConn(GS.Conn):
             if self.design.row("quest", qid)["_type"] == QUEST.DAILY:
                 hooks.append(lambda: self.count({"daily_quest": 1}))
             if qid == Q.Q101:                                             # 序章剧情播完：客户端没有可以回的场景，要送进城
-                hooks.append(lambda: threading.Timer(STORY_DELAY, FIN.to_city, (self,)).start())
+                hooks.append(lambda: threading.Timer(TOWN_DELAY, FIN.to_city, (self,)).start())
             for hook in hooks:
                 try:
                     hook()
@@ -1025,27 +1003,6 @@ class LegacyConn(GS.Conn):
             D.fire_trigger(self, lesson)
         elif quest and not Q.done(self, quest):
             Q.complete(self, quest)
-
-    def _member_attrs(self, uid, rid):
-        """羁绊战力分要的最终能力值（客户端的算法，取整）：{"hp", "str", "ats", "def", "adf", "spd"}；算不出给 None。"""
-        kits = self._kits([(rid, uid)])
-        if not kits:
-            return None
-        attrs = Heroes(self.design).sheet(kits[0]["role"], kits[0]["plate"]).attrs
-        return {name: int(attrs[a]) for name, a in (("hp", 2), ("str", 6), ("def", 7), ("ats", 8), ("adf", 9), ("spd", 10))}
-
-    def _team_roles(self, run=None):
-        """run 这一局（不给就是主编成）的战斗用 RoleData 原型：[[先发], [替补]]，空位和认不出的 uid 跳过。"""
-        return [self.battle_roles(row) for row in DG.members(self.state, run)]
-
-    def battle_roles(self, members):
-        """[(角色, uid)] → 客户端直接拿来当战斗单位的 RoleData（带战技），按手游的表拼：旧实现的 battle_role_def 读 PC 版的角色表，没有★7、★8。"""
-        return [BS.role_data(kit) for kit in self._kits(members)]
-
-    def _kits(self, members):
-        """[(角色, uid)] → 战斗单位的原料（BS.kits）；认不出的角色跳过。"""
-        known = [m for m in members if self.design.row("role", m[0])]
-        return BS.kits(self.design, RoleData(self.design), self.state, known, Crafts(self.design), craft_data(self.design, self.state))
 
     # 旧实现读的地城状态（战斗、物品进リュック都看它）。新的进出（modules/dungeon）每次变化都经 dungeon_mirror 同步过来。
     # 清理的键和旧实现离本（dungeon.push_exit）清的一致，另加 dungeon_section、dungeon_loot
@@ -1167,13 +1124,6 @@ class LegacyConn(GS.Conn):
             for u32, s32, strs in MA.result_messages(*self.arena_done):
                 self.push(C_ARENA, uint32=u32, sint32=s32, strings=strs)
 
-    def _gacha_drawn(self):
-        """抽卡之后的剧情：抽卡教学看的是这里。"""
-        self.story("happened", "event", "gacha")
-        if self.gacha_timer:                         # 接着又抽了：从这一次重新算
-            self.gacha_timer.cancel()
-        self.gacha_timer = self.story_later(GACHA_DELAY)
-
     def _push_star_plates(self):
         """星盘（メディカルクォーツ）没有自己的同步请求，旧实现在导力器同步之后推。"""
         import starplate as SP
@@ -1198,21 +1148,6 @@ class LegacyConn(GS.Conn):
         if added:
             Q.persist(self)
         return added
-
-    def recent_power(self):
-        """算成就用的总战力：战斗中、一分钟以内用上次算的（客户端每 5 秒问一次，算一遍要拼全队的能力值）。"""
-        value, at = self.power_seen
-        now = time.monotonic()
-        if at is None or now - at > POWER_FRESH and not self.state.get("in_battle"):
-            value = self.team_power()
-            self.power_seen = value, now
-        return value
-
-    def team_power(self):
-        """总战力，和客户端显示的一样：每人 (HP×4 + STR×10 + ATS×10 + DEF×5 + ADF×5) × SPD ÷ 200，最高的一个 + 其余的一成。只看主编成的先发。"""
-        team = [self._member_attrs(uid, rid) for rid, uid in DG.members(self.state)[0]]
-        scores = [(a["hp"] * 4 + (a["str"] + a["ats"]) * 10 + (a["def"] + a["adf"]) * 5) * a["spd"] // 200 for a in team if a]
-        return max(scores) + (sum(scores) - max(scores)) // 10 if scores else 0
 
     def gain_exp(self, exp):
         """加分队经验，升级了推 AP；等级的更新由调用方推（无限之塔要等结算点完）。返回升了几级。"""
@@ -1241,8 +1176,6 @@ class LegacyConn(GS.Conn):
     def before(self, rpcs):
         """每个上行消息处理之前 / 之后：存断线续玩要用的状态（legacy_resume）。出错只记日志。"""
         self._checkpoint(LR.before, rpcs)
-        if self.logged_in and any(r.index == S_EXPLORATION and command(r) in ARRIVALS for r in rpcs):
-            self.story_later()
 
     def after(self):
         self._checkpoint(LR.after)

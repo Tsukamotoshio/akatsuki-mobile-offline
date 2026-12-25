@@ -18,6 +18,7 @@ from ..services import bag as B
 from ..services import currency as CUR
 from ..services import energy as EN
 from ..services import level as LV
+from ..services import strength as ST
 from ..services.role_sync import push as push_roles
 
 M = MODULES["achievement"]
@@ -54,7 +55,7 @@ def register(router):
     def init(ctx, rpc):
         try:
             s = AN.run(ctx, silent=True)
-            packets = AC.init_packets(ctx.design, s, AN.progress(ctx.design, s, ctx.legacy["recent_power"]))
+            packets = AC.init_packets(ctx.design, s, AN.progress(ctx.design, s, lambda: ST.recent(ctx)))
         except Exception:
             log.exception("成就同步出错")
             return reply(ctx, rid_of(rpc), 33, INIT_ERROR)

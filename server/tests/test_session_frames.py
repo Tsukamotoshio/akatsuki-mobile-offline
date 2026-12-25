@@ -4,9 +4,11 @@ import threading
 import os
 import sys
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.clock import FixedClock                           # noqa: E402
+from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_SESSION, S_STATUS                         # noqa: E402
 from server.modules import login, status                           # noqa: E402
@@ -38,6 +40,7 @@ class Legacy:
         self.state = {}
         self.lock = threading.RLock()
         self.healed = False
+        self.quitting = False
 
     def before(self, rpcs):
         pass
@@ -218,3 +221,66 @@ def test_legacy_timer_waits_for_request():
 
     assert command(Rpc.make(S_STATUS, u32=[[999]])) == 999
     assert asyncio.run(run()) == {"request": 1, "timer": 1}
+
+
+def test_after_runs_once_per_key_and_not_when_the_player_has_left():
+    ran = []
+
+    async def run():
+        s = Session(None, Writer(), Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), None, None, Legacy, login.enter)
+        s._store = SimpleNamespace(keys=(), save=lambda state: None)
+
+        def ask(ctx):
+            ctx.after(0.05, lambda ctx: ran.append("old"), key="k")
+            ctx.after(0.05, lambda ctx: ran.append("new"), key="k")
+            ctx.after(0, lambda ctx: ctx.put("done", True))
+            ctx.after(0.15, lambda ctx: ran.append("gone"))
+        s._run(ask)
+        await asyncio.sleep(0.1)
+        s._closed = True
+        await asyncio.sleep(0.1)
+        return s.legacy.state
+    assert asyncio.run(run()) == {"done": True} and ran == ["new"]
+
+
+def test_after_is_forgotten_when_the_request_fails():
+    r, started = Router(), []
+
+    @r.route(S_STATUS, 999)
+    def broken(ctx, rpc):
+        ctx.after(1, print)
+        raise ValueError
+
+    ctx = Ctx(None, {}, timer=lambda *args: started.append(args))
+    r.dispatch(ctx, Rpc.make(S_STATUS, u32=[[999]]))
+    ctx.run_later()
+    assert not started
+
+
+def test_a_failed_attempt_leaves_the_rest_of_the_request_alone():
+    ctx = Ctx(None, {"bag": {"a": 1}})
+    ctx.state("bag")["a"] = 2
+
+    def broken():
+        ctx.state("bag")["a"] = 3
+        ctx.put("more", 1)
+        ctx.send(C_SESSION)
+        raise ValueError
+    assert ctx.attempt("坏的", broken) is None and ctx.attempt("好的", lambda n: n + 1, 1) == 2
+    ctx.commit()
+    assert ctx.session == {"bag": {"a": 2}} and not ctx.out
+
+
+def test_a_timer_replaced_while_it_waits_for_the_lock_does_not_run():
+    ran = []
+
+    async def run():
+        s = Session(None, Writer(), Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), None, None, Legacy, login.enter)
+        s._store = SimpleNamespace(keys=(), save=lambda state: None)
+        with s.legacy.lock:
+            s.timer(0, lambda ctx: ran.append("old"), "k")
+            await asyncio.sleep(0.05)                              # 到点了，在等锁
+            s.timer(0.05, lambda ctx: ran.append("new"), "k")
+        await asyncio.sleep(0.15)
+    asyncio.run(run())
+    assert ran == ["new"]

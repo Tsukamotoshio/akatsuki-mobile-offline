@@ -246,7 +246,6 @@ def call(session, ints, at=NOW):
     N.register(router)
     providers = TS.Legacy().providers()
     log = Counted()
-    providers.update(gacha_drawn=lambda: log.append("drawn"))
     ctx = Ctx(FixedClock(at), session, design=D, legacy=providers, events=log)
     return router.dispatch(ctx, Rpc.make(S_GACHA, u32=[[1], list(ints)])), log
 
@@ -258,7 +257,7 @@ def test_route_syncs_roles_before_the_reply_and_replies_in_the_client_shape():
     assert order.index((C_CURRENCY, 513)) < order.index((C_ROLE, 513)) < order.index((C_GACHA, 2))
     reply = out[order.index((C_GACHA, 2))]
     assert reply.u32[0] == (2,) and reply.u32[1][:2] == (0, 0) and len(reply.u32[1]) == 12 and len(json.loads(reply.strs[0][0])) == 10
-    assert log[0]["gacha"] == 10 and log[1:] == ["drawn"] and s["gacha_draws"] == {"21": 10}
+    assert log[0]["gacha"] == 10 and log.names == ["count", "gacha_drawn"] and s["gacha_draws"] == {"21": 10}
 
 
 def test_route_reads_the_quests_for_unlock_conditions():

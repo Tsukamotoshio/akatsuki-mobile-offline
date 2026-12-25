@@ -15,6 +15,7 @@ from functools import lru_cache
 from . import beginner_carnival as BC
 from . import notification as NT
 from . import quest as QS
+from . import strength as ST
 from . import training_event as TE
 from .achievement import notification_of, reward_of, total_point, unclaimed
 from .airship import COOKING_RECIPES
@@ -330,7 +331,7 @@ def books(ctx):
 def run(ctx, silent=False):
     """在请求里结算一次，通知的变更发给客户端。返回结算后的存档视图。"""
     s = {**ctx.session, **books(ctx)}
-    changes = settle(ctx.design, s, ctx.clock.now(), ctx.legacy["recent_power"], silent)
+    changes = settle(ctx.design, s, ctx.clock.now(), lambda: ST.recent(ctx), silent)
     _publish(ctx, s, changes)
     return s
 

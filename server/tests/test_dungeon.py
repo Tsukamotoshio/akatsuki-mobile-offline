@@ -145,7 +145,7 @@ S_MAX_HP, S_MAX_EP = 2, 4
 class Legacy(dict):
     """桥的替身：记下同步给旧实现的一局和开的战斗。"""
     def __init__(self, busy=False):
-        super().__init__(team_roles=lambda run=None: [[{"id": 201, "uid": "role-local-201"}], []], dungeon_mirror=self.mirror, dungeon_battle=self.battle)
+        super().__init__(dungeon_mirror=self.mirror, dungeon_battle=self.battle)
         self.mirrored, self.battles, self.busy = [], [], busy
 
     def mirror(self, run):
@@ -160,8 +160,9 @@ def call(session, cmd, args=(), legacy=None, events=None):
     router = Router()
     N.register(router, rng=random.Random(1))
     ctx = Ctx(FixedClock(NOW), session, design=D, legacy=legacy if legacy is not None else Legacy(), events=events)
-    out = router.dispatch(ctx, Rpc.make(S_DUNGEON, s32=[[cmd], list(args)], strs=[[]]))
-    return out
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(N, "roles", lambda design, s, members: [{"id": rid, "uid": uid} for rid, uid in members])
+        return router.dispatch(ctx, Rpc.make(S_DUNGEON, s32=[[cmd], list(args)], strs=[[]]))
 
 
 def test_routes_enter_begin_trigger_retreat_exit():

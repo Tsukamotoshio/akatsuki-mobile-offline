@@ -31,6 +31,7 @@ from ..services import resume as RS
 from ..services import team as TM
 from ..services.battle import start as BS
 from ..services.craft import craft_data
+from ..services.strength import roles
 
 M = MODULES["dungeon"]
 SAVE_KEYS = (DG.RUN, DL.WATER, *DR.KEYS)
@@ -48,6 +49,11 @@ def _ints(rpc):
 
 def _error(ctx, code, strs=()):
     ctx.send(C_DUNGEON, s32=[[REPLY_ERROR], [code]], strs=[list(strs)])
+
+
+def fighters(ctx, run):
+    """这一局的 [[先发], [替补]]，每人是战斗用的 RoleData。"""
+    return [roles(ctx.design, ctx.session, row) for row in DG.members(ctx.session, run)]
 
 
 def register(router, rng=None):
@@ -76,7 +82,7 @@ def register(router, rng=None):
         ctx.legacy["dungeon_mirror"](run)
         log.info("进本：副本 %s / %s，楼层 %s，锚点宝箱 %s", run["instance"], run["section"], run["floors"], [it[2] for it in run["dynamic"]])
         ctx.send(C_DUNGEON, s32=[[DG.REPLY_ENTER], [run["instance"], 0, 0]],
-                 strs=[[DG.floor_json(data, run), DG.team_json(ctx.design, run, ctx.legacy["team_roles"](run))]])
+                 strs=[[DG.floor_json(data, run), DG.team_json(ctx.design, run, fighters(ctx, run))]])
 
     @router.route(S_DUNGEON, M.up["RECONNECT"])
     def reconnect(ctx, rpc):
@@ -90,7 +96,7 @@ def register(router, rng=None):
         battle = ctx.legacy["resume_load"](run)
         log.info("地城重连：副本 %s / %s，第 %s 层%s", run["instance"], run["section"], run["floor"] + 1, "，战斗中" if battle else "")
         done = (ctx.state("dungeon_mob_done") or {}).get(run["floors"][run["floor"]]) or ()
-        team = DG.team_rows(ctx.design, run, ctx.legacy["team_roles"](run))
+        team = DG.team_rows(ctx.design, run, fighters(ctx, run))
         ctx.send(C_DUNGEON, s32=[[DG.REPLY_ENTER], [run["instance"], 1, 0]],
                  strs=[DG.reconnect_strings(DG.floors(), run, team, ctx.legacy["team_condition"](), done)])
 

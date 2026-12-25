@@ -13,6 +13,7 @@ from ..core.context import UID
 from ..ids import C_FRIEND, S_FRIEND
 from ..proto import MODULES
 from ..services import profile as P
+from ..services import strength as ST
 
 M = MODULES["friend"]
 SAVE_KEYS = ()
@@ -41,7 +42,7 @@ def register(router):
     def query_player(ctx, rpc):
         if not (rpc.strs and rpc.strs[0] and rpc.strs[0][0] == UID):
             return nobody(ctx, rpc)
-        me = P.friend(ctx.design, ctx.session, ctx.legacy["team_power"](), ctx.clock.now())
+        me = P.friend(ctx.design, ctx.session, ST.total(ctx.design, ctx.session), ctx.clock.now())
         send(ctx, "queryplayer_reply", [json.dumps(me, ensure_ascii=False, separators=(",", ":"))], [NIL])
 
     def nobody(ctx, rpc):

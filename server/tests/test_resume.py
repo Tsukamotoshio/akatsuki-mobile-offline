@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -56,7 +57,6 @@ class Legacy(dict):
     def __init__(self, session, restored):
         super().__init__(resume_load=self.load, resume_drop=lambda run: self.calls.append(("drop", run)),
                          resume_battle=lambda: [(C_BATTLE, [[RS.RESUME], []], [[]], [["1"]])],
-                         team_roles=lambda run=None: [[{"id": 1, "uid": "p0"}, {"id": 2, "uid": "p1"}], []],
                          team_condition=lambda: {"p0": {"1": 50, "5": 80}}, exploration_sync=lambda: self.calls.append("sync"))
         self.session, self.restored, self.calls = session, restored, []
 
@@ -83,7 +83,12 @@ def test_continue_outside_a_dungeon_resumes_the_battle_or_syncs_again():
     assert call({}, legacy, S_EXPLORATION, u32=[[144], [0]]) == [] and legacy.calls == ["sync"]
 
 
-def test_continue_in_a_dungeon_rebuilds_the_floor_then_the_battle(monkeypatch):
+@pytest.fixture
+def team(monkeypatch):
+    monkeypatch.setattr(dungeon, "fighters", lambda ctx, run: [[{"id": 1, "uid": "p0"}, {"id": 2, "uid": "p1"}], []])
+
+
+def test_continue_in_a_dungeon_rebuilds_the_floor_then_the_battle(monkeypatch, team):
     monkeypatch.setattr(DG, "floors", lambda path=None: FLOORS)
     session = {DG.RUN: RUN}
     legacy = Legacy(session, {"in_battle": True, "dungeon_mob_done": {"a": ["10"], "b": ["11"]}})
@@ -119,7 +124,7 @@ def test_login_checkpoint(run, checkpoint):
     assert json.loads(general.sync_json({DG.RUN: run}))["checkpoint_id"] == checkpoint
 
 
-def test_reconnecting_stands_where_the_last_interaction_was(monkeypatch):
+def test_reconnecting_stands_where_the_last_interaction_was(monkeypatch, team):
     monkeypatch.setattr(DG, "floors", lambda path=None: FLOORS)
     session = {DG.RUN: dict(RUN, opened=[])}
     legacy = Legacy(session, {})
@@ -151,9 +156,14 @@ def test_entering_a_dungeon_drops_the_ledger_of_the_last_battle():
 
 
 def test_a_repeated_continue_does_not_roll_the_session_back():
-    from types import SimpleNamespace
     from server import legacy_resume as LR
     conn = SimpleNamespace(resuming=True, state={RS.KEY: RS.freeze({"in_battle": True, "turn": 1}, [])})
     assert LR.load(conn) and conn.state["turn"] == 1
     conn.state["turn"] = 2
     assert LR.load(conn) and conn.state["turn"] == 2
+
+
+def test_the_cached_power_is_not_part_of_the_snapshot(monkeypatch):
+    from server import legacy_resume as LR
+    monkeypatch.setitem(sys.modules, "quests", SimpleNamespace(SAVE_KEYS=("items",)))
+    assert RS.freeze({"items": 1, "power_seen": (5, 1.0), "turn": 2}, LR.saved_keys())["state"] == {"turn": "2"}

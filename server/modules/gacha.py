@@ -113,7 +113,7 @@ def register(router):
             if result["daily"]:
                 ctx.send(C_GACHA, u32=[[DAILY], [0, box_id]], strs=[[]])
             ctx.emit("count", what=AN.drawn(ctx.design, result["rolled"]))
-            ctx.defer(lambda: ctx.legacy["gacha_drawn"]() or [])
+            ctx.emit("gacha_drawn")
 
     @router.route(S_GACHA, LAST_ONE)
     def last_one(ctx, rpc):

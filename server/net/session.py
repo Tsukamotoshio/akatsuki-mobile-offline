@@ -6,6 +6,7 @@ RC4 流必须按顺序加密、写出。
 """
 import asyncio
 import logging
+import threading
 
 from .. import record
 from ..accounts import Refused
@@ -32,13 +33,15 @@ class Session:
         self._on_login = on_login                     # modules.login.enter：读完档以后进游戏的第一件事
         self._events = events
         self._on_request = on_request                 # modules.login.tick：每个上行消息之前（跨日检查）
-        self._logged_in = False
+        self._logged_in = self._closed = False
+        self._timers = {}                             # {key: 还没到点的定时器}，见 timer
         self._loop = asyncio.get_running_loop()
         self._enc = FrameEncoder(KEY_S2C)
         self.addr = writer.get_extra_info("peername")[:2]
         self.legacy = make_legacy(self.addr, self.send)
         self.legacy.opener = self.open_battle
         self.legacy.teller = self.story
+        self.legacy.timer = self.timer
         self._rec = record.Recorder(self.addr) if record.DIR else None
 
     def send(self, msgs):
@@ -63,6 +66,7 @@ class Session:
         except (OSError, ValueError) as e:                    # 断线、包头校验不对：这条连接到此为止
             log.info("%s:%d 断开：%r", *self.addr, e)
         finally:
+            self._closed = True
             self.legacy.close()
             if self._rec:
                 self._rec.close()
@@ -79,7 +83,7 @@ class Session:
 
     def _ctx(self):
         return Ctx(self._clock, self.legacy.state, self._store, self._design, legacy=self.legacy.providers(),
-                   events=self._events)
+                   events=self._events, timer=self.timer)
 
     def _run(self, fn):
         """在一个事务里跑 fn(ctx)，成功就提交并发出它排的消息；出错记日志、什么都不留（和分发层的规矩一样）。
@@ -94,6 +98,26 @@ class Session:
         self._send_rpcs(ctx.out)
         ctx.run_later()
         return True
+
+    def timer(self, seconds, fn, key=None):
+        """过几秒在自己的事务里跑 fn(ctx)（Ctx.after）。和请求排队；断线、被顶掉、強制終了之后不跑。"""
+        def run():
+            with self.legacy.lock:
+                if key is not None:
+                    if self._timers.get(key) is not timer:     # 等锁的时候又重排了
+                        return
+                    del self._timers[key]
+                if self._closed or self._store is None or self.legacy.quitting:
+                    return
+                self._run(fn)
+                self.legacy.after()                            # 改的状态也要进断线续玩的快照
+        if key in self._timers:
+            self._timers.pop(key).cancel()
+        timer = threading.Timer(seconds, run)
+        timer.daemon = True
+        if key is not None:
+            self._timers[key] = timer
+        timer.start()
 
     def open_battle(self, spec, side):
         """重写的战斗开场，单独一个事务：旧实现的定时器里、应答之后都能开。返回开成没有。"""

@@ -386,7 +386,7 @@ def test_battle_messages_without_a_battle_are_ignored():
     assert not router.handles(record, {}) and router.handles(record, {module.FIGHT: {"units": {}}})
 
 
-def test_resume_leaves_fallen_enemies_out_and_fallen_allies_in():
+def test_resume_leaves_fallen_enemies_out_and_fallen_allies_in(monkeypatch):
     from server import legacy_resume as LR
     world = World(1)
     fight, team = world.fight, [u for u in world.fight["units"].values() if u["side"] == S.PLAYER]
@@ -396,7 +396,8 @@ def test_resume_leaves_fallen_enemies_out_and_fallen_allies_in():
     foes[-1]["table"] = {**foes[-1]["raw"], S.MAX_HP: 5}                                    # 血量被关卡规则改过
     team[0]["rates"] = {M.TARRY + 23: 50, M.CAST + 3: 180}
     team[-1]["spelling"] = {"skill": FIELD_ART, "point": [3, 4], "ally": False, "fallen": False}
-    conn = SimpleNamespace(battle_roles=lambda members: [{"id": rid, "uid": uid, "level": 1} for rid, uid in members])
+    monkeypatch.setattr(LR, "roles", lambda design, s, members: [{"id": rid, "uid": uid, "level": 1} for rid, uid in members])
+    conn = SimpleNamespace(design=None, state={})
     units = LR.units(conn, fight)
     assert [u["uid"] for u in units] == [u["uid"] for _, u in sorted(BS.members(fight).items())]
     shown = {u["uid"] for u in units if u["appear"]}
@@ -661,20 +662,6 @@ def test_counts_reach_the_combat_record(monkeypatch):
     monkeypatch.setitem(sys.modules, "battlestats", SimpleNamespace(bump=lambda c, key, n: book.append((key, n)), watch_role=lambda c, role: book.append(role)))
     conn._battle_count({"scraft": 1, "sbreak": 1, "arts": 1, "kill": 3, "ko": 2, "dispel": 1, "cure": 1, "counter": 2}, [100113])
     assert book == [("sbreak", 1), ("evade", 2), ("disarm", 1), 100113] and conn.state == {}
-
-
-def test_bridge_builds_units_from_the_mobile_tables_and_skips_unknown_roles(monkeypatch):
-    from server import legacy_bridge as LB
-    conn = LB.LegacyConn.__new__(LB.LegacyConn)
-    row = {"_id": 80219, "_craftGroup": 80201}
-    monkeypatch.setattr(LB.LegacyConn, "design", SimpleNamespace(row=lambda name, rid: row if rid == 80219 else None), raising=False)
-    conn.state = {"roles_owned": [80219, 5]}
-    monkeypatch.setattr(LB, "RoleData", lambda design: None)
-    monkeypatch.setattr(LB, "Crafts", lambda design: None)
-    monkeypatch.setattr(LB, "craft_data", lambda design, state: {"80201": {"crafts": [7]}})
-    monkeypatch.setattr(LB.BS, "kits", lambda design, builder, state, members, crafts, book: [{"role": {"id": rid, "uid": uid}, "book": book} for rid, uid in members])
-    assert conn.battle_roles([(80219, "a"), (5, "b")]) == [{"id": 80219, "uid": "a", "crafts": [7]}]
-    assert conn._member_attrs("b", 5) is None
 
 
 # ---- 格子 ----

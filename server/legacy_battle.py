@@ -30,6 +30,7 @@ from .services import endless_tower as ET
 from .services import guild as G
 from .services import level as LV
 from .services import resume as RS
+from .services import strength as STR
 from .services.airship_session import battle_bonus
 from .services.battle import damage
 from .services.battle import start as BS
@@ -302,7 +303,7 @@ def _raid_end(conn, hurt):
     _safely("レイドバトル的成就", AN.raid, state, now, hurt)
     if state.get(G.KEY):
         _safely("ギルドポイント", currency.grant, conn, G.POINTS, G.RAID_POINTS)
-        for index, u32, strs in G.member_rpcs(state, now, conn.team_power()):
+        for index, u32, strs in G.member_rpcs(state, now, STR.total(conn.design, state)):
             conn.push(index, uint32=u32, strings=strs)
     Q.persist(conn)
     index, u32, s32, strs = challenge_module.sync_rpc(st, now)

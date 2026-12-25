@@ -103,6 +103,7 @@ class Ctx:
     # 调用前不要对它们会改的存档键取工作副本，否则提交时会把它们的修改盖掉
     legacy: dict = field(default_factory=dict)
     events: object = None                            # core.events.Events；测试里可以不给（emit 就什么都不做）
+    timer: object = None                             # 会话层给的 fn(秒, fn, key)，见 after；测试里可以不给（after 就什么都不做）
     _work: dict = field(default_factory=dict)
     later: list = field(default_factory=list)       # 发完以后做的事，见 after_send
 
@@ -118,6 +119,21 @@ class Ctx:
     def after_send(self, fn):
         """提交、消息都发出去以后再做 fn()：旧实现的连带自己推包，先推的话会被这次请求里更早算好的旧值盖掉（例：任务奖励之后又加的 BC）。"""
         self.later.append(fn)
+
+    def attempt(self, what, fn, *args):
+        """做一件失败了也不连累这次请求的事：出错只记日志，它改的东西、排的消息都撤掉，返回 None。"""
+        work, out, later = copy.deepcopy(self._work), len(self.out), len(self.later)
+        try:
+            return fn(*args)
+        except Exception:
+            log.exception("%s 出错，这一项不算", what)
+            self._work = work
+            del self.out[out:], self.later[later:]
+
+    def after(self, seconds, fn, key=None):
+        """提交之后再过几秒，另开一个事务跑 fn(ctx)。同一个 key 又排一次就从这一次重新算。那时断线了就不跑。"""
+        if self.timer:
+            self.after_send(lambda: self.timer(seconds, fn, key))
 
     def run_later(self):
         for fn in self.later:

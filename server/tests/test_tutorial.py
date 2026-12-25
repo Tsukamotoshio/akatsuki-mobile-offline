@@ -5,9 +5,10 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from server.ids import C_QUEST, C_TRIGGER, S_QUEST, S_TRIGGER       # noqa: E402
+from server.ids import C_QUEST, C_TRIGGER, S_EXPLORATION, S_QUEST, S_TRIGGER       # noqa: E402
 from server.core.dispatch import Router                             # noqa: E402
-from server.modules import quest as quest_module, trigger as trigger_module                           # noqa: E402
+from server.core.events import Events                              # noqa: E402
+from server.modules import exploration, quest as quest_module, trigger as trigger_module                           # noqa: E402
 from server.net.rpc import Rpc                                      # noqa: E402
 from server.services import quest as Q                              # noqa: E402
 from server.services import tutorial as TU                          # noqa: E402
@@ -188,3 +189,39 @@ def test_every_rule_refers_to_a_tutorial_or_a_quest_and_ends():
             if n in rules and n not in seen:
                 seen.add(n)
                 todo += [m if isinstance(m, int) else m[0] for m in rules[n]["after"]]
+
+
+def test_drawing_finishes_the_gacha_lesson_and_looks_again_after_the_cards():
+    s, started = done(101, 102, 9001, 9002, 9003, 9018, 9009), []
+    TS.play(s, "refresh")
+    assert open_ones(s) == [9004]
+    ctx = TS.ctx(s)
+    ctx.timer = lambda *args: started.append(args)
+    quest_module.gacha_drawn(ctx)
+    ctx.commit()
+    ctx.run_later()
+    assert open_ones(s) == [] and [(seconds, key) for seconds, _, key in started] == [(quest_module.GACHA_DELAY, "gacha")]
+    for busy in ("in_battle", "dungeon_run", "story_battle_clearing"):
+        ctx = TS.ctx({**s, busy: 1})
+        started[0][1](ctx)
+        assert not ctx.out
+    ctx = TS.ctx(s)
+    started[0][1](ctx)
+    ctx.commit()
+    assert open_ones(s) == [9013]
+
+
+def test_coming_to_town_looks_at_the_story_again():
+    events, started = Events(), []
+    quest_module.subscribe(events)
+    ctx = TS.ctx({})
+    ctx.events, ctx.timer = events, lambda *args: started.append(args)
+    for name in ("Sync", "SwitchCity", "UpdateLocation"):
+        router = Router()
+        exploration.register(router)
+        ctx.design = TS.D
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(exploration.CT, "city_maps", lambda design: {})
+            router.dispatch(ctx, Rpc.make(S_EXPLORATION, u32=[[exploration.M.up[name]], [1]]))
+    ctx.run_later()
+    assert [(seconds, fn) for seconds, fn, _ in started] == [(quest_module.TOWN_DELAY, quest_module.settle)] * 3

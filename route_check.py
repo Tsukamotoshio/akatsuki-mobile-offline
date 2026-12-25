@@ -102,7 +102,7 @@ class Providers(dict):
 
     def __init__(self):
         super().__init__(
-            team_power=lambda: 0, recent_power=lambda: 0, event_shop=lambda event: 0)
+            event_shop=lambda event: 0)
 
     def __missing__(self, key):
         return lambda *a, **k: []
