@@ -82,7 +82,7 @@ def conn(monkeypatch):
     c = LB.LegacyConn.__new__(LB.LegacyConn)
     c.design, c.state, c.granted = Design(), {"roles_owned": [1, 2], "battle_result": {}}, {}
     monkeypatch.setattr("server.services.guild.sepith", lambda design, g: [(100, 2)])
-    for name, fakes in {"currency": {"grant": lambda c, t, n: c.granted.update({t: n})}, "achv": {"on_role_levelup": lambda *a: None}, "quests": {"persist": lambda c: None}}.items():
+    for name, fakes in {"currency": {"grant": lambda c, t, n: c.granted.update({t: n})}, "quests": {"persist": lambda c: None}}.items():
         monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(**fakes))
     monkeypatch.setattr("server.legacy_battle.battle_bonus", lambda design, session: (0, 100))
     monkeypatch.setattr("server.services.battle.damage.load", lambda: {"gift_chance": 100})

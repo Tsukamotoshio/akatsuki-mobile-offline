@@ -5,8 +5,7 @@
   19 Reward [成就 id] → 36 [0] + [id 的文本]（客户端据此标已领）；放不下 / 没达成 / 没奖励回 36 [3]
   20 RewardAll → 37 [0] + [{"all_success": 1, "list": [领成功的 id]}]（放不下的留着，有没领成的 all_success 为 0 客户端会提示）
   21 RoleExchangeData → 38 [0] + ["[]"]（手游新增的角色交换数据，没有内容）；22 Sharing → 39 [0]（分享成就，回成功即可）
-计数（达成）还在旧实现：各模块里的 achv.bump / grant / sync_progress 直接改会话状态，这个模块读它们改的结果。
-迁到事件（core/events.py）要等各玩法模块迁完（战斗收口时一起做）；那之前这里只管存储、同步、领奖。
+计数和达成在 services/achievement_count：各模块发 count 事件，同步和轮询的时候结算。
 """
 import json
 import logging
@@ -14,6 +13,7 @@ import logging
 from ..ids import C_ACHIEVEMENT, C_BACKPACK, S_ACHIEVEMENT
 from ..proto import MODULES
 from ..services import achievement as AC
+from ..services import achievement_count as AN
 from ..services import bag as B
 from ..services import currency as CUR
 
@@ -21,10 +21,23 @@ M = MODULES["achievement"]
 log = logging.getLogger(__name__)
 INIT, POLL, REWARD, REWARD_ALL, EXCHANGE, SHARING = 17, 18, 19, 20, 21, 22
 INIT_ERROR, POLL_ERROR = 1, 2
-SAVE_KEYS = ()
-KEYS = ("achievements", "achv_rewarded", "items", "item_slot_next", "currencies", "backpack_buys", "ship_bonus", "orbments",
+SAVE_KEYS = (AN.SEEN,)
+KEYS = ("achievements", "achv_rewarded", *B.STORE, "currencies", "backpack_buys", "ship_bonus", "orbments",
         "roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus", "role_luck",
         "role_locked", "equip_items", "role_max_extra", "role_book", "equip_lv", "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub", "_orbment_dirty")
+
+
+def subscribe(events):
+    events.on("count", count)
+
+
+def count(ctx, what, best=None):
+    """best：记历来最高的 {计数: 值}。"""
+    s = AN.books(ctx)
+    AN.count(s, ctx.clock.now(), what)
+    AN.best(s, best or {})
+    for key, value in s.items():
+        ctx.put(key, value)
 
 
 def register(router):
@@ -37,7 +50,8 @@ def register(router):
     @router.route(S_ACHIEVEMENT, INIT)
     def init(ctx, rpc):
         try:
-            packets = AC.init_packets(ctx.design, ctx.session, ctx.legacy["achv_progress"]())
+            s = AN.run(ctx, silent=True)
+            packets = AC.init_packets(ctx.design, s, AN.progress(ctx.design, s, ctx.legacy["recent_power"]))
         except Exception:
             log.exception("成就同步出错")
             return reply(ctx, rid_of(rpc), 33, INIT_ERROR)
@@ -46,8 +60,8 @@ def register(router):
 
     @router.route(S_ACHIEVEMENT, POLL)
     def poll(ctx, rpc):
-        work = {"achv_pending": ctx.state("achv_pending", [])}
         try:
+            work = AN.run(ctx)
             payload = AC.poll(work)
         except Exception:
             log.exception("成就轮询出错")
@@ -70,6 +84,7 @@ def register(router):
             for update in r["updates"]:
                 index, u32, s32, strs = CUR.update_rpc(update)
                 ctx.send(index, u32=u32, s32=s32, strs=strs)
+        AN.claimed(ctx, [r["aid"] for r in results])
         if any(r["gave_roles"] for r in results):
             teams = ctx.legacy["roles_teams"](ctx.state("teams"))
             ctx.put("teams", teams)
@@ -99,7 +114,7 @@ def register(router):
     def reward_all(ctx, rpc):
         work = work_copy(ctx)
         try:
-            done, results, failed = AC.claim_all(ctx.design, work, AC.manual_ids(ctx.design) | set(ctx.legacy["achv_manual"]()))
+            done, results, failed = AC.claim_all(ctx.design, work, AC.manual_ids(ctx.design))
         except Exception:
             log.exception("一键领取成就出错")
             return reply(ctx, rid_of(rpc), 37, 4, "")

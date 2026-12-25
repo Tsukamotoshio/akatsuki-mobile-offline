@@ -31,13 +31,14 @@ from .mail import bag_fits
 from .gacha_pools import QuestView
 
 SAVE_KEYS = ("training_cleared", "qb_entrance", "qb_purchase")
-KEYS = (*SAVE_KEYS, *EN.KEYS, "items", "item_slot_next", "currencies", B.GAINED)
+KEYS = (*SAVE_KEYS, *EN.KEYS, *B.STORE, "currencies")
 READ = ("quests", "player_lv", "orbments", "backpack_buys", "ship_bonus", "achievements")             # backpack_buys：背包变化推送里算容量要读；achievements：扫荡要看评价星达成了没有
 RUSH_ITEM, RUSH_MAX = 98, 10                                              # TrainingEventRushDefine：自動訓練チケット（物品 98）每回 1 张，一次 1 – 10 回
 JST_HOURS, RESET_HOURS = 9, 6
 HISTORIC_BEFORE = "203001010000"                                           # 日期窗在这之前结束的关卡是「历史关卡」：设计包里改成靠 hidden 开关（design/training_event_open.py），由排期决定开不开
 BRAWL_START, BRAWL_WEEKS = date(2023, 6, 1), 5                             # 大乱闘表里只有 2023-06-01（周四）起 5 周的内容，每周四换，5 周一循环
 HIDDEN_AT = 1                                                             # hidden 的值：早已过去的时刻（_closeParam 0，客户端要 现在 > 值 才显示）
+CLEARED = "training_cleared"                                              # 存档键：通关过哪些关 {关: 1}
 RUN_GAP_DAYS = 30                                                         # 同一章里相隔超过这么多天的两批关卡算两次活动
 
 
@@ -46,9 +47,7 @@ class Refused(Exception):
 
 
 def mark_cleared(s, stage):
-    book = dict(s.get("training_cleared") or {})
-    book[str(int(stage))] = 1
-    s["training_cleared"] = book
+    s[CLEARED] = {**(s.get(CLEARED) or {}), str(int(stage)): 1}
 
 
 def panel_seconds(now_ts):

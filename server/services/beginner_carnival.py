@@ -2,7 +2,7 @@
 
 表 beginner_carnival：_day 阶段、_category 类、_order 类里第几个；_type 1 是任务（条件和奖励在 _achievement 指的成就，_achvType 8），2 是阶段奖励（_reward 礼盒）。
 客户端 BeginnerCarnivalUtil：阶段一直全开（GetDayCount 是最大阶段数）；任务完成 = 有这个成就；阶段奖励可领 = 该阶段的任务全完成；全领完后入口消失。
-任务的达成走成就那一套（桥的 progress_map 把 progress 并进去，达成、通知、百分比都一样），所以这里只算 {成就: (当前, 门槛)}。
+任务的达成走成就那一套（services/achievement_count），所以这里只算 {成就: (当前, 门槛)}。
 门槛是成就表的 _checkCount，NEED 里的按说明文本。COUNTS 的来源：
   "cum_…"（achv_cum 的累计计数）、"train"（熟練度訓練次数）、"role_train"（角色训练次数）、"level"（分队等级，门槛在 LEVELS）、"role30"（到 30 级的角色数）、"power"（队伍总战力）、
   "raid" / "raid_damage"（レイドバトル）、整数（任务号，完成了就算）。一类的三个任务来源不一样时写三个。
@@ -43,6 +43,11 @@ def tasks(design):
     return [r for r in design.table("beginner_carnival").values() if r["_type"] == TASK]
 
 
+def power_tasks(design):
+    """看队伍总战力的成就。"""
+    return [r["_achievement"] for r in tasks(design) if COUNTS[r["_day"], r["_category"]] == "power"]
+
+
 def progress(design, s, power):
     """{成就: (当前, 门槛)}。power 是现在的队伍总战力。"""
     cum, raid, achievements = s.get("achv_cum") or {}, s.get("raid_all") or {}, design.table("achievement")
@@ -63,22 +68,21 @@ def progress(design, s, power):
 
 
 def enhanced(item):
-    """强化了一件装备要加的计数。"""
-    return ["cum_enhance"] + [key for key, hit in (("cum_enhance_weapon", item["_class"] == WEAPON), ("cum_enhance_armor", item["_class"] == ARMOR),
-                                                   ("cum_enhance_blue", item["_rarity"] == BLUE)) if hit]
+    """强化了一件装备算哪些事（rules/achievement_counts.json 的 events）。"""
+    return ["enhance"] + [key for key, hit in (("enhance_weapon", item["_class"] == WEAPON), ("enhance_armor", item["_class"] == ARMOR), ("enhance_blue", item["_rarity"] == BLUE)) if hit]
 
 
 def remade(item):
-    return ["cum_remake"] + ["cum_remake_weapon"] * (item["_class"] == WEAPON)
+    return ["remake"] + ["remake_weapon"] * (item["_class"] == WEAPON)
 
 
 def stage_cleared(row):
-    """通关了一个 training_event 关卡要加的计数。"""
+    """通关了一个 training_event 关卡算哪些事。"""
     if row["_book"] == MELEE_BOOK:
-        return ["cum_melee"]
+        return ["melee_stage"]
     if row["_book"] == MATERIAL_BOOK and row["_chapterStr"] == MATERIAL_CHAPTER:
-        return ["cum_material_stage"]
-    return ["cum_prologue_hard"] if (row["_book"], row["_chapter"], row["_difficulty"]) == (0, 0, HARD) else []
+        return ["material_stage"]
+    return ["prologue_hard"] if (row["_book"], row["_chapter"], row["_difficulty"]) == (0, 0, HARD) else []
 
 
 def receive(design, s, rid, ts):

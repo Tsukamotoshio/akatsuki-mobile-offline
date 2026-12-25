@@ -114,6 +114,9 @@ def test_enhance_rejects_bad_input():
 
 
 class EnhConn:
+    def count(self, what):
+        """成就的计数在 test_achievement_count。"""
+
     def __init__(self, mira, items, extra=None):
         self.state, self.pushed = {"currencies": {"16": mira}, "items": items, "item_slot_next": 20}, []
         self.state.update(extra or {})

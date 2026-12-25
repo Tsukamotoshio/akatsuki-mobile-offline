@@ -10,6 +10,7 @@ import json
 import logging
 
 from ..ids import C_BACKPACK, C_BEGINNER_CARNIVAL, S_BEGINNER_CARNIVAL
+from ..services import achievement_count as AN
 from ..services import bag as B
 from ..services import beginner_carnival as BC
 from ..services import currency as CUR
@@ -18,7 +19,7 @@ SYNC, RECEIVE, START = 1, 2, 3
 SYNC_REPLY, RECEIVE_REPLY, START_REPLY = 17, 18, 19
 OK, RECEIVE_ERROR = 0, 18
 SAVE_KEYS = (BC.KEY,)
-KEYS = (BC.KEY, "achv_rewarded", "currencies", "items", "item_slot_next")
+KEYS = (BC.KEY, "achv_rewarded", "currencies", *B.STORE)
 READ = ("achievements", "orbments", "backpack_buys", "ship_bonus",
         "roles_owned", "role_base_gone", "role_dupes", "role_uid_override", "role_max_extra")
 log = logging.getLogger(__name__)
@@ -35,12 +36,12 @@ def register(router):
 
     @router.route(S_BEGINNER_CARNIVAL, SYNC)
     def sync(ctx, rpc):
-        ctx.legacy["achv_sync"]()                                   # 等级、任务这些不在事件里计数的，打开面板时补授
+        AN.run(ctx)                                                 # 刚达成的马上能领，不等下一次轮询
         reply(ctx, rpc, SYNC_REPLY, [OK], sync_payload(ctx.state(BC.KEY, {})))
 
     @router.route(S_BEGINNER_CARNIVAL, START)
     def start(ctx, rpc):
-        ctx.legacy["achv_sync"]()
+        AN.run(ctx)
         state = ctx.state(BC.KEY, {})
         if not state.get("start"):                   # 只记第一次（连点、重发都不改）
             state["start"] = int(ctx.clock.now().timestamp())
@@ -64,4 +65,4 @@ def register(router):
             ctx.send(index, u32=u32, s32=s32, strs=strs)
         reply(ctx, rpc, RECEIVE_REPLY, [OK, rid, ts])
         if got["achievement"]:
-            ctx.defer(lambda: ctx.legacy["achv_claimed"]([{"aid": got["achievement"], "level": 0, "energy": None, "new_roles": []}]) or [])
+            AN.claimed(ctx, [got["achievement"]])

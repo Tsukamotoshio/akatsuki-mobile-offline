@@ -105,7 +105,7 @@ class Providers(dict):
         super().__init__(
             capacity=lambda: (-750, 800), deployment=lambda: R.DEFAULT_DEPLOY, team=lambda: R.EMPTY_TEAM, craft_data=lambda: {},
             roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY), behavior=lambda uid, rid: 0,
-            achv_progress=lambda: {}, team_power=lambda: 0, event_shop=lambda event: 0, role_extra=lambda rid, uid, data: None, orbment_resync=lambda: None,
+            team_power=lambda: 0, recent_power=lambda: 0, event_shop=lambda event: 0, role_extra=lambda rid, uid, data: None, orbment_resync=lambda: None,
             save_team=lambda raw: None, save_deployment=lambda slots: None)          # 旧实现收不下（真的会校验队员）
 
     def __missing__(self, key):
@@ -139,8 +139,8 @@ def check(per_route, part, parts):
         save = json.load(f)
     router = Router()
     register_all(router)
-    # 先做一次登录时的角色同步和任务同步：按现有角色整理编成（去掉已经不在的实例）、补上该开的教学，这是存档本身的整理，不算乱填请求改的
-    for module, cmd in (("role", 257), ("quest", 256)):
+    # 先做一次登录时的角色、任务、成就同步：按现有角色整理编成（去掉已经不在的实例）、补上该开的教学、结算成就，这是存档本身的整理，不算乱填请求改的
+    for module, cmd in (("role", 257), ("quest", 256), ("achievement", 17)):
         router.dispatch(Ctx(SystemClock(), save, design=design, legacy=Providers()), Rpc.make(MODULES[module].up_index, u32=[[cmd], []], strs=[[]]))
     blob = pickle.dumps(save)                                       # 每个请求还原一份，比深拷贝快
     buckets = {m.up_index: m.bucket for m in MODULES.values()}

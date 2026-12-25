@@ -58,8 +58,8 @@ def register(router):
             ctx.send(index, u32=u32, s32=s32, strs=strs)
 
     def progress(ctx, work, **exp):
-        standing = G.standing(ctx.design, work.get(G.KEY))
-        ctx.defer(lambda: ctx.legacy["guild_progress"](*standing, **exp) or [])
+        level, techs = G.standing(ctx.design, work.get(G.KEY))
+        ctx.emit("count", what=exp, best={"cum_guild_lv": level, **{"cum_guild_tech%d" % lv: sum(t >= lv for t in techs) for lv in range(2, 6)}})
 
     @route("sync")
     def sync(ctx, work, ints, strs):
@@ -97,7 +97,7 @@ def register(router):
         got = G.donate(ctx.design, work, business_day(ctx.clock.now()), group, list(zip(ints[2::2], ints[3::2])))
         paid(ctx, got["updates"])
         send(ctx, "donate", [0, group, got["lv"], got["xp"], got["gained"], left(ctx, work)], [UID])
-        progress(ctx, work, **{"exp" if group == G.HALL else "tech_exp": got["gained"]})
+        progress(ctx, work, **{"guild_exp" if group == G.HALL else "guild_tech_exp": got["gained"]})
 
     @route("build_set")
     def build_set(ctx, work, ints, strs):

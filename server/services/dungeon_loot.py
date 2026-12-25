@@ -20,6 +20,7 @@ from . import currency as CUR
 
 RULES_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules", "dungeon_chests.json")
 KEYED = "keyed"
+GOLD = ("high", KEYED)                                       # 算「金宝箱」的档位
 FORCE = {"giftbox": 1, "itemdrop": 0}               # rewards.resolve 的 force
 WATER = "dungeon_bc_water"
 BC_START, BC_STEP, BC_PITY, BC_AMOUNT = 10, 5, 18, 10

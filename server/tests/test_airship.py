@@ -21,6 +21,7 @@ from server.services import bag as B                               # noqa: E402
 from server.services import currency as CUR                        # noqa: E402
 from server.services.role_instances import capacity                # noqa: E402
 from server.services.role_manage import Failed, expand             # noqa: E402
+from server.tests.counting import Counted  # noqa: E402
 
 T0 = 1_800_000_000
 WOOD, DISH = 500, 501
@@ -126,7 +127,7 @@ def test_ship_upgrade_checks_level_and_quest_and_pays_together():
     s.update(player_lv=5, quests={})
     h = ship(s)
     h.upgrade_ship()                                               # 第一级没有任务条件
-    assert h.st["rank"] == 1 and CUR.get(s, 16) == 9900 and B.count(s, WOOD) == 48 and h.counts == {"rank": 1}
+    assert h.st["rank"] == 1 and CUR.get(s, 16) == 9900 and B.count(s, WOOD) == 48
     refused(h.upgrade_ship)
     s["quests"] = {"252": {"status": 4}}
     B.take(s, WOOD, 47)
@@ -275,7 +276,7 @@ def test_production_pays_material_and_harvests_when_done():
     done = ship(s, T0 + 7198)                                      # 客户端可能快几秒
     assert done.line_left(1, 1) == 0
     assert done.harvest(1, 1) == [(0, DISH, 1), (0, DISH, 1)]
-    assert B.count(s, DISH) == 2 and done.counts == {"cum_cabin_make": 1, "cum_cooking": 1} and done.changes
+    assert B.count(s, DISH) == 2 and done.counts == {"cabin_make": 1, "cooking": 1, "dish": 2, "element_stone": 0} and done.changes
     refused(done.harvest, 1, 1)
     refused(done.harvest_all)
 
@@ -294,7 +295,7 @@ def test_full_bag_keeps_the_product():
     had = CUR.get(s, 16)
     got = late.harvest_all()                                       # 出钱的那条照收
     assert {(slot, line) for slot, line, _, _ in got} == {(2, 1)} and len(got) == 3 and late.cabin(1)["produce_line"]
-    assert CUR.get(s, 16) - had == late.counts["cum_airship_income"] == sum((1000, 2000)[i] for *_, i in got)
+    assert CUR.get(s, 16) - had == late.counts["airship_income"] == sum((1000, 2000)[i] for *_, i in got)
 
 
 def test_haste_costs_bc_by_the_time_left():
@@ -346,9 +347,9 @@ def test_capacity_counts_the_ship():
 
 # ---- 路由 ----
 def call(s, cmd, *args, strs=(), at=T0):
-    clock, counts = FixedClock(datetime.fromtimestamp(at, timezone.utc)), []
-    ctx = Ctx(clock=clock, session=s, design=Design(), legacy={"behavior": lambda uid, rid: 2 if rid == 13 else 0, "airship_counts": counts.append,
-                                                                "roles_sync": lambda teams: [(C_ROLE, [[257]], [["{}"]])]})
+    clock, counts = FixedClock(datetime.fromtimestamp(at, timezone.utc)), Counted()
+    ctx = Ctx(clock=clock, session=s, design=Design(), legacy={"behavior": lambda uid, rid: 2 if rid == 13 else 0,
+                                                                "roles_sync": lambda teams: [(C_ROLE, [[257]], [["{}"]])]}, events=counts)
     router = Router()
     N.register(router)
     router.dispatch(ctx, Rpc.make(S_AIRSHIP, [[N.M.up[cmd]], list(args)], (), (), [list(strs)]))
@@ -382,11 +383,11 @@ def test_replies():
     data = json.loads(replies(out)[0][1][0][0])
     assert replies(out)[0][0] == [[1], [1, 0]] and data["cabin_list"]["1"]["produce_line"] == {"1": [100, 7200, 7140, 2]} and data["unlock_list"]["11"] is True
     out, counts = call(s, "SkipProduct", 1, 1)
-    assert [head for head, _ in replies(out)] == [[[22], [1]], [[21], [1, 1, 1]]] and counts == [{"cum_cabin_make": 1, "cum_cooking": 1}]
+    assert [head for head, _ in replies(out)] == [[[22], [1]], [[21], [1, 1, 1]]] and counts == [{"cabin_make": 1, "cooking": 1, "dish": 2}]
     assert json.loads(replies(out)[1][1][0][0]) == {"production_list": [DISH, DISH], "indexs": [0, 0]}
     call(s, "StartProduce", 1, 1, 51, 100, 2)
     out, counts = call(s, "HarvestAllProduct", at=T0 + 7200)
-    assert json.loads(replies(out)[0][1][0][0]) == {"all_product": [[1, 1, DISH, 0]] * 2} and counts == [{"cum_cabin_make": 1, "cum_cooking": 1}]
+    assert json.loads(replies(out)[0][1][0][0]) == {"all_product": [[1, 1, DISH, 0]] * 2} and counts == [{"cabin_make": 1, "cooking": 1, "dish": 2}]
     assert replies(call(s, "MoveCabinToStorage", 1)[0])[0][0] == [[5], [1, 1, 1]]
 
 

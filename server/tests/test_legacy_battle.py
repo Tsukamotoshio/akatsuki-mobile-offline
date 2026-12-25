@@ -40,6 +40,12 @@ class Conn:
     def story(self, ask, *args):
         self.told.append((ask, *args))
 
+    def achieve(self, ids, silent=False):
+        self.told.append(("stars", ids))
+
+    def team_power(self):
+        return 9
+
     def story_later(self):
         self.told.append("later")
 
@@ -67,7 +73,6 @@ def old(monkeypatch):
              "quests": dict(persist=note("persist"), done=lambda conn, q: q in done, start=note("accept"), complete=lambda conn, q, run_reward: (done.add(q), log.append(("complete", q, run_reward)))),
              "handlers": dict(push_role_sync=note("roles"), push_level_sync=note("levels")),
              "leveling": dict(push_update=note("level"), add_xp=note("xp")),
-             "achv": dict(grant=note("stars"), _period=lambda conn, kind: conn.state.setdefault(kind, {"counts": {}}), sync_progress=note("sync"), bump=note("bump"), _team_power=lambda conn: 9),
              "rewards": dict(grant_result=lambda conn, res, tag="": log.append(("gift", res["currency"]))),
              "items": dict(grant=note("item")), "currency": dict(grant=note("money")),
              "training": dict(extend_reward_json=lambda conn, out: out["items"].update({7: 1}), after_battle=note("training"))}
@@ -200,7 +205,7 @@ def test_a_tower_floor_gives_its_first_clear_gift_once(old, monkeypatch):
         conn.state["battle_mobs"] = {"source": "tower", "trigger_id": 2001}
         assert json.loads(FIN.over(conn, fight())[1])["items"] == {"300011": 1} and conn.state["player_level_push_pending"]
         first = [] if again else [("accept", 601), ("complete", 601, False), ("gift", {16: 150})]
-        assert [e for e in old.log if e[0] not in ("win", "persist")] == [("gift", {16: 1100}), ("xp", 50), *first, ("stars", [71, 72])]
+        assert [e for e in old.log if e[0] not in ("win", "persist")] == [("gift", {16: 1100}), ("xp", 50), *first] and ("stars", [71, 72]) in conn.told
     old.log.clear()
     FIN.over(conn, fight((0, 0), (5,)))
     assert names(old) == ["persist"]
@@ -213,8 +218,8 @@ def test_a_raid_records_the_damage_whoever_wins(old, monkeypatch):
     FIN.closed(conn)
     assert conn.state["challenge"]["damage"] == 80 and [e for e in old.log if e[0] == "item"] == [("item", 8056, 1), ("item", 261, 2)]
     assert [p[1] for p in conn.pushed] == [209, 784, 786] and json.loads(conn.pushed[2][3][0]) == [{"id": 8056, "count": 1}, {"id": 261, "count": 2}]
-    assert conn.state["day"]["counts"] == {"d_raid": 1, "d_raid_damage": 80} and conn.state["week"]["counts"] == {"w_raid": 1, "w_raid_damage": 80}
-    assert conn.state["raid_all"] == {"total": 80, "battles": 1, "best": 80} and "bump" not in names(old)
+    assert conn.state["achv_daily"]["counts"] == {"d_raid": 1, "d_raid_damage": 80} and conn.state["achv_weekly"]["counts"] == {"w_raid": 1, "w_raid_damage": 80}
+    assert conn.state["raid_all"] == {"total": 80, "battles": 1, "best": 80}
 
 
 def test_a_raid_in_a_guild_reports_only_what_was_granted(old, monkeypatch):
@@ -224,7 +229,7 @@ def test_a_raid_in_a_guild_reports_only_what_was_granted(old, monkeypatch):
     conn = Conn(guild={"uid": "g"}, battle_mobs={"source": "raid"})
     FIN.over(conn, fight((30, 0), (100, 100)))
     FIN.closed(conn)
-    assert ("money", FIN.G.POINTS, FIN.G.RAID_POINTS) in old.log and ("bump", "cum_raid_zero") in old.log
+    assert ("money", FIN.G.POINTS, FIN.G.RAID_POINTS) in old.log and conn.state["achv_cum"]["cum_raid_zero"] == 1
     assert [p[0] for p in conn.pushed] == [C_BATTLE, 562, C_CHALLENGE, C_CHALLENGE] and json.loads(conn.pushed[3][3][0]) == [{"id": 8056, "count": 1}]
 
 

@@ -261,7 +261,7 @@ def test_bridge_settles_and_ends_the_fight(monkeypatch, game):
     c = LB.LegacyConn.__new__(LB.LegacyConn)
     c.state = s
     c.push = lambda index, **buckets: pushed.append((index, buckets["uint32"][0][0]))
-    c._achv = lambda *calls: given.append(calls)
+    c.count = given.append
     monkeypatch.setattr(energy, "get", lambda conn, t: 7)
     monkeypatch.setattr(energy, "set_energy", lambda conn, t, v: given.append(v))
     monkeypatch.setattr("server.core.clock.SystemClock.now", lambda self: NOW)

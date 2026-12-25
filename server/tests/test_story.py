@@ -89,7 +89,7 @@ D = Design()
 
 def ctx(session, **legacy):
     given = {"skip_quests": lambda: frozenset(), "quests_finished": lambda q: [], "story_battle": lambda t: [], "exploration_sync": lambda: [],
-             "event_shop": lambda e: 0, "quest_heal": lambda: None, **legacy}
+             "event_shop": lambda e: 0, **legacy}
     return Ctx(FixedClock(datetime(2026, 12, 23, tzinfo=timezone.utc)), session, design=D, legacy=given)
 
 

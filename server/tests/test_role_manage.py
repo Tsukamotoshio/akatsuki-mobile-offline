@@ -80,20 +80,11 @@ def call(session, legacy, cmd, ints=(), texts=()):
     return router.dispatch(ctx, Rpc.make(S_ROLE, u32=[[cmd], list(ints)], strs=[list(texts)]))
 
 
-class ManageLegacy(Legacy):
-    def __init__(self):
-        super().__init__()
-        self.disbanded = []
-
-    def providers(self):
-        return dict(super().providers(), disbanded=self.disbanded.append)
-
-
 def test_disband_route_syncs_before_replying_and_failure_replies_zeros():
-    legacy, session = ManageLegacy(), setup()
+    legacy, session = Legacy(), setup()
     out = call(session, legacy, N.DISBAND, texts=[U401 + "," + U402])
     order = cmds(out)
-    assert order.index((C_ROLE, 513)) < order.index((C_ROLE, 521)) < order.index((77, 512)) and len(legacy.disbanded) == 1
+    assert order.index((C_ROLE, 513)) < order.index((C_ROLE, 521)) < order.index((77, 512))
     assert out[order.index((C_ROLE, 521))].u32[1] == (2, 600) and 401 not in session["roles_owned"]
     assert call(session, legacy, N.ALL_DISBAND, texts=["role-local-403"])[0].u32[1] == (0, 0)
     before = copy.deepcopy(session)
@@ -125,7 +116,7 @@ def test_expand_charges_bc_and_stops_at_the_cap():
 
 
 def test_expand_route_replies_the_new_max_number_or_the_old_one():
-    legacy, session = ManageLegacy(), setup()
+    legacy, session = Legacy(), setup()
     out = call(session, legacy, N.EXPAND, [1])
     assert cmds(out)[-1] == (C_ROLE, 520) and out[-1].u32[1] == (-750 + 5,) and session["role_max_extra"] == 5
     assert any(r.index == C_CURRENCY for r in out)
@@ -162,7 +153,7 @@ def test_change_avatar_refusals_change_nothing():
 
 
 def test_avatar_route_syncs_then_replies_with_the_uid_and_failure_still_replies():
-    legacy, session = ManageLegacy(), setup(roles_owned=[301], avatar_unlock=[9002])
+    legacy, session = Legacy(), setup(roles_owned=[301], avatar_unlock=[9002])
     out = call(session, legacy, N.AVATAR, [9002], ["role-local-301"])
     order = cmds(out)
     assert order.index((C_ROLE, 513)) < order.index((77, 512)) < order.index((C_ROLE, 528)) and out[order.index((C_ROLE, 528))].strs == (("role-local-301",),)
@@ -174,7 +165,7 @@ def test_avatar_route_syncs_then_replies_with_the_uid_and_failure_still_replies(
 
 def test_records_lists_the_role_groups_ever_owned():
     session = setup(roles_owned=[301, 500], role_book=[999, 201])
-    out = call(session, ManageLegacy(), N.RECORDS)
+    out = call(session, Legacy(), N.RECORDS)
     assert cmds(out) == [(C_ROLE, 529)] and json.loads(out[0].strs[0][0]) == [201, 300, 999] and session["role_book"] == [201, 300, 999]
 
 

@@ -39,6 +39,7 @@
 import json
 import os
 
+from . import bag as B
 from . import energy as EN
 from . import event_dungeon as ED
 
@@ -56,7 +57,7 @@ MOB, SALVAGE, GATE, ENTRANCE, PLAYER, BREAK_BOX, ANCHOR = 1, 2, 3, 4, 5, 6, 7
 # 这两样一局里每个只能用一次）；不在表里的回 ERR_INTERACT（只解锁输入，什么都不变）。最后一层的出口是 clear（通关结算，services/dungeon_result）
 INTERACTIONS = {MOB: "battle", GATE: "open", ENTRANCE: "next", SALVAGE: "salvage", BREAK_BOX: "break"}
 ONCE = ("salvage", "break")                                              # 一局里每个只能用一次
-LOOT_KEYS = (RUN, "items", "item_slot_next", "currencies", "dungeon_bc_water")
+LOOT_KEYS = (RUN, *B.STORE, "currencies", "dungeon_bc_water")
 LOOT_READ = ("orbments", "backpack_buys", "ship_bonus")
 _cache = {}
 

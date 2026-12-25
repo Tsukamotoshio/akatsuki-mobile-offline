@@ -16,6 +16,7 @@ from ..core.clock import business_day
 from ..ids import C_BACKPACK, C_DUNGEON, C_ENERGY, C_GENERAL, S_DUNGEON
 from ..proto import MODULES
 from ..services import dungeon as DG
+from ..services import achievement_count as AN
 from ..services import bag as B
 from ..services import currency as CUR
 from ..services import dungeon_battle as DB
@@ -201,6 +202,7 @@ def register(router, rng=None):
             got["currency"][CUR.BC] = got["currency"].get(CUR.BC, 0) + bc
         equipped = B.equipped_slots(work.get("orbments"))
         result = DL.give(ctx.design, work, got, equipped)
+        ctx.emit("count", what={"box": 1})
         DG.mark_opened(work, uid)
         DG.add_loot(work, result["given"])
         bag_rpcs = B.change_rpcs(work, result["changes"], equipped) if result["changes"] else None
@@ -235,6 +237,7 @@ def register(router, rng=None):
         if needed and len(result["given"]["items"]) < len([n for n in got["items"].values() if n > 0]):
             log.info("开宝箱 %s：リュック放不下，不开、不扣钥匙", uid)   # 钥匙是消耗品：放不下就整个不做（work 不提交）
             return False
+        ctx.emit("count", what={"gold_chest": int(DL.tier(DL.rules(), salvage_row) in DL.GOLD)})
         DG.mark_opened(work, uid)
         DG.add_loot(work, result["given"])
         changes = key_changes + result["changes"]
@@ -252,9 +255,15 @@ def register(router, rng=None):
             ctx.send(index, u32=u32, s32=s32, strs=strs)
         return True
 
+    def looted(ctx, run):
+        """这一局到手的：地图上的（记在 run 里）加上战斗的（旧实现记的）。"""
+        got, fought = run.get("loot") or {}, ctx.state("dungeon_loot") or {}
+        return DR.add(DR.add({}, {"currency": got.get("currency"), "items": got.get("items")}),
+                      {"currency": fought.get("currency"), "items": fought.get("item"), "roles": fought.get("role")})
+
     def clear(ctx, uid, kind, data):
         """通关：评价、记录（通关过、最好评价、今天的次数）、首次 S 的奖励和翻牌礼盒入账，然后 258（出口的动画）、货币变化、
-        259 Success、新的选关列表；提交之后经桥做旧实现管的分队经验、成就、战绩。规则见 services/dungeon_result。"""
+        259 Success、新的选关列表；提交之后经桥做旧实现管的分队经验、战绩。规则见 services/dungeon_result。"""
         day = business_day(ctx.clock.now()).isoformat()
         work = ctx.work((DG.RUN, *DR.KEYS, "currencies"))
         run = work[DG.RUN]
@@ -264,7 +273,6 @@ def register(router, rng=None):
         counts = DR.tally(data, run, ctx.state("dungeon_mob_done"))
         ko = bool(ctx.state("dungeon_ko"))
         letter = DR.rank(configured, counts, ko)
-        first_clear = int(section) not in {int(x) for x in work.get(DR.CLEARED) or ()}
         first_s = DR.record(work, section, letter, day)
         rewards = Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop"))
         gift_ids = DR.gift_ids(ctx.design.row("dgn_result", section_row.get("_resultId") or 0))
@@ -286,10 +294,7 @@ def register(router, rng=None):
         given = DR.add(DR.add({}, {"currency": gift_given}), {"currency": grant(bonus)})["currency"]
         work[DG.RUN] = dict(run, cleared=True)
         ctx.put_work(work)
-        legacy_loot = ctx.state("dungeon_loot") or {}
-        loot = DR.add(DR.add({}, {"currency": (run.get("loot") or {}).get("currency"), "items": (run.get("loot") or {}).get("items")}),
-                      {"currency": legacy_loot.get("currency"), "items": legacy_loot.get("item"), "roles": legacy_loot.get("role")})
-        loot = DR.add(loot, {"currency": given})
+        loot = DR.add(looted(ctx, run), {"currency": given})
         exp = int(section_row.get("_expValue") or 0)
         bc = int(loot["currency"].get(str(CUR.BC), 0))
         ints, strs = DR.reply(section_row, section, letter, DR.result_data(counts, ko, loot), exp, bc,
@@ -304,8 +309,10 @@ def register(router, rng=None):
         # 选关列表客户端有缓存就不再请求（InstanceListHolder.HasList），通关过、最好评价要主动推一次新的，覆盖缓存
         ctx.send(C_DUNGEON, s32=[[REPLY_LIST], [run["instance"]]],
                  strs=[[ED.instance_list_json(run["instance"], work[DR.CLEARED], work[DR.RANKS])]])
-        # 旧实现管的：分队经验、每日 / 每周 / 首通成就、战绩。放到提交之后：通关记录先落盘，重复结算已被 cleared 拦住
-        ctx.defer(lambda: ctx.legacy["dungeon_cleared"](exp, run["instance"], section, first_clear) or [])
+        ctx.emit("count", what={"event_explore" if run["instance"] >= ED.TRAINING else "explore": 1, "s_rank": int(letter == "S"),
+                                "material": AN.materials(ctx.design, loot["items"])})
+        # 旧实现管的：分队经验、战绩。放到提交之后：通关记录先落盘，重复结算已被 cleared 拦住
+        ctx.defer(lambda: ctx.legacy["dungeon_cleared"](exp) or [])
 
     @router.route(S_DUNGEON, M.up["RETREAT"])
     def retreat(ctx, rpc):
@@ -321,6 +328,9 @@ def register(router, rng=None):
     @router.route(S_DUNGEON, M.up["EXIT_DUNGEON"])
     def exit_dungeon(ctx, rpc):
         log.info("离开地城")
+        run = ctx.state(DG.RUN)
+        if run and not run.get("cleared"):                          # 没通关，捡到的素材也算；通关了的在通关时数过
+            ctx.emit("count", what={"material": AN.materials(ctx.design, looted(ctx, run)["items"])})
         ctx.put(DG.RUN, None)
         ctx.legacy["dungeon_mirror"](None)
         ctx.send(C_DUNGEON, s32=[[REPLY_EXIT], []], strs=[[]])

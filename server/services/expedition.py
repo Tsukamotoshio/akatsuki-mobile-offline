@@ -79,7 +79,7 @@ def start(ship, slot, eid, use_mira, use_item):
     task = {"eid": eid, "start": ship.now, "end": ship.now + row["_costTime"] * 60, "members": list(cab["crew"]), "luck": luck, "level": level,
             "rate": min(100, level * 100 // need)}
     ship.st.setdefault("expeditions", {})[str(slot)] = task
-    ship.count("cum_expedition")
+    ship.count("expedition")
     return task
 
 

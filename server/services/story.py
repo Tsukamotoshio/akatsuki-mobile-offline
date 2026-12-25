@@ -381,7 +381,6 @@ def play(ctx, ask, *args, tell=True):
         ctx.put("_orbment_dirty", True)
         ctx.defer(lambda: ctx.legacy["roles_sync"](None))       # 剧情加入的角色会编进队伍：提交之后才读得到新队伍
         ctx.defer(ctx.legacy["level_messages"])
-        ctx.defer(lambda: ctx.legacy["roles_got"](story.new_roles) or [])
     for index, u32, u64, s32, strs in story.out:
         if tell or index not in (C_QUEST, C_TRIGGER):
             ctx.send(index, u32=u32, u64=u64, s32=s32, strs=strs)

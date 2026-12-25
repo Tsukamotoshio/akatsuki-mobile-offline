@@ -27,6 +27,7 @@ from ..ids import C_CURRENCY
 SYNC, SYNC_REPLY, UPDATE = 256, 512, 513
 BC, BC_REAL, MIRA, FRIENDSHIP = 1, 2, 16, 48
 BC_CAP = 99999999
+GAINED = "gained"                       # currencies 里的一个键（不是种类，同步不发）：累计得到多少米拉，成就用
 INITIAL = (BC, MIRA, *range(32, 39), FRIENDSHIP)
 
 
@@ -123,6 +124,8 @@ def grant(s, t, amount):
         return charge(s, amount)                                    # 得到有偿 BC = 充值本金
     free, real = _pair(s, t)
     add = _room(s, t, amount)
+    if t == MIRA:
+        s["currencies"][GAINED] = int(s["currencies"].get(GAINED) or 0) + add
     return free + real + add, _put(s, t, free + add, real)
 
 

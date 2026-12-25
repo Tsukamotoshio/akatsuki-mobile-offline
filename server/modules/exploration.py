@@ -31,7 +31,7 @@ def register(router):
     def arrive(ctx, city):
         work = ctx.work(CT.SAVE_KEYS)
         if CT.arrive(ctx.design, work, city):
-            ctx.defer(lambda: ctx.legacy["liberl_entered"]() or [])
+            ctx.emit("count", what={"liberl": 1})
         ctx.put_work(work)
 
     def spot(name, table, column):

@@ -4,6 +4,8 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.clock import FixedClock                           # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
@@ -36,9 +38,17 @@ class Design:
         return self.tables[name].get(i)
 
 
+@pytest.fixture(autouse=True)
+def patch(monkeypatch):
+    global monkey
+    monkey = monkeypatch
+
+
 def setup(**session):
-    router, legacy = Router(), {"achv_sync": lambda: None, "achv_claimed": lambda results: claimed.extend(r["aid"] for r in results)}
+    router, legacy = Router(), {}
+    monkey.setattr(N.AN, "run", lambda ctx: None)                    # 成就的结算在 test_achievement_count
     claimed = []
+    monkey.setattr(N.AN, "claimed", lambda ctx, ids: claimed.extend(ids))
     N.register(router)
 
     def call(cmd, *ints, at=T0):
@@ -100,10 +110,10 @@ def test_progress_sources(monkeypatch):
 
 
 def test_counters_of_one_action():
-    assert BC.enhanced({"_class": 12, "_rarity": 3}) == ["cum_enhance", "cum_enhance_weapon", "cum_enhance_blue"]
-    assert BC.enhanced({"_class": 14, "_rarity": 4}) == ["cum_enhance"]
-    assert BC.remade({"_class": 12}) == ["cum_remake", "cum_remake_weapon"] and BC.remade({"_class": 13}) == ["cum_remake"]
+    assert BC.enhanced({"_class": 12, "_rarity": 3}) == ["enhance", "enhance_weapon", "enhance_blue"]
+    assert BC.enhanced({"_class": 14, "_rarity": 4}) == ["enhance"]
+    assert BC.remade({"_class": 12}) == ["remake", "remake_weapon"] and BC.remade({"_class": 13}) == ["remake"]
     row = lambda book, chapter, text, difficulty: {"_book": book, "_chapter": chapter, "_chapterStr": text, "_difficulty": difficulty}
-    assert BC.stage_cleared(row(2, 5, 0, 0)) == ["cum_melee"] and BC.stage_cleared(row(1, 5, 19300, 2)) == ["cum_material_stage"]
-    assert BC.stage_cleared(row(0, 0, 0, 1)) == ["cum_prologue_hard"]
+    assert BC.stage_cleared(row(2, 5, 0, 0)) == ["melee_stage"] and BC.stage_cleared(row(1, 5, 19300, 2)) == ["material_stage"]
+    assert BC.stage_cleared(row(0, 0, 0, 1)) == ["prologue_hard"]
     assert BC.stage_cleared(row(0, 0, 0, 2)) == BC.stage_cleared(row(0, 1, 0, 1)) == BC.stage_cleared(row(1, 5, 0, 0)) == []

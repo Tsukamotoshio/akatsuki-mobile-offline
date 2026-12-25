@@ -11,12 +11,12 @@
     （system_define 行 16 的物品），带标志 8（CanUseProCommon）的用「★5誰でも推薦状」（行 15）；都没有的只能用专属推薦状。
   - 换 n 个 = n 只实例（新角色 = 本体 + n − 1 个複製体，已有 = n 个複製体）；角色栏装不下整个拒绝，不扣东西。同成同败。
   - 限时的行（表里没有时间列，CondQuestID 是任务条件，客户端自己判断）按「限时内容默认全开」处理：有效 id = 表里全部的行。
-  - 成就计数（新人訓練「指名召集」累计、みっしぃ计数）还在旧实现（桥提供者 role_named）。
 """
 import json
 import logging
 
 from ..ids import C_BACKPACK, C_ROLE_SHOP, S_ROLE_SHOP
+from ..services import achievement_count as AN
 from ..services import bag as B
 from ..services.role_instances import add_dupes, full_message, grant, slots_left
 from ..services.role_training import Failed
@@ -27,7 +27,7 @@ EXCHANGE_REPLY, VALID_IDS_REPLY, ERROR = 528, 529, 65535
 ERR_FAILED = 1
 SAVE_KEYS = ()
 KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus",
-        "role_luck", "role_locked", "orbments", "equip_items", "items", "item_slot_next", "role_max_extra", "role_book", "equip_lv", "equip_ovr",
+        "role_luck", "role_locked", "orbments", "equip_items", *B.STORE, "role_max_extra", "role_book", "equip_lv", "equip_ovr",
         "star_plates", "kizuna", "backpack_buys", "ship_bonus", "_orbment_dirty",
         "deploy", "team_sub")
 FLAG_COMMON, FLAG_PRO_COMMON = 4, 8
@@ -110,9 +110,7 @@ def register(router):
         ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
         ctx.defer(ctx.legacy["level_messages"])
         ctx.send(C_ROLE_SHOP, u32=[[EXCHANGE_REPLY], [role_id]], strs=[[""]])
-        if result["got_new"]:
-            ctx.defer(lambda: ctx.legacy["roles_got"]([role_id]) or [])
-        ctx.defer(lambda: ctx.legacy["role_named"](role_id, times) or [])
+        ctx.emit("count", what={"named": times, "named_mishi": times * (role_id in AN.mishi(ctx.design))})
 
     @router.route(S_ROLE_SHOP, VALID_IDS)
     def valid_ids_req(ctx, rpc):

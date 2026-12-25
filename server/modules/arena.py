@@ -31,7 +31,7 @@ from ..services.role_data import RoleData
 M = MODULES["arena"]
 D = M.down
 SAVE_KEYS = (AR.KEY,)
-KEYS = (AR.KEY, "currencies", "mails", "items", "item_slot_next", *EN.KEYS)
+KEYS = (AR.KEY, "currencies", "mails", *B.STORE, *EN.KEYS)
 READ = ("player_lv", "orbments", "backpack_buys", "ship_bonus")
 log = logging.getLogger(__name__)
 

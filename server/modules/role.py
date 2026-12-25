@@ -54,6 +54,7 @@ import random
 
 from ..core.context import utf8_chunks
 from ..ids import C_BACKPACK, C_GENERAL, C_ORBMENT, C_ROLE, S_ROLE
+from ..services import achievement_count as AN
 from ..services import bag as B
 from ..services import currency as CUR
 from ..services.role_data import GIFT_BOX, ITEM_DROP, NORMAL, SYNC_ROLE, RoleData, instances, sync_role_message
@@ -89,8 +90,8 @@ SAVE_KEYS = ("teams", "role_luck", "craft_extra", "role_book", "kizuna")
 # 训练动到的存档键（见 services/role_training）；没有这个键的存档不凭空建。素材不能在编成里，编成名单（deploy / team_sub 和按位置对应的
 # deploy_uids / team_sub_uids）只在角色整个没了时清掉，两份一起写回
 TRAIN_KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus",
-              "role_luck", "role_locked", "orbments", "equip_items", "items",
-              "item_slot_next", "currencies", "craft_swap", "craft_extra", "role_book", "kizuna", "star_plates", "_orbment_dirty",
+              "role_luck", "role_locked", "orbments", "equip_items", *B.STORE,
+              "currencies", "craft_swap", "craft_extra", "role_book", "kizuna", "star_plates", "_orbment_dirty",
               "backpack_buys", "ship_bonus", "deploy", "team_sub", "deploy_uids", "team_sub_uids")
 # 觉醒还动：装备熟练度、装扮收藏、出战 / 替补名单里的角色 id（旧实现也读写这两个键，改的只是旧 id → 新 id）
 ADVANCE_KEYS = ("equip_lv", "equip_ovr", "avatar_unlock", "avatar_lv", "deploy", "team_sub")
@@ -329,7 +330,8 @@ def register(router):
         ctx.send(C_ROLE, u32=[[TRAIN_REPLY], [1]], strs=[[""]])
         ctx.defer(lambda: sync_messages(ctx.design, ctx.session, ctx.legacy, teams)[1])
         ctx.defer(ctx.legacy["level_messages"])
-        ctx.defer(lambda: ctx.legacy["trained"](result) or [])
+        ctx.emit("count", what={"train": 1, "level_up": result["level"] - result["old_level"],
+                                "train_mishi": int(any(rid in AN.mishi(ctx.design) for _, rid in result["consumed"]))})
 
     @router.route(S_ROLE, ADVANCE)
     def advance_req(ctx, rpc):
@@ -362,7 +364,7 @@ def register(router):
         ctx.send(C_ROLE, u32=[[ADVANCE_REPLY], [1 if result["ok"] else 0]], strs=[[""]])
         ctx.defer(lambda: sync_messages(ctx.design, ctx.session, ctx.legacy, teams)[1])
         ctx.defer(ctx.legacy["level_messages"])
-        ctx.defer(lambda: ctx.legacy["advanced"](result) or [])
+        ctx.emit("count", what=AN.awakened(ctx.design, result))
 
     @router.route(S_ROLE, EXPAND)
     def expand_req(ctx, rpc):
@@ -411,7 +413,6 @@ def register(router):
         ctx.defer(lambda: sync_messages(ctx.design, ctx.session, ctx.legacy, teams)[1])
         ctx.send(C_ROLE, u32=[[DISBAND_REPLY], [result["count"], result["mira"]]], strs=[[""]])
         ctx.defer(ctx.legacy["level_messages"])
-        ctx.defer(lambda: ctx.legacy["disbanded"](result) or [])
 
     router.route(S_ROLE, DISBAND)(lambda ctx, rpc: disband_req(ctx, rpc, DISBAND_MAX))
     router.route(S_ROLE, ALL_DISBAND)(lambda ctx, rpc: disband_req(ctx, rpc, None))

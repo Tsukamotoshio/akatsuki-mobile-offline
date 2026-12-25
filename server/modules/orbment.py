@@ -193,8 +193,7 @@ def register(router):
         ctx.send(C_ORBMENT, u32=[[UPGRADE_REPLY], [slot, SERVER_QUARTZ_BAG, target]], strs=[[uid]])
         if owner:
             push_role(ctx, owner, s, books)
-        if ctx.legacy.get("quartz_upgraded"):
-            ctx.legacy["quartz_upgraded"](o.quartz(new_iid)["_type"] == MASTER)     # 成就计数（还在旧实现）
+        ctx.emit("count", what={"quartz": 1, "master_quartz": int(o.quartz(new_iid)["_type"] == MASTER)})
 
     def slot_req(ctx, rpc, unlock):
         uid, slot = uid_of(rpc), args(rpc)[0]
@@ -219,8 +218,7 @@ def register(router):
         pay_out(ctx, currencies, updates)
         ctx.send(C_ORBMENT, u32=[[UNLOCK_REPLY if unlock else UPGRADE_SLOT_REPLY], [slot]], strs=[[uid]])
         push_role(ctx, uid, s, books)                    # EP 上限随槽等级变
-        if unlock and ctx.legacy.get("slot_unlocked"):
-            ctx.legacy["slot_unlocked"]()                # 成就计数（还在旧实现）
+        ctx.emit("count", what={"slot": int(unlock)})
 
     router.route(S_ORBMENT, UNLOCK)(lambda ctx, rpc: slot_req(ctx, rpc, True))
     router.route(S_ORBMENT, UPGRADE_SLOT)(lambda ctx, rpc: slot_req(ctx, rpc, False))

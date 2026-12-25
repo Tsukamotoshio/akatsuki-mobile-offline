@@ -5,7 +5,7 @@
   3 未读数 → 4 [0, 未读数]（u32 第二组必须有两个数）
   5 领取 ["邮件 uid"] → 6 [错误码] + ["uid"]；7 全部领取 → 8 [错误码] + ["[领成功的 uid]"]
   9 删除 ["uid"] → 10 [0] + ["uid"]；11 全部删除 → 12 [0] + ["[删掉的 uid]"]（只删已读的；客户端按这个数组从列表移除）
-领取之后：背包变化 145、货币更新，有新角色的先推整套角色同步再回应答（客户端弹提示前角色表里要有这个角色）；成就计数还在旧实现（桥）。
+领取之后：背包变化 145、货币更新，有新角色的先推整套角色同步再回应答（客户端弹提示前角色表里要有这个角色）。
 系统邮件（开服礼包、GM 发的、活动邀请）由旧实现往 mails 里加，这里只管读和领。
 """
 import json
@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 LIST, UNREAD, RECEIVE, RECEIVE_ALL, DELETE, DELETE_ALL = 1, 3, 5, 7, 9, 11
 SAVE_KEYS = ()
 KEYS = ("mails", B.GAINED, "roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus",
-        "role_luck", "role_locked", "orbments", "equip_items", "items", "item_slot_next", "role_max_extra", "role_book", "equip_lv",
+        "role_luck", "role_locked", "orbments", "equip_items", *B.STORE, "role_max_extra", "role_book", "equip_lv",
         "equip_ovr", "star_plates", "kizuna", "currencies", "backpack_buys", "ship_bonus", "deploy", "team_sub", "_orbment_dirty")
 
 
@@ -63,8 +63,6 @@ def register(router):
             ctx.put("teams", teams)
             ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
             ctx.defer(ctx.legacy["level_messages"])
-            if result["roles"]:
-                ctx.defer(lambda: ctx.legacy["roles_got"](result["roles"]) or [])
 
     def work_copy(ctx):
         return ctx.work(KEYS)

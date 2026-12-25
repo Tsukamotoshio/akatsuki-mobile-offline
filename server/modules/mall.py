@@ -76,7 +76,5 @@ def register(router):
             ctx.put("teams", teams)
             ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
             ctx.defer(ctx.legacy["level_messages"])
-            if result["roles"]:
-                ctx.defer(lambda: ctx.legacy["roles_got"](result["roles"]) or [])
         send(ctx, GRANT_REPLY, [row_id])
         sync(ctx, work)

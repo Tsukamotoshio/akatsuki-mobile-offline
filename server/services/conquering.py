@@ -41,7 +41,7 @@ RESIST, WITHER = 50, 50
 TOP = 12
 POWER = [0.4 + 0.075 * i for i in range(STAGES)]
 RESET_KEYS = (KEY, "currencies")
-CLAIM_KEYS = (KEY, "currencies", "items", "item_slot_next")
+CLAIM_KEYS = (KEY, "currencies", *B.STORE)
 CLAIM_READ = ("orbments", "backpack_buys", "ship_bonus")
 
 

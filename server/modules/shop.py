@@ -9,7 +9,7 @@
   263 用 AP 药 [物品, 个数] → 519 [0]；失败 65535 [7]。262 / 263 在 AP 已满时回 [1]
   264 查 AP 购买次数 → 520 [档位]（登录同步链里就会问；按业务日重置）
   258 卖物品、260 合成石英：客户端没有发这两条的代码（PlayerShop 里只有处理函数），不做
-买之后：145 背包变化、货币更新、有新角色的整套角色同步（先于 513）；角色栏满弹文本 83。成就计数（日常「特販ショップで買い物」、新人訓練「工房でクオーツ 2 個を購入」）还在旧实现（桥 shop_bought）。
+买之后：145 背包变化、货币更新、有新角色的整套角色同步（先于 513）；角色栏满弹文本 83。成就数买了几次、几件、几件クオーツ。
 """
 import json
 import logging
@@ -31,10 +31,17 @@ OPEN, BUY, SELL_SEPITH, QUICK_BUY, BUY_AP, USE_AP_ITEM, AP_TIMES = 256, 257, 259
 QUICK_BUY_REPLY, BUY_AP_REPLY, USE_AP_ITEM_REPLY, AP_TIMES_REPLY = 517, 518, 519, 520
 DONE, AT_CAP = 0, 1                                   # 518 / 519 的结果：客户端收到 1 弹「已到上限」（文本 76 / 75）
 ERROR, BUY_ERROR, OPEN_ERROR, SELL_SEPITH_ERROR, QUICK_BUY_ERROR, AP_ERROR = 65535, 2, 1, 4, 6, 7
+QUARTZ = 6                                       # item._class
 SAVE_KEYS = ("shop_sold", *AP.KEYS)
-KEYS = (*SAVE_KEYS, *EN.KEYS, "player_lv", "items", "item_slot_next", "currencies", "backpack_buys", "ship_bonus", "orbments", "roles_owned", "role_dupes", "role_base_gone",
+KEYS = (*SAVE_KEYS, *EN.KEYS, "player_lv", *B.STORE, "currencies", "backpack_buys", "ship_bonus", "orbments", "roles_owned", "role_dupes", "role_base_gone",
         "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus", "role_luck", "role_locked", "equip_items", "role_max_extra", "role_book",
         "equip_lv", "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub", "_orbment_dirty")
+
+
+def bought(ctx, items):
+    """记进成就：买了几次、几件、其中几件クオーツ。"""
+    quartz = sum(n for iid, n in items.items() if (ctx.design.row("item", int(iid)) or {}).get("_class") == QUARTZ)
+    ctx.emit("count", what={"shop": 1, "shop_item": sum(items.values()), "shop_quartz": quartz})
 
 
 def register(router):
@@ -93,8 +100,6 @@ def register(router):
             ctx.put("_orbment_dirty", True)
             ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
             ctx.defer(ctx.legacy["level_messages"])
-            if result["new_roles"]:
-                ctx.defer(lambda: ctx.legacy["roles_got"](result["new_roles"]) or [])
         return result
 
     @router.route(S_SHOP, BUY)
@@ -104,7 +109,7 @@ def register(router):
         if result is None:
             return
         ctx.send(C_SHOP, u32=[[513], rows], strs=[[str(n) for n in amounts]])
-        ctx.defer(lambda: ctx.legacy["shop_bought"](result["items"]) or [])
+        bought(ctx, result["items"])
 
     @router.route(S_SHOP, QUICK_BUY)
     def quick_buy(ctx, rpc):
@@ -115,7 +120,7 @@ def register(router):
         if result is None:
             return
         ctx.send(C_SHOP, u32=[[QUICK_BUY_REPLY], []], strs=[[]])
-        ctx.defer(lambda: ctx.legacy["shop_bought"](result["items"]) or [])
+        bought(ctx, result["items"])
 
     @router.route(S_SHOP, SELL_SEPITH)
     def sell_sepith(ctx, rpc):
@@ -165,7 +170,7 @@ def register(router):
         send_energy(ctx, result["ap_updates"])
         ctx.send(C_SHOP, u32=[[BUY_AP_REPLY], [DONE]], strs=[[]])
         ctx.send(C_SHOP, u32=[[AP_TIMES_REPLY], [result["times"]]], strs=[[]])
-        ctx.defer(lambda: ctx.legacy["ap_bought"]() or [])
+        ctx.emit("count", what={"ap_charge": 1})
 
     @router.route(S_SHOP, USE_AP_ITEM)
     def use_ap_item(ctx, rpc):

@@ -46,7 +46,6 @@ def register(router):
             ST.play(ctx, "tutorials", tell=False)
         except Exception:                                   # 教学开不了不能让玩家拿不到任务
             log.exception("登录补教学失败")
-        ctx.legacy["quest_heal"]()                          # 按进度补的成就（旧实现）
         book = ctx.state("quests", {})
         if len(marked := Q.marked(book)) > len(book):
             ctx.put("quests", marked)

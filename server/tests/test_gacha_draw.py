@@ -18,6 +18,7 @@ from server.modules import role as R                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import gacha_draw as GD                       # noqa: E402
 from server.tests import test_shop as TS                           # noqa: E402
+from server.tests.counting import Counted  # noqa: E402
 
 NOW = datetime(2026, 11, 17, 12, 0, tzinfo=JST)
 NOW_TEXT, DAY = "202611171200", business_day(NOW)
@@ -245,10 +246,10 @@ def call(session, ints, at=NOW):
     router = Router()
     N.register(router)
     providers = TS.Legacy().providers()
-    log = []
-    providers.update(roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY), roles_got=lambda rids: log.append(("got", list(rids))),
-                     roles_sync=lambda teams: [(C_GENERAL, [[777], []], [["roles"]])], gacha_drawn=lambda rolled: log.append(("drawn", list(rolled))))
-    ctx = Ctx(FixedClock(at), session, design=D, legacy=providers)
+    log = Counted()
+    providers.update(roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY),
+                     roles_sync=lambda teams: [(C_GENERAL, [[777], []], [["roles"]])], gacha_drawn=lambda: log.append("drawn"))
+    ctx = Ctx(FixedClock(at), session, design=D, legacy=providers, events=log)
     return router.dispatch(ctx, Rpc.make(S_GACHA, u32=[[1], list(ints)])), log
 
 
@@ -259,7 +260,7 @@ def test_route_syncs_roles_before_the_reply_and_replies_in_the_client_shape():
     assert order.index((C_CURRENCY, 513)) < order.index((C_GENERAL, 777)) < order.index((C_GACHA, 2))
     reply = out[order.index((C_GACHA, 2))]
     assert reply.u32[0] == (2,) and reply.u32[1][:2] == (0, 0) and len(reply.u32[1]) == 12 and len(json.loads(reply.strs[0][0])) == 10
-    assert log[-1] == ("drawn", list(reply.u32[1][2:])) and s["gacha_draws"] == {"21": 10} and ("got", sorted(set(reply.u32[1][2:]))) in [(k, sorted(v)) for k, v in log]
+    assert log[0]["gacha"] == 10 and log[1:] == ["drawn"] and s["gacha_draws"] == {"21": 10}
 
 
 def test_route_reads_the_quests_for_unlock_conditions():

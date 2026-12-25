@@ -75,7 +75,7 @@ def register(router):
         commit(ctx, work, ship)
         ctx.defer(lambda: ctx.legacy["roles_sync"](None))
         ctx.defer(ctx.legacy["level_messages"])
-        ctx.defer(lambda: ctx.legacy["expedition_done"](levels) or [])
+        ctx.emit("count", what={"expedition_clear": 1, "level_up": sum(new - old for _, old, new in levels)})
         items = [x for pair in got["fixed"] + got["drops"] for x in pair]
         return [task["eid"], task["level"], task["luck"], task["rate"], got["exp"], int(got["great"]), *items], [str(args[0])], task["members"]
 

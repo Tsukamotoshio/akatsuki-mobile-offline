@@ -19,6 +19,7 @@ from server.services import airship_session as AX                  # noqa: E402
 from server.services import bag as B                               # noqa: E402
 from server.services import currency as CUR                        # noqa: E402
 from server.services import expedition as E                        # noqa: E402
+from server.tests.counting import Counted  # noqa: E402
 
 T0 = 1_800_000_000
 ROOM, OTHER = 410, 160
@@ -126,10 +127,9 @@ def test_full_bag_mails_the_goods(monkeypatch):
 
 # ---- 路由 ----
 def call(s, cmd, *args, at=T0):
-    done = []
-    legacy = {"behavior": lambda uid, rid: 0, "airship_counts": lambda counts: done.append(counts), "expedition_done": lambda levels: done.append(levels),
-              "roles_sync": lambda teams: [(C_ROLE, [[257]], [["{}"]])], "level_messages": lambda: []}
-    ctx = Ctx(clock=FixedClock(datetime.fromtimestamp(at, timezone.utc)), session=s, design=Design(), legacy=legacy)
+    done = Counted()
+    legacy = {"behavior": lambda uid, rid: 0, "roles_sync": lambda teams: [(C_ROLE, [[257]], [["{}"]])], "level_messages": lambda: []}
+    ctx = Ctx(clock=FixedClock(datetime.fromtimestamp(at, timezone.utc)), session=s, design=Design(), legacy=legacy, events=done)
     router = Router()
     N.register(router)
     router.dispatch(ctx, Rpc.make(S_EXPEDITION, [[N.M.up[cmd]], list(args)], (), (), [[]]))
@@ -155,13 +155,13 @@ def test_replies():
     out, done = call(s, "start", 1, 1, 0, 0)
     ((head, text),) = replies(out)
     assert head == [[529], [1]] and json.loads(text[0][0]) == {"eid": 1, "left_time": 900, "luck_v": 6, "level_v": 1050, "members": {AMY: True, BEN: True}}
-    assert [x[1] for x in replies(out, C_ROLE)] == [[['{"id":15,"is_real":true}']]] * 2 and done == [{"cum_expedition": 1}]
+    assert [x[1] for x in replies(out, C_ROLE)] == [[['{"id":15,"is_real":true}']]] * 2 and done == [{"expedition": 1}]
     assert json.loads(replies(call(s, "sync", at=T0 + 60)[0])[0][1][0][0])["1"]["left_time"] == 840
     assert replies(call(s, "get", 1, at=T0 + 60)[0]) == [([[531], [840]], [["1"]])]
     out, done = call(s, "get", 1, at=T0 + 900)
     ((head, text),) = replies(out)
     assert head[0] == [531] and head[1][:5] == [1, 1050, 6, 52, 250] and head[1][6:10] == [STONE, 1, WOOD, 2] and len(head[1]) % 2 == 0 and text == [["1"]]
-    assert done == [[(11, 1, 2), (12, 1, 2)]] and s["role_lv"][AMY] == {"lv": 2, "xp": 250} and [o for o in out if o.index == C_BACKPACK]
+    assert done == [{"expedition_clear": 1, "level_up": 2}] and s["role_lv"][AMY] == {"lv": 2, "xp": 250} and [o for o in out if o.index == C_BACKPACK]
     assert [o.index for o in out][-1] == C_EXPEDITION              # 等级先到，报告书才对
     assert replies(call(s, "get", 1)[0])[0][0] == [[65535], [1]]
     call(s, "start", 1, 1, 0, 0)

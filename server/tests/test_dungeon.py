@@ -150,8 +150,8 @@ class Legacy(dict):
     def mirror(self, run):
         self.mirrored.append(run and dict(run))
 
-    def cleared(self, exp, instance, section, first):
-        self.exp.append((exp, instance, section, first))
+    def cleared(self, exp):
+        self.exp.append(exp)
 
     def battle(self, uid, spec):
         self.battles.append((uid, spec))

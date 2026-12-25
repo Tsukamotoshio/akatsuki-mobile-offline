@@ -11,6 +11,7 @@ from server.modules import orbment as N                            # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import bag as B                              # noqa: E402
 from server.services.orbment import Orbments                       # noqa: E402
+from server.tests.counting import Counted  # noqa: E402
 
 HP1, HP2, ATK1, ATK1B, FIRE1, MASTER, MASTER2, ORE = 300001, 300002, 300101, 300102, 300201, 94000, 94001, 501
 UID = "role-local-201"
@@ -101,12 +102,11 @@ class Game:
                         "currencies": {"32": money, "33": money}}
         self.router = Router()
         N.register(self.router)
-        self.legacy = {"role_extra": None, "after_sync": lambda: self.calls.append("star"),
-                       "quartz_upgraded": lambda master: self.calls.append("q+"), "slot_unlocked": lambda: self.calls.append("open")}
-        self.calls = []
+        self.legacy = {"role_extra": None, "after_sync": lambda: self.calls.append("star")}
+        self.calls = Counted()
 
     def call(self, cmd, *ints, uid=UID):
-        ctx = Ctx(None, self.session, design=Design(), legacy=self.legacy)
+        ctx = Ctx(None, self.session, design=Design(), legacy=self.legacy, events=self.calls)
         return self.router.dispatch(ctx, Rpc.make(S_ORBMENT, u32=[[cmd], list(ints)], strs=[[uid]]))
 
     @property
@@ -184,7 +184,7 @@ def test_quartz_upgrade_pays_replaces_in_place_and_updates_the_orbment():
     items = g.session["items"]
     assert "300001" not in items and items["300002"] == {"a": 1, "slot": 5, "bp": 8, "loc": 3, "attr": {}}
     assert items["501"]["a"] == 1 and g.session["currencies"]["32"] == [70, 0] and g.mine["iids"] == {"1": HP2}
-    assert g.calls == ["q+"] and out[-1].index == C_ROLE
+    assert g.calls == [{"quartz": 1}] and out[-1].index == C_ROLE
 
 
 def test_upgrade_from_a_stack_and_failures():
@@ -204,7 +204,7 @@ def test_upgrade_from_a_stack_and_failures():
 def test_unlock_and_upgrade_slot_pay_and_raise_the_rank():
     g = Game({}, money=1000)
     out = g.call(N.UNLOCK, 4)
-    assert orb_reply(out)[0][0] == ((N.UNLOCK_REPLY,), (4,)) and g.mine == {"ranks": {"4": 1}} and g.calls == ["open"]
+    assert orb_reply(out)[0][0] == ((N.UNLOCK_REPLY,), (4,)) and g.mine == {"ranks": {"4": 1}} and g.calls == [{"slot": 1}]
     assert g.session["currencies"]["32"] == [950, 0] and json.loads(out[-1].strs[0][0])["roles_data"]["201"]["orbment"][4] == 1
     assert orb_reply(g.call(N.UPGRADE_SLOT, 1))[0][0] == ((N.UPGRADE_SLOT_REPLY,), (1,)) and g.mine["ranks"]["1"] == 2
     assert orb_reply(g.call(N.UPGRADE_SLOT, 1))[0][0] == ((N.UPGRADE_SLOT_REPLY,), (1,)) and g.mine["ranks"]["1"] == 3

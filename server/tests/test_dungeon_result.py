@@ -110,7 +110,7 @@ def test_clearing_records_the_pass_grants_exp_and_sends_success(monkeypatch):
     assert json.loads(out[-1].strs[0][0])[0]["9"] is True                              # 通关后主动推新的选关列表
     ints, strs = out[-2].s32[1], out[-2].strs[0]
     assert out[-2].s32[0] == (259,) and ints[:3] == (101, 101, DR.SUCCESS) and ints[6] == 200 and strs[0] in "ABC"
-    assert json.loads(strs[1])["50"] == [2, 0] and legacy.exp == [(200, 101, 101, True)]   # 提交之后经桥：经验、成就（首通）
+    assert json.loads(strs[1])["50"] == [2, 0] and legacy.exp == [200]   # 提交之后经桥给经验
     assert s[DR.CLEARED] == [101] and s[DR.PASSES]["count"] == {"101": 1} and s["dungeon_run"]["cleared"] is True
     assert call(s, 2, (10400195, 4, 0, 0), legacy)[0].s32[0] == (2457,)  # 结算过了，再碰出口不再结算
     assert s[DR.PASSES]["count"] == {"101": 1}

@@ -16,6 +16,7 @@ from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import endless_tower as ET                    # noqa: E402
 from server.services import energy as EN                           # noqa: E402
 from server.services import progressive_data as PD                 # noqa: E402
+from server.tests.counting import Counted  # noqa: E402
 
 JST = timezone(timedelta(hours=9))
 MONDAY = datetime(2026, 12, 14, 12, 0, tzinfo=JST)                 # 业务日 12-14 周一
@@ -335,14 +336,13 @@ def test_clear_reward_parts():
 
 def test_route_start_counts_the_daily_challenge_only_for_the_main_tower(monkeypatch):
     monkeypatch.setattr(ET, "lineups", lambda path=None: FLOORS)
-    counted = []
+    counted = Counted()
     s = {"roles_owned": [1, 2, 3, 4, 5]}
     router = Router()
     N.register(router)
     legacy = Legacy([])
-    legacy["tower_challenged"] = lambda: counted.append(1)
     for tower in (1, 2001):
-        ctx = Ctx(FixedClock(MONDAY), s, design=D, legacy=legacy)
+        ctx = Ctx(FixedClock(MONDAY), s, design=D, legacy=legacy, events=counted)
         router.dispatch(ctx, Rpc.make(S_ENDLESS_TOWER, s32=[[1], [tower, 0]], strs=[[]]))
         ctx.commit()
-    assert counted == [1]                                                    # 属性塔不算
+    assert counted == [{"tower": 1}, {}]                                                    # 属性塔不算

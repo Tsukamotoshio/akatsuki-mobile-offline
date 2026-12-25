@@ -23,8 +23,11 @@ from . import legacy_battle as FIN                                   # noqa: E40
 from . import legacy_resume as LR                                     # noqa: E402
 from . import rewrite as RW                                           # noqa: E402
 from .core.dispatch import command                                   # noqa: E402
-from .ids import C_ARENA, C_CONQUERING, C_EXPLORATION, S_EXPLORATION   # noqa: E402
+from .ids import C_ARENA, C_CONQUERING, C_EXPLORATION, C_NOTIFICATION, S_EXPLORATION   # noqa: E402
 from .proto import MODULES                                           # noqa: E402
+from .core.clock import SystemClock                                    # noqa: E402
+from .services import achievement_count as AN                         # noqa: E402
+from .services import notification as NT                              # noqa: E402
 from .services import level as LV                                      # noqa: E402
 from .services.craft import Crafts                                    # noqa: E402
 from .services import cities as CT                                    # noqa: E402
@@ -37,7 +40,6 @@ from .services import tutorial as TU                                  # noqa: E4
 from .services.battle import start as BS                              # noqa: E402
 from .services.battle.hero import Heroes                              # noqa: E402
 from .services.battle import state as ST                              # noqa: E402
-from .services.endless_tower import DAILY_KEY as TOWER_DAILY_KEY      # noqa: E402
 from .modules import role as role_module                              # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -107,7 +109,6 @@ def start(design, skip_tutorials=False):
     resume_state.should_reconnect = lambda conn: conn.resuming and not RS.in_dungeon(conn.state.get(DG.RUN))   # 探索同步还在旧实现，它问这里要不要弹「戦闘を再開しますか」；地城的在登录时就问过
     install_energy(design)
     install_currency()
-    install_notification()
     install_achievement(design)
     install_monster_book(design)
     install_training(design)
@@ -194,7 +195,6 @@ def install_proficiency(design):
     """熟練度訓練（S_BACKPACK 35 → 36）：旧 equip.handle_backpack 调 _upgrade_equipment，换成手游表的规则（services/equipment）。
     手游上行多了次数（一次升 N 级）；成本整串一起校验，够了才扣、才升（同成同败）。角色 uid → 角色 id、
     升级后推角色更新还用旧代码（角色在第 3 组）。和旧实现的差别：成本、升阶链按手游表，升阶查角色稀有度。"""
-    import achv
     import currency as C
     import equip as EQ
     import handlers as H
@@ -226,7 +226,7 @@ def install_proficiency(design):
             lvs = list((conn.state.get("equip_lv") or {}).get(str(rid)) or [0, 0])
             lvs[kind] = lv
             conn.state.setdefault("equip_lv", {})[str(rid)] = lvs
-            achv.on_proficiency(conn, count)
+            conn.count({"proficiency": count})
             Q.persist(conn)
         EQ._reply(conn, EQ._REPLY_UPGRADE, rid_req, 0, err)
         if err == E.OK:
@@ -253,7 +253,6 @@ def install_transmute(design):
     装備回数按原版（services/equipment.Wear）：产出给初始回数，穿着的錬成后 = 初始回数 − 1。"""
     import copy
 
-    import achv
     import equip as EQ
     import quests as Q
     from .ids import C_BACKPACK, C_CURRENCY
@@ -350,8 +349,7 @@ def install_transmute(design):
             lv_up = int(nlv > level_of(trec)[0])
             e = trec.setdefault("attr", {}).setdefault("enhancement", {})
             e["level"] = {**(e.get("level") or {}), "id": rules.levels(tiid)[0], "lv": nlv, "xp": nxp}
-            for key in BC.enhanced(design.row("item", tiid)):               # 达成时会存盘，所以放在结果写好之后
-                achv.bump(conn, key)
+            conn.count(dict.fromkeys(BC.enhanced(design.row("item", tiid)), 1))
             Q.persist(conn)
             if mode == "bag":
                 changes.append(N.change(trec, tiid, equipped(conn)))
@@ -382,11 +380,10 @@ def install_transmute(design):
                               wear.after_recreate(result) if mode == "worn" else None)
             if mode == "bag":
                 changes += N.grant(conn.state, bag_rules, result, 1, bool(conn.state.get("dungeon_instance")),
-                                   attr, equipped(conn))
+                                   attr, equipped(conn), back=True)          # 錬成的产物不算「入手」，和穿着的一样
             else:
                 trec["iid"], trec["attr"] = result, attr          # 还穿在原角色身上，槽号（客户端 uid）不变
-            for key in BC.remade(design.row("item", tiid)):
-                achv.bump(conn, key)
+            conn.count(dict.fromkeys(BC.remade(design.row("item", tiid)), 1))
             Q.persist(conn)
             send(conn, updates, changes)
             if mode == "worn":
@@ -464,7 +461,6 @@ def install_backpack(design):
     客户端显示装备回数 / 强化等级要用）按原版补（services/equipment.Wear.attrs：已有的回数不动，没有的给表里的初始回数）；
     旧代码别处（登录时整理背包、拼角色数据）也调 equip._normalize_eq_attrs 补这个块，原来一律写 −1（不限回数），一起换掉。
     离开探索地自动搬回倉庫是原作者加的，关掉。穿脱装备（33）在新模块。"""
-    import achv
     import equip as EQ
     import handlers as H
     import items as IT
@@ -496,8 +492,6 @@ def install_backpack(design):
         Q.persist(conn)
         if push:
             send_changes(conn, changes)
-        if iid in N.COUNTED:
-            achv.sync_progress(conn)
         log.info("物品 +%d x%d（现有 %d）", iid, amount, N.count(conn.state, iid, eq(conn)))
         return N.count(conn.state, iid, eq(conn))
 
@@ -613,8 +607,7 @@ def install_dungeon_floors():
 
 def install_currency():
     """旧实现的商店、扭蛋、训练、副本等还在调 legacy/currency.py：换成新实现（services/currency.py）。
-    旧 grant 顺带做的两件事（副本战利品记账、米拉的每日成就计数）属于旧实现的其他模块，留在这里照做。"""
-    import achv
+    旧 grant 顺带做的副本战利品记账属于旧实现的其他模块，留在这里照做。"""
     import currency as C
     import items
     import quests as Q
@@ -634,17 +627,11 @@ def install_currency():
         t, amount = int(t), int(amount)
         result = N.grant(conn.state, t, amount)
         if amount > 0:
-            try:                                     # 旧实现里这两件出错也不影响发货币
+            try:                                     # 出错也不影响发货币
                 items._acc_loot(conn, "currency", t, amount)   # 副本战利品：要在落盘前记上（和旧实现顺序一致）
             except Exception:
                 log.exception("副本战利品记账失败")
-        value = apply(conn, result)
-        if amount > 0 and t == N.MIRA:
-            try:
-                achv.on_daily(conn, "d_mira", amount)
-            except Exception:
-                log.exception("米拉每日成就计数失败")
-        return value
+        return apply(conn, result)
 
     costs = lambda cs: [(int(t), int(a)) for t, a in cs]
     C.get = lambda conn, t: N.get(conn.state, int(t))
@@ -656,104 +643,19 @@ def install_currency():
     C.set_value = lambda conn, t, v: apply(conn, N.set_value(conn.state, int(t), int(v)))
 
 
-def install_notification():
-    """旧实现的成就模块还在调 legacy/notifications.py（发奖时加"报酬可领取"通知、领奖后移除）：换成新实现。
-    手游没有 Poll，所以变更直接推 Update(18)；push=False 时只记录不推（和旧实现一样）。"""
-    import notifications as NF
-    import quests as Q
-    from .ids import C_NOTIFICATION
-    from .modules import notification as N
-
-    def store(conn):
-        return conn.state.setdefault("notifications", {})
-
-    def apply(conn, changes, push=True):
-        if changes:
-            Q.persist(conn)
-            if push and conn.state.get(N.SYNCED):          # 客户端同步通知之前只记录，同步时会带上完整列表
-                conn.push(C_NOTIFICATION, uint32=[[N.UPDATE], [0]], uint64=[[0]], strings=[[N.update_json(changes)]])
-        return bool(changes)
-
-    NF.has = lambda conn, nid: str(int(nid)) in store(conn)
-    NF.add = lambda conn, nid, push=True: apply(conn, N.add(store(conn), int(nid), int(time.time())), push)
-    NF.remove = lambda conn, nid, push=True: apply(conn, N.remove(store(conn), int(nid)), push)
-
-
 def install_achievement(design):
-    """旧实现的成就计数（授予、进度、通知）读奖励、分数、通知文案、门槛的元数据：从 PC 表导出的 achv_meta.json 换成手游表
-    （两边有 284 处奖励对不上）。达成的判定（progress_map、各处 bump / grant）还是旧实现的，
-    日間成就、週間レイドバトル的进度和週間、月間的门槛换成手游表的（services/achievement：旧实现的表是 PC 版的，几个 id 在手游上是别的成就）。"""
+    """成就的计数和达成在 services/achievement_count，进度在客户端轮询时算：旧代码里剩下的调用，评价星直接达成，其余的同步、自愈、计数都不要了
+    （各处自己记）。"""
     import achv as A
-    rows = design.table("achievement")
-    from .services import beginner_carnival as BC
-    from .services.achievement import POWER, WEEKLY_RAID, cumulative_needs, daily_ids, daily_progress, notification_of, on_mobile, reward_of, weekly_raid_progress
-    legacy_daily, progress, needs = A.DAILY_ALL_IDS, A.progress_map, cumulative_needs(design)
 
-    def progress_map(conn):
-        old = progress(conn)
-        prog = on_mobile(design, {k: v for k, v in old.items() if k not in legacy_daily})
-        prog.update(daily_progress(design, A._daily(conn).get("counts") or {}))
-        prog.update(weekly_raid_progress(design, A._period(conn, "week").get("counts") or {}))
-        prog.update({i: (int((conn.state.get(book) or {}).get(key) or 0), need) for i, (book, key, need) in needs.items()})
-        try:
-            prog.update(BC.progress(design, conn.state, old.get(POWER[1], (0, 0))[0]))
-        except Exception:                                                       # 别的成就照算
-            log.exception("フェスティバル的进度算不出来")
-        return prog
+    def nothing(*args, **kwargs):
+        pass
 
-    def on_daily_quest(conn):
-        """旧 quests.complete 完成每日任务时调它，旧 achv 里没有这个函数。"""
-        week = A._period(conn, "week")["counts"]
-        week["w_dailyquest"] = int(week.get("w_dailyquest") or 0) + 1
-        A.on_daily(conn, "d_quest")
-        A.bump(conn, "cum_daily_quest")
-
-    def trained(conn, total, daily, n):
-        conn.state[total] = int(conn.state.get(total) or 0) + n
-        A.on_daily(conn, daily, n)
-
-    A.on_daily_quest = on_daily_quest
-    A.on_train = lambda conn: trained(conn, "char_train_count", "d_char", 1)          # 旧实现把角色训练也记成熟練度訓練
-    A.on_proficiency = lambda conn, n: trained(conn, "train_count", "d_prof", n)
-
-    A.DAILY_ALL_IDS = frozenset(daily_ids(design))
-    A.WEEKLY_ALL_IDS = A.WEEKLY_ALL_IDS | frozenset(WEEKLY_RAID)                # 换周时撤销
-    A.progress_map = progress_map
-    rewards = {i: reward_of(design, i) for i in rows}
-    meta = {"rewarded_ids": [i for i, r in rewards.items() if r],
-            "rewards": {str(i): list(r) for i, r in rewards.items() if r},
-            "points": {str(i): r["_rewardPoint"] for i, r in rows.items() if r["_rewardPoint"]},
-            "notifications": {str(i): r["_achvNotification"] for i, r in rows.items() if r["_achvNotification"]},
-            "check_counts": {str(i): r["_checkCount"] for i, r in rows.items() if r["_checkCount"]}}
-    A._load_meta = lambda: meta
-    drop_note, notes = A._remove_reward_notification, {}
-    for i, r in rows.items():
-        if r["_achvNotification"] and rewards[i]:
-            notes.setdefault(r["_achvNotification"], set()).add(i)
-
-    def waiting(conn, nid, but=0):
-        """共用通知 nid 的成就里还有达成了没领的（実績チャレンジ和它的 Bonus UP 四条共用一个）。"""
-        done, claimed = conn.state.get("achievements") or {}, conn.state.get("achv_rewarded") or ()
-        return any(i != but and str(i) in done and i not in claimed for i in notes.get(nid, ()))
-
-    def remove_note(conn, aid):
-        if not waiting(conn, notification_of(design, aid), int(aid)):
-            drop_note(conn, aid)
-
-    def ensure_notes(conn):
-        """登录时补齐：有没领的就该挂着通知，都领了的清掉。返回补了几条。"""
-        import notifications as NF
-        added = 0
-        for nid in notes:
-            want, there = waiting(conn, nid), NF.has(conn, nid)
-            if want and not there:
-                NF.add(conn, nid)
-                added += 1
-            elif there and not want:
-                NF.remove(conn, nid)
-        return added
-
-    A._remove_reward_notification, A.ensure_reward_notifications = remove_note, ensure_notes
+    for name in vars(A).copy():
+        if name.startswith(("on_", "sync_", "heal_")) or name in ("bump", "ensure_reward_notifications"):
+            setattr(A, name, nothing)
+    A.grant = lambda conn, ids, silent=False: conn.achieve(ids, silent)
+    A._team_power = lambda conn: conn.team_power()
 
 
 def install_monster_book(design):
@@ -821,6 +723,7 @@ def install_quest(design):
 
 
 STORY_DELAY = 1.5                                    # 秒。客户端收到战斗结算之后切回街区要一会儿，剧情晚一点发
+POWER_FRESH = 60                                     # 秒
 GACHA_DELAY = 20                                     # 秒。抽卡之后隔这么久才开下一个教学：翻卡动画约 10 秒，指引在抽到的角色那一页上开会挡住「確認」
 
 
@@ -828,22 +731,12 @@ def install_training(design):
     """旧实现的战斗训练胜利收尾（training.after_battle）之后：
     - 把这一关记进「已通关」（services/training_event）并落盘：客户端判没有任务的关卡是否通关、下一关的前置，都看同步里的 reward；
     - 没有任务的关，第一次通关发 _clearGift（クリア奖励）：有任务的关由任务的报酬触发器发，没有任务的没人发。_rushGift（每次通关的奖励）旧收尾本来就发。"""
-    import achv
     import quests as Q
     import rewards as RW
     import training as T
-    from .services import beginner_carnival as BC
     from .services import training_event as TE
     from .services.rewards import Rewards
     rewards = Rewards(design.table("giftbox"), design.table("itemdrop"))    # 旧实现的礼盒表是 PC 版的，手游的关卡奖励礼盒（3xxxx / 4xxxx）它查不到
-    on_training_clear = achv.on_training_clear
-
-    def training_clear(conn, row=None):
-        for key in BC.stage_cleared(row) if row else ():
-            achv.bump(conn, key)
-        return on_training_clear(conn, row)
-
-    achv.on_training_clear = training_clear
     original, original_rush, original_stage = T.after_battle, T._grant_stage_rewards, T.stage
 
     def after_battle(conn, battle_tid):
@@ -852,6 +745,7 @@ def install_training(design):
         first = bool(row) and not row["_quest"] and str(stage) not in (conn.state.get("training_cleared") or {})
         done = original(conn, battle_tid)
         if done and stage:
+            conn.count(AN.stage_cleared(design, row, {}))                        # 素材等回城实发的时候数
             TE.mark_cleared(conn.state, stage)                                   # 先记通关再发奖：发奖中途出错或停服，重打也不会再发一遍初回奖励
             if first and row["_clearGift"]:
                 try:
@@ -865,6 +759,7 @@ def install_training(design):
         res = rewards.resolve(srow.get("_rushGift") or 0, force=1) if srow.get("_rushGift") else None
         if res and any(res.values()):
             RW.grant_result(conn, res, tag="训练礼盒%s" % srow["_rushGift"])
+            conn.count({"material": AN.stage_materials(design, srow, res["items"])})
             T._log("> [训练] 关卡礼盒 %s 发放：%s" % (srow["_rushGift"], RW.result_summary(res)))
             return
         original_rush(conn, srow)
@@ -889,10 +784,9 @@ def install_role(design):
     - 同步：旧代码发角色、觉醒之后会自己重推一遍（handlers.push_role_sync，二十多处调用），换成用同一个函数拼、直接发出去；
     - 单个角色的刷新 561（push_role_update / push_role_update_uid / push_role_got）也由新模块拼；
     - 角色实例的增减（player_data 的 grant_role / add_role_dupe / consume_role_instance）和栏位满的提示换成新实现。
-      发新角色时旧实现管的连带动作（等级同步、成就）还在这里调旧代码。
+      发新角色时的等级同步还在这里调旧代码。
     旧代码按模块名调这些函数，换掉模块属性就全换了。GM 工具的批量发角色（grant_roles_bulk）不动。"""
     LegacyConn.design = design
-    import achv
     import airship
     import handlers as H
     import player_data as PD
@@ -933,11 +827,6 @@ def install_role(design):
                 H.push_level_sync(conn)
             except Exception:
                 log.exception("发角色后推等级同步失败")
-        for hook in (lambda: achv.on_daily(conn, "d_role_get"), lambda: achv.on_role_get(conn, rid)):
-            try:
-                hook()
-            except Exception:
-                log.exception("发角色的成就计数失败")
         return True
 
     H.push_role_sync = push
@@ -969,6 +858,7 @@ class LegacyConn(GS.Conn):
     store = None                                     # 登录的账号的 Store（会话层设）
     teller = None                                    # 会话层设的 fn(ask, *args)：剧情引擎做一件事
     skip_quests = frozenset()                        # 不做的教学任务，接到就完成（配置 skip_tutorials）
+    power_seen = 0, None                             # 上次算的总战力和时刻
     opener = None                                    # 会话层设的 fn(spec, side) → 开成没有：重写的战斗开场
 
     def __init__(self, addr, out):
@@ -1005,17 +895,10 @@ class LegacyConn(GS.Conn):
             "fit_quartz": self._fit_quartz,
             "behavior": self._behavior,
             "level_messages": self._level_messages,
-            "trained": self._trained,
             "roles_teams": lambda saved: role_module.load_teams(saved, PD.team_order_json(self), PD.deploy_slots(self)),
             "roles_sync": lambda teams: role_module.sync_messages(self.design, state, self.providers(), teams)[1],
-            "role_named": self._role_named,
-            "achv_progress": self._achv_progress,
-            "shop_bought": self._shop_bought,
-            "ap_bought": self._ap_bought,
             "gacha_drawn": self._gacha_drawn,
-            "achv_manual": self._achv_manual,
             "achv_claimed": self._achv_claimed,
-            "roles_got": self._roles_got,
             "member_attrs": self._member_attrs,
             "team_roles": self._team_roles,
             "team_members": self.team_members,
@@ -1027,36 +910,26 @@ class LegacyConn(GS.Conn):
             "battle_again": self._battle_again,
             "battle_quit": lambda battle: FIN.force_quit(self, battle),
             "tower_battle": self._tower_battle,
-            "tower_challenged": lambda: self._achv(("on_daily", TOWER_DAILY_KEY),),
             "raid_battle": lambda spec: FIN.begin(self, spec),
             "kit_battle": self._kit_battle,
             "dungeon_cleared": self._dungeon_cleared,
-            "advanced": self._advanced,
-            "disbanded": self._disbanded,
             "after_sync": self._push_star_plates,
-            "airship_counts": self._airship_counts,
-            "expedition_done": self._expedition_done,
             "training_enter": self._training_enter,
             "training_prepare": self._training_prepare,
             "training_run": self._training_run,
             "training_rushed": self._training_rushed,
-            "achv_sync": lambda: self._achv(("sync_progress",)),
-            "quartz_upgraded": lambda master: self._achv(("bump", "cum_quartz"), ("on_daily", "d_quartz"), *[("bump", "cum_quartz_master")] * master),
-            "slot_unlocked": lambda: self._achv(("bump", "cum_slot_open"),),
             "resume_load": self._resume_load,
             "resume_drop": self._resume_drop,
             "resume_battle": self._resume_battle,
             "team_condition": lambda: LR.condition(self),
             "exploration_sync": self._exploration_sync,
-            "liberl_entered": self._liberl_entered,
             "skip_quests": lambda: self.skip_quests,
-            "quest_heal": self._quest_heal,
             "quests_finished": self._quests_finished,
             "story_battle": self._story_battle,
             "player_exp": self._player_exp,
             "event_shop": self._event_shop,
-            "team_power": self._team_power,
-            "guild_progress": self._guild_progress,
+            "team_power": self.team_power,
+            "recent_power": self.recent_power,
         }
 
     def push(self, index, uint32=None, uint64=None, sint32=None, strings=None):
@@ -1109,21 +982,14 @@ class LegacyConn(GS.Conn):
         timer.start()
         return timer
 
-    def _quest_heal(self):
-        """任务同步之前按进度补成就。"""
-        self._achv(("sync_level", True), ("sync_tutorial", True), ("sync_progress", True))
-
     def _quests_finished(self, qids):
-        """任务完成之后旧实现管的连带：成就、扭蛋解锁。"""
-        import achv
+        """任务完成之后的连带：每日任务的计数、扭蛋解锁。"""
         import handlers as H
         import quests as Q
         for qid in qids:
             hooks = [lambda: H.push_gacha_unlocks(self, qid)]
             if self.design.row("quest", qid)["_type"] == QUEST.DAILY:
-                hooks.append(lambda: achv.on_daily_quest(self))
-            if qid in Q.QUEST_ACHV:
-                hooks.append(lambda: achv.grant(self, [Q.QUEST_ACHV[qid]]))
+                hooks.append(lambda: self.count({"daily_quest": 1}))
             if qid == Q.Q101:                                             # 序章剧情播完：客户端没有可以回的场景，要送进城
                 hooks.append(lambda: threading.Timer(STORY_DELAY, FIN.to_city, (self,)).start())
             for hook in hooks:
@@ -1132,10 +998,6 @@ class LegacyConn(GS.Conn):
                 except Exception:
                     log.exception("任务 %s 完成后的连带出错", qid)
         if qids:
-            try:
-                achv.sync_tutorial(self)
-            except Exception:
-                log.exception("新人訓練成就出错")
             Q.persist(self)
 
     def _story_battle(self, tid):
@@ -1164,27 +1026,16 @@ class LegacyConn(GS.Conn):
         if T._rollover_daily(self):
             Q.persist(self)
 
-    def _training_rushed(self, te, times, exp):
-        """扫荡（新模块已经发完奖励、扣完东西）之后旧实现要做的：分队经验和等级推送、通关计数（戦闘訓練 3471 系 / 週間 9212 等，扫荡也算通关，每回一次）。
-        旧实现原来就是这么做的；每一项出错只记日志，不影响别的。"""
-        import achv
+    def _training_rushed(self, te, exp):
+        """扫荡（新模块已经发完奖励、扣完东西）之后旧实现要做的：分队经验和等级推送。出错只记日志。"""
         import leveling
         import quests as Q
-        import training as T
-        row = T.stage(te) or {}
         try:
             if exp:
                 leveling.add_xp(self, exp)
                 leveling.push_update(self)
         except Exception:
             log.exception("扫荡 %s 的分队经验发放失败", te)
-        for _ in range(times):
-            try:
-                achv.on_battle_clear(self)
-                achv.on_training_clear(self, row)
-            except Exception:
-                log.exception("扫荡 %s 的成就计数失败", te)
-        self._achv(("bump", "cum_rush", times))
         Q.persist(self)
 
     def _training_prepare(self, te):
@@ -1228,21 +1079,6 @@ class LegacyConn(GS.Conn):
 
     def _level_messages(self):
         return LV.messages(self.design, self.state)
-
-    def _trained(self, result):
-        """训练做完后旧实现管的连带：成就计数（训练次数、用咪西训练、角色升级）和存档。"""
-        import achv as A
-        import quests as Q
-        try:
-            A.on_train(self)
-            if any(rid in A._mishi_roles() for _, rid in result["consumed"]):
-                A.on_train_use_mishi(self)
-            if result["level"] > result["old_level"]:
-                A.on_role_levelup(self, result["id"], result["level"] - result["old_level"], result["level"])
-            A.sync_progress(self)
-        except Exception:
-            log.exception("训练的成就计数失败")
-        Q.persist(self)
 
     def _member_attrs(self, uid, rid):
         """羁绊战力分要的最终能力值（客户端的算法，取整）：{"hp", "str", "ats", "def", "adf", "spd"}；算不出给 None。"""
@@ -1307,20 +1143,9 @@ class LegacyConn(GS.Conn):
                      dungeon_floor_names=list(run["floors"]), dungeon_floor_name=run["floors"][run["floor"]])
 
     def _battle_count(self, counts, seen):
-        """战斗里发生的事（services/battle/turn.py 的 tally，"cure" 是用了解除异常状态的药）记进成就和戦闘手帳。
+        """战斗里发生的事（services/battle/turn.py 的 tally）记进戦闘手帳。
         seen：解析过的敌人，图鉴里登记，战斗中的情报面板也看它。这时奖励可能已经发了，出错只记日志。"""
-        import achv
         import battlestats
-        try:
-            total, week = self.state.setdefault("achv_cum", {}), achv._period(self, "week")["counts"]
-            for book, keys in ((total, {"scraft": "cum_scraft", "arts": "cum_arts", "dispel": "cum_dispel", "ko": "cum_ko", "cure": "cum_medic", "kill": "cum_kill"}),
-                               (week, {"scraft": "w_scraft", "kill": "w_kill"})):
-                for what, key in keys.items():
-                    if n := counts.get(what):
-                        book[key] = int(book.get(key) or 0) + n
-            achv.sync_progress(self)
-        except Exception:
-            log.exception("战斗的成就计数失败：%s", counts)
         try:
             for what, key in (("sbreak", "sbreak"), ("counter", "evade"), ("dispel", "disarm")):
                 if n := counts.get(what):
@@ -1393,7 +1218,7 @@ class LegacyConn(GS.Conn):
         if st["joined"]:                                            # 打到一半跨了周的不看
             for u32, strs in MB.best_rank(battlestats.stats(self), AR.rank(st["score"], AR.passed(st, day)) + 1):
                 self.push(C_MONSTER_BOOK, uint32=u32, strings=strs)
-        self._achv(("on_daily", "d_tournament"), ("bump", "cum_tournament"))
+        self.count({"arena": 1})
 
     def _kit_end(self, source):
         """玩家点完了，客户端回面板之前要的消息。"""
@@ -1408,91 +1233,29 @@ class LegacyConn(GS.Conn):
             for u32, s32, strs in MA.result_messages(*self.arena_done):
                 self.push(C_ARENA, uint32=u32, sint32=s32, strings=strs)
 
-    def _dungeon_cleared(self, exp, instance, section, first):
-        """地城通关之后（新模块已经提交了评价、次数、首次 S 的奖励）旧实现管的，照旧实现通关时的顺序：分队经验和等级推送、
-        日間「探索地攻略」、成就（週間 9213、首通的 section / 区域成就、新人訓練 9531）、戦闘手帳的攻略回数。每项出错只记日志。
-        first：这次是不是这个 section 第一次通关。旧 achv.on_dungeon_clear 按「dgn_cleared 里还没有」判断首通并自己加进去，
-        这时新模块已经提交了，所以首通时先拿掉再交给它。"""
-        import achv
+    def _dungeon_cleared(self, exp):
+        """地城通关之后（新模块已经提交了评价、次数、首次 S 的奖励）旧实现管的：分队经验和等级推送、戦闘手帳的攻略回数。每项出错只记日志。"""
         import battlestats
         import leveling
         import quests as Q
-        state = self.state
         steps = [("分队经验", lambda: exp and (leveling.add_xp(self, exp), leveling.push_update(self))),
-                 ("日間探索", lambda: achv.on_daily(self, "d_explore")),
-                 ("通关成就", lambda: achv.on_dungeon_clear(self, instance, section)),
                  ("戦闘手帳", lambda: battlestats.dungeon_clear(self))]
-        if first:
-            state["dgn_cleared"] = [x for x in state.get("dgn_cleared") or () if int(x) != int(section)]
         for name, step in steps:
             try:
                 step()
             except Exception:
                 log.exception("地城通关的%s失败", name)
-        if int(section) not in {int(x) for x in state.get("dgn_cleared") or ()}:
-            state["dgn_cleared"] = sorted({*(int(x) for x in state.get("dgn_cleared") or ()), int(section)})
         Q.persist(self)
 
-    def _shop_bought(self, items):
-        """商店购买之后旧实现管的成就计数：日常「特販ショップで買い物」、新人訓練「工房でクオーツ 2 個を購入」（class 6 的物品件数）。"""
-        import achv as A
-        import quests as Q
-        rows = self.design.table("item")
-        try:
-            A.on_daily(self, "d_shop")
-            A.bump(self, "cum_shop_items", sum(items.values()))
-            quartz = sum(n for iid, n in items.items() if (rows.get(iid) or {}).get("_class") == 6)
-            if quartz:
-                A.bump(self, "cum_shop_quartz", quartz)
-        except Exception:
-            log.exception("商店的成就计数失败")
-        Q.persist(self)
-
-    def _gacha_drawn(self, rolled):
-        """抽卡之后旧实现管的计数：新人訓練「支援でキャラクターゲット」（抽到的角色数）、「ガチャでみっしぃ」、角色稀有度成就同步。抽卡教学看的也是这里。"""
-        import achv as A
-        import design as D
-        import quests as Q
-        try:
-            A.bump(self, "cum_gacha_roles", len(rolled))
-            mishi = sum(1 for rid in rolled if int(rid) in A._mishi_roles())
-            if mishi:
-                A.bump(self, "cum_gacha_mishi", mishi)
-            A.sync_progress(self)
-        except Exception:
-            log.exception("抽卡的成就计数失败")
-        Q.persist(self)
+    def _gacha_drawn(self):
+        """抽卡之后的剧情：抽卡教学看的是这里。"""
         self.story("happened", "event", "gacha")
         if self.gacha_timer:                         # 接着又抽了：从这一次重新算
             self.gacha_timer.cancel()
         self.gacha_timer = self.story_later(GACHA_DELAY)
 
-    def _ap_bought(self):
-        """BC 买 AP 之后旧实现管的成就计数：日常「APチャージ 1 回」（登录同步的 264 查询不算）。"""
-        import achv as A
-        import quests as Q
-        try:
-            A.on_daily(self, "d_ap")
-        except Exception:
-            log.exception("买 AP 的成就计数失败")
-        Q.persist(self)
-
-    def _achv_progress(self):
-        """还没达成的成就的进度 {id: (当前, 需要)}（旧实现的计数）。"""
-        import achv as A
-        try:
-            return {int(k): tuple(v) for k, v in A.progress_map(self).items()}
-        except Exception:
-            log.exception("成就进度算不出来")
-            return {}
-
-    def _achv_manual(self):
-        import achv as A
-        return set(A._manual_reward_ids())
-
     def _achv_claimed(self, results):
-        """领奖之后旧实现管的连带：玩家经验、体力、「报酬可领取」通知移出、新角色的成就、存档。"""
-        import achv as A
+        """领奖之后旧实现管的连带：玩家经验、体力、存档。"""
         import energy as E
         import leveling as LV
         import quests as Q
@@ -1502,59 +1265,8 @@ class LegacyConn(GS.Conn):
                     LV.grant(self, r["level"])
                 if r["energy"]:
                     E.set_energy(self, r["energy"][0], E.get(self, r["energy"][0]) + r["energy"][1])
-                A._remove_reward_notification(self, r["aid"])
             except Exception:
                 log.exception("成就领奖的连带失败：%s", r["aid"])
-        self._roles_got([rid for r in results for rid in r["new_roles"]])
-        Q.persist(self)
-
-    def _roles_got(self, rids):
-        """新角色入账之后旧实现管的连带（旧 grant_role 做的）：成就计数。"""
-        import achv
-        import quests as Q
-        for rid in rids:
-            for hook in (lambda: achv.on_daily(self, "d_role_get"), lambda: achv.on_role_get(self, rid)):
-                try:
-                    hook()
-                except Exception:
-                    log.exception("发角色的成就计数失败")
-        Q.persist(self)
-
-    def _role_named(self, role_id, times):
-        """指名召集做完后旧实现管的连带：成就（新人訓練「指名召集」累计、みっしぃ计数）和存档。"""
-        import achv as A
-        import quests as Q
-        try:
-            A.bump(self, "cum_gacha_named", times)
-            if role_id in A._mishi_roles():
-                A.bump(self, "cum_gacha_mishi", times)
-            A.sync_progress(self)
-        except Exception:
-            log.exception("指名召集的成就计数失败")
-        Q.persist(self)
-
-    def _advanced(self, result):
-        """觉醒做完后旧实现管的连带：新人訓練 48「キャラクター覚醒をする」要累计觉醒次数（成功才算），成就进度，存档。"""
-        import achv as A
-        import quests as Q
-        try:
-            if result["ok"]:
-                A.bump(self, "cum_awaken", 1)
-                if result["special"]:
-                    A.bump(self, "cum_ultimate", 1)
-            A.sync_progress(self)
-        except Exception:
-            log.exception("觉醒的成就计数失败")
-        Q.persist(self)
-
-    def _disbanded(self, result):
-        """解雇做完后旧实现管的连带：成就进度和存档。"""
-        import achv as A
-        import quests as Q
-        try:
-            A.sync_progress(self)
-        except Exception:
-            log.exception("解雇的成就计数失败")
         Q.persist(self)
 
     def _push_star_plates(self):
@@ -1565,71 +1277,41 @@ class LegacyConn(GS.Conn):
         except Exception:
             log.exception("星盘推送失败")
 
-    def _achv(self, *calls):
-        """成就 / 新人訓練的计数（还在旧实现）：9504 等「クオーツ強化」= cum_quartz，日間 9115 = d_quartz，
-        9513「スロット解放」= cum_slot_open。"""
-        import achv
-        for fn, *args in calls:
-            try:
-                getattr(achv, fn)(self, *args)
-            except Exception:
-                log.exception("成就计数失败：%s %s", fn, args)
+    def count(self, what):
+        """{事件: 次数} 记进成就（services/achievement_count），出错只记日志。达成在客户端轮询时结算。"""
+        try:
+            AN.count(self.state, SystemClock().now(), what)
+        except Exception:
+            log.exception("成就计数失败：%s", what)
 
-    def _team_power(self):
-        import achv
-        return achv._team_power(self)
-
-    def _liberl_entered(self):
+    def achieve(self, ids, silent=False):
+        """直接达成这些成就（关卡和塔的评价星）。返回新达成的。"""
         import quests as Q
-        self._achv(("on_move_continent",))
-        Q.persist(self)
-
-    def _guild_progress(self, level, techs, exp=0, tech_exp=0):
-        """公会的成就：等级、几项技术到几级记历来最高的，投资的经验累加。没有变化就不动。"""
-        import quests as Q
-        saved = self.state.setdefault("achv_cum", {})
-        best = {"cum_guild_lv": level, **{"cum_guild_tech%d" % lv: sum(t >= lv for t in techs) for lv in range(2, 6)}}
-        more = {key: n - int(saved.get(key) or 0) for key, n in best.items() if n > int(saved.get(key) or 0)}
-        more.update({key: n for key, n in (("cum_guild_exp", exp), ("cum_guild_tech_exp", tech_exp)) if n})
-        if more:
-            self._achv(*(("bump", key, n) for key, n in more.items()))
+        added, changes = AN.grant(self.design, self.state, SystemClock().now(), ids, silent)
+        if changes and self.state.get(NT.SYNCED):
+            self.push(C_NOTIFICATION, uint32=[[NT.UPDATE], [0]], uint64=[[0]], strings=[[NT.update_json(changes)]])
+        if added:
             Q.persist(self)
+        return added
+
+    def recent_power(self):
+        """算成就用的总战力：战斗中、一分钟以内用上次算的（客户端每 5 秒问一次，算一遍要拼全队的能力值）。"""
+        value, at = self.power_seen
+        now = time.monotonic()
+        if at is None or now - at > POWER_FRESH and not self.state.get("in_battle"):
+            value = self.team_power()
+            self.power_seen = value, now
+        return value
+
+    def team_power(self):
+        """总战力，和客户端显示的一样：每人 (HP×4 + STR×10 + ATS×10 + DEF×5 + ADF×5) × SPD ÷ 200，最高的一个 + 其余的一成。只看主编成的先发。"""
+        team = [self._member_attrs(uid, rid) for rid, uid in self.team_members()[0]]
+        scores = [(a["hp"] * 4 + (a["str"] + a["ats"]) * 10 + (a["def"] + a["adf"]) * 5) * a["spd"] // 200 for a in team if a]
+        return max(scores) + (sum(scores) - max(scores)) // 10 if scores else 0
 
     def mira_spent(self, amount):
         import quests as Q
-        self._achv(("bump", "cum_mira_spent", amount))
-        Q.persist(self)
-
-    def _airship_counts(self, counts):
-        """飞行船做了什么（services/airship 的 counts）记进成就。"""
-        import achv
-        import quests as Q
-        try:
-            book = self.state.setdefault("achv_cum", {})
-            for key, n in counts.items():
-                if key == "rank":                                  # 9522「Rank3 を改装」：到过的最高等级
-                    book["cum_cabin_rank3"] = max(int(book.get("cum_cabin_rank3") or 0), n)
-                else:
-                    book[key] = int(book.get(key) or 0) + n
-            for _ in range(counts.get("cum_cabin_make", 0)):
-                achv.on_daily(self, "d_airship")
-            achv.sync_progress(self)
-        except Exception:
-            log.exception("飞行船的成就计数失败：%s", counts)
-        Q.persist(self)
-
-    def _expedition_done(self, levels):
-        """遠征收取了：每日次数、升级的成就。levels：[(角色, 旧等级, 新等级)]。"""
-        import achv
-        import quests as Q
-        try:
-            achv.on_daily(self, "d_expedition")
-            for rid, old, new in levels:
-                if new > old:
-                    achv.on_role_levelup(self, rid, new - old, new)
-            achv.sync_progress(self)
-        except Exception:
-            log.exception("遠征的成就计数失败")
+        self.count({"mira_spent": amount})
         Q.persist(self)
 
     def _ship_changed(self):
@@ -1667,16 +1349,11 @@ class LegacyConn(GS.Conn):
             data.update({k: old[k] for k in ("level", "resume", "attribute", "crafts") if k in old})
 
     def _save_deployment(self, slots):
-        """旧实现那一份阵形（战斗按它站位）。新人訓練「3人でチームを組む」在旧 266 处理器里保存阵形后判定，照旧。"""
-        import achv
+        """旧实现那一份阵形（战斗按它站位）。"""
         import player_data as PD
         import quests as Q
         if PD.save_deployment(self, slots):
             Q.persist(self)
-            try:
-                achv.sync_tutorial(self)
-            except Exception:
-                log.exception("新人訓練判定失败")
 
     def _off_ship(self, uids):
         """飞行船船员下船（编成时把船员拖进队伍）。遠征中的不撤。"""
@@ -1726,7 +1403,6 @@ class LegacyConn(GS.Conn):
 
     def _save_team(self, raw):
         """把一套编成交给旧实现保存（旧 258 处理器做的事，不含应答）。收下了返回它存下的那套，否则 None。"""
-        import achv
         import airship
         import player_data as PD
         import quests as Q
@@ -1742,10 +1418,6 @@ class LegacyConn(GS.Conn):
         airship.on_team_changed(self, old)           # 编进队的飞行船船员撤下
         self._ship_changed()
         Q.persist(self)
-        try:
-            achv.sync_tutorial(self)                 # 新人訓練「3人でチームを組む」按人数补授
-        except Exception:
-            log.exception("编成保存后的新人訓練判定失败")
         return PD.team_order_json(self)
 
     def send(self, msg_type, body):

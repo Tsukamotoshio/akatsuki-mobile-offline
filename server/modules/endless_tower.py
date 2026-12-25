@@ -1,6 +1,6 @@
 """无限之塔。已接管：同步 Sync 2、编成 EditTeam 4（6g-1a），开战 / 自动攻略 StartStage 1（6g-1b-1），买钥匙 BuyKey 3、每月重置（6g-1b-2）。
 战斗本身和打赢后的结算（任务、初回奖励、评价星、每次通关奖励）由桥接到旧实现的收尾和旧任务（legacy_bridge.install_endless_tower）；
-日间成就的计数在旧成就模块（provider tower_challenged）。
+开战时算一次日间成就的「無限の塔を挑戦」。
 规则和协议见 services/endless_tower。命令号在 sint32 桶：上行 [[命令], [整数…]]，下行同样。
 
 步骤：本地 docs/mobile/07-进度与实施手册.md 的 6g。
@@ -114,9 +114,9 @@ def register(router):
         _start_reply(ctx, 0, tower, False)
         log.info("无限之塔第 %s 层开战：敌人 %s（Lv%s），队伍 %s", tower, spec["roles"], spec["lv"], team["starters"] + team["bench"])
 
+        ctx.emit("count", what={"tower": int(ET.counts_daily(row))})
+
         def run():
-            if ET.counts_daily(row):
-                ctx.legacy["tower_challenged"]()
             ctx.legacy["tower_battle"](row["_quest"], team, spec)
             return []
         ctx.defer(run)

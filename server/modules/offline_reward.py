@@ -17,7 +17,7 @@ from ..services import offline_reward as OR
 
 M = MODULES["offline_reward"]
 SAVE_KEYS = (OR.KEY,)
-KEYS = (OR.KEY, "currencies", "mails", "items", "item_slot_next")
+KEYS = (OR.KEY, "currencies", "mails", *B.STORE)
 READ = ("orbments", "backpack_buys", "ship_bonus")
 log = logging.getLogger(__name__)
 

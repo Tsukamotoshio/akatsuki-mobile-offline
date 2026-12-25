@@ -55,7 +55,7 @@ CLOCK, LIFTED, RELEASE = 5251, (5255, 5256), 24317   # 时钟和压低的两个�
 GUARD = (5323, 5342)                                 # 跟班常驻的减伤（合计 99%），BOSS 倒下就解除（自定：不解除打不满 2500 万）
 FASTER = 50                                          # 解除后 SPD 加 50%（自定）
 FIGHT_KEYS = (KEY, "currencies")
-CLAIM_KEYS = (KEY, "items", "item_slot_next")
+CLAIM_KEYS = (KEY, *B.STORE)
 CLAIM_READ = ("orbments", "backpack_buys", "ship_bonus")
 
 

@@ -36,7 +36,7 @@ def release_gear(design, s, uid):
     changes = B.slot_changes(s, sorted(slots), equipped)
     for rec in mine.values():
         if isinstance(rec, dict) and rec.get("iid"):
-            changes += B.grant(s, rules, int(rec["iid"]), 1, False, rec.get("attr") or {}, equipped)
+            changes += B.grant(s, rules, int(rec["iid"]), 1, False, rec.get("attr") or {}, equipped, back=True)
     return changes
 
 

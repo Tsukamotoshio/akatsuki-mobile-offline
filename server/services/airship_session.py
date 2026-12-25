@@ -70,7 +70,7 @@ def commit(ctx, work, ship):
         index, u32, s32, strs = CUR.update_rpc(update)
         ctx.send(index, u32=u32, s32=s32, strs=strs)
     if ship.counts:
-        ctx.defer(lambda: ctx.legacy["airship_counts"](ship.counts) or [])
+        ctx.emit("count", what=ship.counts)
 
 
 def push_behavior(ctx, ship, uids):

@@ -10,6 +10,7 @@ import random
 
 from ..ids import C_BACKPACK, C_BATTLE, C_STATUS, S_BATTLE
 from ..proto import MODULES
+from ..services import achievement_count as AN
 from ..services import bag
 from ..services import currency, guild
 from ..services.battle import bonus, damage, final, note, passive, start, state, turn
@@ -21,6 +22,7 @@ from ..services.role_data import RoleData
 
 M = MODULES["battle"]
 FIGHT = start.FIGHT
+COUNTED = ("scraft", "arts", "dispel", "ko", "kill", "cure", "eat")   # 记进成就的
 FREE_LEVEL = 5                                                     # 分隊レベル到这里为止续战不要 BC
 log = logging.getLogger(__name__)
 _rng = random.Random()
@@ -122,6 +124,7 @@ def register(router, rng=None, rules=None):
                 act = moves(ctx, ctx.state(FIGHT))
                 fn(ctx, act, rpc.s32[0] if rpc.s32 else [], [json.loads(s) for s in rpc.strs[0]] if rpc.strs else [])
                 if act.seen or any(act.tally.values()):
+                    ctx.emit("count", what={key: act.tally[key] for key in COUNTED})
                     ctx.legacy["battle_count"]({key: n for key, n in act.tally.items() if n}, act.seen)
             handler.__qualname__ = "battle." + name
             return fn
@@ -183,6 +186,7 @@ def register(router, rng=None, rules=None):
         done, kept = act.use([int(o) - 1 for o in targets], item if held else {**item, "adds": []}, (at["x"], at["y"]))
         if done:
             act.tally["cure"] += any(a.get("cures") for a in item["adds"])
+            act.tally["eat"] += iid in AN.dishes(ctx.design)
         if not done or kept:
             return
         s = {"items": ctx.state("items", {})}                      # 这一手可能打赢、发了奖励，出完手才取工作副本

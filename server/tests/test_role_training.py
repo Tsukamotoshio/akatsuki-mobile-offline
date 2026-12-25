@@ -14,6 +14,7 @@ from server.ids import C_BACKPACK, C_ROLE, S_ROLE                  # noqa: E402
 from server.modules import role as N                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import role_training as T                     # noqa: E402
+from server.tests.counting import Counted  # noqa: E402
 
 SWORD, QUARTZ_ITEM = 410000, 300001
 BASE, MAT, MAT2, PURPLE, FIRE, BLANK = ("role-local-%d" % i for i in (104, 204, 205, 21, 91, 1))
@@ -24,7 +25,7 @@ def role(rid, group, training=1, catalyst=0, consume=1, bonus_group=0, craft_gro
             "_consumeContext": consume, "_attrBonusGroup": bonus_group, "_craftGroup": craft_group, "_avatarId": 0, "_orbment": 0,
             "_weapon": 0, "_armor": 0, "_next": 0, "_upgradeRequest": 0, "_specialNext": 0, "_specialUpgradeRequest": 0,
             "_upgradeBonusChance": 0, "_specialCatalystNum": 0, "_specialCatalystRank": 0, "_specialUpgradeRoles": "",
-            "_specialUpgradeMaterialRank": 0, "_faction": 0, "_disband": 0, "_avatarSwitchGroup": 0}
+            "_specialUpgradeMaterialRank": 0, "_faction": 0, "_disband": 0, "_avatarSwitchGroup": 0, "_modelInfo": 0}
 
 
 TABLES = {
@@ -153,19 +154,18 @@ def test_materials_wearing_things_give_them_back_to_the_storage():
 
 class Legacy:
     def __init__(self, behavior=idle):
-        self.trained, self.behavior = [], behavior
+        self.counted, self.behavior = Counted(), behavior
 
     def providers(self):
         return {"role_extra": lambda rid, uid, data: None, "craft_data": lambda: {"500": {"craft_group": 500, "crafts": [101]}},
                 "fit_quartz": lambda: None, "capacity": lambda: (-750, 800), "deployment": lambda: N.DEFAULT_DEPLOY, "team": lambda: N.EMPTY_TEAM,
-                "orbment_resync": lambda: None, "behavior": self.behavior, "level_messages": lambda: [(77, [[512], []], [["levels"]])],
-                "trained": self.trained.append}
+                "orbment_resync": lambda: None, "behavior": self.behavior, "level_messages": lambda: [(77, [[512], []], [["levels"]])]}
 
 
 def call(session, legacy, texts):
     router = Router()
     N.register(router)
-    ctx = Ctx(None, session, design=Design(), legacy=legacy.providers())
+    ctx = Ctx(None, session, design=Design(), legacy=legacy.providers(), events=legacy.counted)
     return router.dispatch(ctx, Rpc.make(S_ROLE, u32=[[N.TRAIN], []], strs=[list(texts)]))
 
 
@@ -179,7 +179,7 @@ def test_route_replies_success_then_resyncs_roles_and_levels():
     order = cmds(out)
     assert order.index((C_ROLE, 517)) < order.index((C_ROLE, 513)) < order.index((77, 512)) and out[order.index((C_ROLE, 517))].u32[1] == (1,)
     assert session["role_lv"][BASE] == {"lv": 1, "xp": 30} and session["currencies"]["16"] == [995, 0] and 204 not in session["roles_owned"]
-    assert len(legacy.trained) == 1 and legacy.trained[0]["uid"] == BASE
+    assert legacy.counted == [{"train": 1}]
     sync = [r.strs[0][0] for r in out if r.index == C_ROLE and r.u32[0][0] == 513][1:]            # 第一条是片数
     roles = json.loads("".join(sync))["roles_data"]
     assert "104" in roles and "204" not in roles and "205" in roles                                 # 吃掉的不在了，没动的还在
@@ -189,7 +189,7 @@ def test_route_failure_replies_zero_and_keeps_the_session():
     session, legacy = state(role_locked=[MAT]), Legacy()
     before = copy.deepcopy(session)
     out = call(session, legacy, [BASE + "," + MAT])
-    assert cmds(out) == [(C_ROLE, 517)] and out[0].u32[1] == (0,) and session == before and legacy.trained == []
+    assert cmds(out) == [(C_ROLE, 517)] and out[0].u32[1] == (0,) and session == before and legacy.counted == []
 
 
 def test_route_replies_zero_when_something_unexpected_blows_up():

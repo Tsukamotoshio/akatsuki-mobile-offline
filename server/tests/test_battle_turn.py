@@ -87,6 +87,9 @@ class Design:
     TARGETS = {ONE_FOE: (False, 9, 9, 1), FOES: (False, 9, 9, 2), FIELD: (True, 1, 9, 3), ALL_FOES: (False, 9, 9, 0), TEAM: (False, 3, 3, 2), ROW: (True, 1, 9, 10), REVIVAL: (False, 4, 4, 2), MYSELF: (False, 5, 5, 0), ALL_ALLIES: (False, 3, 3, 0)}
     FLAGS = {1: 0, 3: 7, 4: 15, 5: 1, 9: 64}
 
+    def table(self, name):
+        return {}
+
     def row(self, table, rid):
         if table == "skill":
             return skill(rid)
@@ -651,15 +654,13 @@ def test_breaking_an_enemy_cast_and_curing_are_counted():
     assert act.tally["scraft"] == 1                                # 敌人放的不算
 
 
-def test_counts_reach_the_achievements_and_the_combat_record(monkeypatch):
+def test_counts_reach_the_combat_record(monkeypatch):
     from server.legacy_bridge import LegacyConn
-    conn, week, book, synced = LegacyConn.__new__(LegacyConn), {"w_kill": 5}, [], []
-    conn.state = {"achv_cum": {"cum_arts": 2}}
-    monkeypatch.setitem(sys.modules, "achv", SimpleNamespace(_period=lambda c, kind: {"counts": week}, sync_progress=synced.append))
+    conn, book = LegacyConn.__new__(LegacyConn), []
+    conn.state = {}
     monkeypatch.setitem(sys.modules, "battlestats", SimpleNamespace(bump=lambda c, key, n: book.append((key, n)), watch_role=lambda c, role: book.append(role)))
     conn._battle_count({"scraft": 1, "sbreak": 1, "arts": 1, "kill": 3, "ko": 2, "dispel": 1, "cure": 1, "counter": 2}, [100113])
-    assert conn.state["achv_cum"] == {"cum_arts": 3, "cum_scraft": 1, "cum_dispel": 1, "cum_ko": 2, "cum_medic": 1, "cum_kill": 3}
-    assert week == {"w_kill": 8, "w_scraft": 1} and book == [("sbreak", 1), ("evade", 2), ("disarm", 1), 100113] and len(synced) == 1
+    assert book == [("sbreak", 1), ("evade", 2), ("disarm", 1), 100113] and conn.state == {}
 
 
 def test_bridge_builds_units_from_the_mobile_tables_and_skips_unknown_roles(monkeypatch):

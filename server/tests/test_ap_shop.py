@@ -18,6 +18,7 @@ from server.services import ap_shop as AP                          # noqa: E402
 from server.services import energy as EN                           # noqa: E402
 from server.services.role_training import Failed                   # noqa: E402
 from server.tests import test_shop as TS                           # noqa: E402
+from server.tests.counting import Counted  # noqa: E402
 
 POTION, NOT_POTION = 800, 801
 PRICES = [50, 150, 200, 250, 300, 350, 400, 500, 600, 700, 800, -1]
@@ -115,10 +116,9 @@ def call(session, cmd, ints=(), at=NOW):
     router = Router()
     N.register(router)
     providers = TS.Legacy().providers()
-    log = []
-    providers.update(shop_bought=lambda items: log.append(("shop", items)), ap_bought=lambda: log.append(("ap",)),
-                     roles_teams=lambda saved: saved, roles_sync=lambda teams: [], roles_got=lambda rids: None)
-    ctx = Ctx(FixedClock(at), session, design=Design(), legacy=providers)
+    log = Counted()
+    providers.update(roles_teams=lambda saved: saved, roles_sync=lambda teams: [])
+    ctx = Ctx(FixedClock(at), session, design=Design(), legacy=providers, events=log)
     out = router.dispatch(ctx, Rpc.make(S_SHOP, u32=[[cmd], list(ints)], strs=[[]]))
     return out, log
 
@@ -128,7 +128,7 @@ def test_buy_ap_route_replies_518_then_520_and_updates_energy_and_currency():
     out, log = call(s, N.BUY_AP)
     order = [(r.index, r.u32[0][0]) for r in out]
     assert (C_CURRENCY, 513) in order and (C_ENERGY, 513) in order
-    assert order[-2:] == [(C_SHOP, 518), (C_SHOP, 520)] and out[-2].u32 == ((518,), (0,)) and out[-1].u32 == ((520,), (2,)) and log == [("ap",)]
+    assert order[-2:] == [(C_SHOP, 518), (C_SHOP, 520)] and out[-2].u32 == ((518,), (0,)) and out[-1].u32 == ((520,), (2,)) and log == [{"ap_charge": 1}]
     assert s["energies"]["1"] == 120 and s["buy_ap_times"] == 2
 
 
@@ -168,6 +168,6 @@ def test_use_potion_route_replies_519_after_the_backpack_and_energy_updates():
 def test_quick_buy_route_replies_517_and_fails_with_6():
     s = setup()
     out, log = call(s, N.QUICK_BUY, [1, 2])
-    assert out[-1].u32 == ((517,), ()) and s["shop_sold"] == {"1": 1, "2": 1} and log == [("shop", {TS.POTION: 3})]
+    assert out[-1].u32 == ((517,), ()) and s["shop_sold"] == {"1": 1, "2": 1} and log == [{"shop": 1, "shop_item": 3}]
     before = copy.deepcopy(s)
     assert call(s, N.QUICK_BUY, [99])[0][-1].u32 == ((65535,), (6,)) and call(s, N.QUICK_BUY, [])[0][-1].u32 == ((65535,), (6,)) and s == before

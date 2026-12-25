@@ -19,7 +19,7 @@ from .shop import fits_after
 KEY = "markets"
 HOURS = (0, 9, 12, 18)
 GUILD = 3                                            # ギルドショップ的店号
-KEYS, READ = (KEY, "currencies", "items", "item_slot_next"), ("orbments", "backpack_buys", "ship_bonus", "guild")
+KEYS, READ = (KEY, "currencies", *B.STORE), ("orbments", "backpack_buys", "ship_bonus", "guild")
 RULES = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules", "markets.json")
 _cache = {}
 

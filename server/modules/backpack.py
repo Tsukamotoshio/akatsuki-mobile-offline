@@ -51,7 +51,7 @@ def wear(s, worn, currencies, rules, wear_rules, role_group, uid, eq_type, slot,
     mine = worn.get(uid) or {}
     if not slot and not iid:                                       # 脱下
         old = mine.pop(str(eq_type), None)
-        changes = grant(s, rules, old["iid"], 1, False, old.get("attr") or {}, equipped) if old and old.get("iid") else []
+        changes = grant(s, rules, old["iid"], 1, False, old.get("attr") or {}, equipped, back=True) if old and old.get("iid") else []
         return OK, changes, []
     key, rec = find(s, slot)
     if not rec or slot in equipped:
@@ -73,7 +73,7 @@ def wear(s, worn, currencies, rules, wear_rules, role_group, uid, eq_type, slot,
     changes += take_slot(s, slot, 1, equipped)[1]
     old = mine.get(str(eq_type))
     if old and old.get("iid"):                                     # 换下来的回倉庫（脱下不减回数）
-        changes += grant(s, rules, old["iid"], 1, False, old.get("attr") or {}, equipped)
+        changes += grant(s, rules, old["iid"], 1, False, old.get("attr") or {}, equipped, back=True)
     mine[str(eq_type)] = {"iid": iid, "slot": slot, "attr": attr}
     worn[uid] = mine
     return OK, changes, updates
@@ -93,7 +93,7 @@ def register(router):
             ctx.send(C_BACKPACK, u32=[[SYNC_REPLY], [0, int(i == len(chunks) - 1)]], u64=[[rid(rpc)]], strs=[[c, info]])
 
     def state(ctx):
-        return {"items": ctx.state("items", {}), "item_slot_next": ctx.state("item_slot_next", 1),
+        return {"items": ctx.state("items", {}), "item_slot_next": ctx.state("item_slot_next", 1), GAINED: ctx.state(GAINED, {}),
                 "backpack_buys": ctx.state("backpack_buys", {}), "ship_bonus": ctx.state("ship_bonus", {})}
 
     def commit(ctx, s, changes):

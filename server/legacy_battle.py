@@ -19,6 +19,7 @@ from . import legacy_resume as LR
 from .ids import C_BATTLE, C_CHALLENGE, C_DUNGEON, C_EXPLORATION
 from .modules import challenge as challenge_module
 from .proto import MODULES
+from .services import achievement_count as AN
 from .services import arena as AR
 from .services import battle_reward as BR
 from .services import challenge as CH
@@ -154,7 +155,6 @@ def over(conn, battle):
 
 def battle_reward(conn, battle):
     """经验、货币（services/battle_reward），返回 202 的 Reward。"""
-    import achv
     import currency
     import handlers as H
     design, state = conn.design, conn.state
@@ -173,7 +173,7 @@ def battle_reward(conn, battle):
         currency.grant(conn, t, n)                   # 连同地城「獲得物」和ミラ的成就
     for _, uid, rid, old, new in levels:
         if new > old:
-            achv.on_role_levelup(conn, rid, new - old, new)
+            conn.count({"level_up": new - old})
             H.push_role_update_uid(conn, uid)        # 结算画面的属性增量 = 角色现在的数值 − 开战时的
     log.info("战斗奖励：经验 %d，货币 %s，升级 %s", exp, money, [(rid, old, new) for _, _, rid, old, new in levels if new > old])
     return out
@@ -192,7 +192,6 @@ def _training_won(conn, booked, reward):
 
 def _tower_won(conn, booked, reward):
     """每次通关的奖励（掉落并进「獲得物一覧」）、三颗评价星、「無限の塔攻略」成就；第一次打过，这一层的任务完成，发初回奖励。规则见 services/endless_tower。"""
-    import achv
     import leveling
     import quests as Q
     import rewards as RW
@@ -210,7 +209,7 @@ def _tower_won(conn, booked, reward):
         Q.complete(conn, row["_quest"], run_reward=False)
         if gift := ET.first_clear_gift(design, row):
             _safely("塔的初回奖励", lambda: RW.grant_result(conn, rewards.resolve(gift, force=1), tag="无限之塔第%s层初回" % row["_id"]))
-    achv.grant(conn, ET.stars(row) + [a for a in [ET.clear_achievement(design, row)] if a])
+    conn.achieve(ET.stars(row) + [a for a in [ET.clear_achievement(design, row)] if a])
     log.info("无限之塔第 %s 层打赢：货币 %s、物品 %s、分队经验 %s", row["_id"], got["currency"], got["items"], exp)
 
 
@@ -287,7 +286,6 @@ def to_city(conn):
 
 def _raid_end(conn, hurt):
     """レイドバトル打完，赢、输、撤退都算：记伤害、发参加赏、推 786（客户端重开面板）、记成就。在公会里打的另给ギルドポイント，重发成员名单。"""
-    import achv
     import currency
     import items as IT
     import quests as Q
@@ -301,30 +299,16 @@ def _raid_end(conn, hurt):
             got.append((iid, n))
         except Exception:
             log.exception("レイドバトル的参加赏 %s ×%s 发放失败", iid, n)
-    _safely("レイドバトル的成就", _raid_count, conn, hurt)
+    _safely("レイドバトル的成就", AN.raid, state, now, hurt)
     if state.get(G.KEY):
         _safely("ギルドポイント", currency.grant, conn, G.POINTS, G.RAID_POINTS)
-        for index, u32, strs in G.member_rpcs(state, now, achv._team_power(conn)):
+        for index, u32, strs in G.member_rpcs(state, now, conn.team_power()):
             conn.push(index, uint32=u32, strings=strs)
     Q.persist(conn)
     index, u32, s32, strs = challenge_module.sync_rpc(st, now)
     conn.push(index, uint32=u32, sint32=s32, strings=strs)
     conn.push(C_CHALLENGE, uint32=[[challenge_module.D["battle_end_reply"]]], sint32=[[]], strings=[[CH.items_json(got)]])
     log.info("レイドバトル打完：伤害 %s，今天累计 %s", hurt, st["damage"])
-
-
-def _raid_count(conn, hurt):
-    """日間 / 週間在各自的计数里，永久的在 raid_all（旧成就表的 raid_*_all）。"""
-    import achv
-    for period, mark in (("day", "d"), ("week", "w")):
-        counts = achv._period(conn, period)["counts"]
-        counts[mark + "_raid"] = int(counts.get(mark + "_raid") or 0) + 1
-        counts[mark + "_raid_damage"] = int(counts.get(mark + "_raid_damage") or 0) + hurt
-    total = conn.state.setdefault("raid_all", {})
-    total.update(total=int(total.get("total") or 0) + hurt, battles=int(total.get("battles") or 0) + 1, best=max(int(total.get("best") or 0), hurt))
-    achv.sync_progress(conn)
-    if not hurt:
-        achv.bump(conn, "cum_raid_zero")
 
 
 def force_quit(conn, battle):

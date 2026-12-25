@@ -113,7 +113,6 @@ def test_full_message_is_the_show_msg_push():
 def test_bridge_grant_role_rejects_when_full_and_runs_legacy_hooks_on_new():
     try:
         from server import legacy_bridge as B
-        import achv
         import handlers as H
         import player_data as PD
     except Exception as e:                                                  # 旧实现要它自己的数据文件，CI 上没有
@@ -121,7 +120,6 @@ def test_bridge_grant_role_rejects_when_full_and_runs_legacy_hooks_on_new():
     saved = {k: getattr(H, k) for k in ("push_role_sync", "push_role_update", "push_role_update_uid", "push_role_got",
                                         "push_level_sync")}
     saved_pd = {k: getattr(PD, k) for k in ("grant_role", "add_role_dupe", "consume_role_instance", "notify_role_full")}
-    saved_achv = {k: getattr(achv, k) for k in ("on_daily", "on_role_get")}
     calls = []
 
     class Conn:
@@ -136,13 +134,11 @@ def test_bridge_grant_role_rejects_when_full_and_runs_legacy_hooks_on_new():
     try:
         B.install_role(design())
         H.push_level_sync = lambda conn: calls.append("level")
-        achv.on_daily = lambda conn, key: calls.append(key)
-        achv.on_role_get = lambda conn, rid: calls.append(("got", rid))
         full = Conn({"roles_owned": list(range(1, 51))})
         assert PD.grant_role(full, 302) is False and len(full.sent) == 1 and calls == []    # 只发了提示
         conn = Conn({"roles_owned": [201]})
         assert PD.grant_role(conn, 302) is True and conn.state["roles_owned"] == [201, 302]
-        assert calls == ["level", "d_role_get", ("got", 302)]
+        assert calls == ["level"] and conn.state["gained_items"] == {"r302": 1}
         assert PD.grant_role(conn, 302) is False                                           # 已经有了
         assert PD.add_role_dupe(conn, 302) == ["role-local-302#1"]
         assert PD.consume_role_instance(conn, 302, "role-local-302#1") is True
@@ -151,5 +147,3 @@ def test_bridge_grant_role_rejects_when_full_and_runs_legacy_hooks_on_new():
             setattr(H, k, v)
         for k, v in saved_pd.items():
             setattr(PD, k, v)
-        for k, v in saved_achv.items():
-            setattr(achv, k, v)

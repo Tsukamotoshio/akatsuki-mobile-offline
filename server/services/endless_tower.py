@@ -76,9 +76,8 @@ INVALID_TOWER_ID, KEY_NOT_ENOUGH, ILLEGAL_BUY_PRICE, CAN_NOT_WITHDRAW = 1, 3, 6,
 BACKPACK_FULL, CAN_NOT_WIPE_OUT, ACHV_NOT_ENOUGH = 11, 13, 15
 MAIN_GROUP = 0
 CLEAR_ACHV_PARENT, CLEAR_ACHV_STEP = 471, 10                       # 「無限の塔攻略」：第 k 个成就 = 主塔第 10k 层
-DAILY_KEY = "d_tower"                                              # 旧成就计数（achv.on_daily）的键
 BUY_KEYS = (*EN.KEYS, "currencies", PD.KEY)
-WIPE_KEYS = (*EN.KEYS, "items", "item_slot_next", "currencies")
+WIPE_KEYS = (*EN.KEYS, *B.STORE, "currencies")
 READ = ("quests", "achievements", "player_lv", "orbments", "backpack_buys", "ship_bonus", "in_battle")      # in_battle：旧实现开战记、结束清
 RULES = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules")
 LINEUPS_PATH, EFFECTS_PATH = os.path.join(RULES, "tower_battles.json"), os.path.join(RULES, "tower_effects.json")

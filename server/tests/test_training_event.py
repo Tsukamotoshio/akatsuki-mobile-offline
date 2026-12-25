@@ -15,6 +15,7 @@ from server.modules import training_event as N                    # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import energy as EN                           # noqa: E402
 from server.services import training_event as TE                  # noqa: E402
+from server.tests.counting import Counted  # noqa: E402
 
 JST = timezone(timedelta(hours=9))
 NOW = datetime(2026, 11, 20, 12, 0, tzinfo=JST)                     # 周五（日曜 = 1 → 金曜 = 6）
@@ -23,7 +24,7 @@ KEY = 8018
 
 
 def row(te, **kw):
-    r = {"_id": te, "_book": 1, "_chapter": 1, "_chapterStr": 0, "_type": 1, "_quest": 0, "_trigger": 0, "_action": 5001, "_ap": 5, "_dailyTimes": -1, "_cStage": 0, "_cTrigger": 0, "_weekday": "",
+    r = {"_id": te, "_book": 1, "_chapter": 1, "_chapterStr": 0, "_difficulty": 0, "_type": 1, "_quest": 0, "_trigger": 0, "_action": 5001, "_ap": 5, "_dailyTimes": -1, "_cStage": 0, "_cTrigger": 0, "_weekday": "",
          "_dateStart": "", "_dateEnd": "", "_dateTimeZone": 9, "_consumItem": 0, "_closeRush": False, "_stageAchv": [0, 0, 0], "_rushGift": 0, "_rewardExp": 0}
     r.update(kw)
     return r
@@ -234,7 +235,10 @@ def fake_modules(monkeypatch, original):
 
 class Conn:
     def __init__(self, state):
-        self.state = state
+        self.state, self.counted = state, []
+
+    def count(self, what):
+        self.counted.append({event: n for event, n in what.items() if n})
 
 
 def finish(conn, tid):
@@ -257,7 +261,7 @@ def test_bridge_hook_marks_the_stage_cleared_when_the_old_finish_matched_and_giv
     import training
     conn = Conn({"quickbattle": {"te": 21, "trigger": 0}})
     assert training.after_battle(conn, 5) == [] and "training_cleared" not in conn.state     # 别的战斗：不记
-    assert training.after_battle(conn, 0) == [(1, 2)] and conn.state["training_cleared"] == {"21": 1}
+    assert training.after_battle(conn, 0) == [(1, 2)] and conn.state["training_cleared"] == {"21": 1} and conn.counted == [{"explore": 1}]
     assert [(g[0]["currency"], g[1]) for g in gifts] == [({16: 7}, "训练初回通关")] and persisted == [1]                   # 触发器是 0 也记；第一次发初回奖励
     conn.state["quickbattle"] = {"te": 21, "trigger": 0}
     training.after_battle(conn, 0)
@@ -291,7 +295,7 @@ def test_bridge_grants_the_rush_gift_from_the_design_table_and_falls_back_to_the
     gifts, _, old_rush = fake_modules(monkeypatch, finish)
     LB.install_training(D)
     import training
-    training._grant_stage_rewards(Conn({}), {"_id": 31, "_rushGift": 3003})
+    training._grant_stage_rewards(Conn({}), row(31, _rushGift=3003))
     assert [(g[0]["currency"], g[1]) for g in gifts] == [({16: 9}, "训练礼盒3003")] and old_rush == []
     training._grant_stage_rewards(Conn({}), {"_id": 32, "_rushGift": 9999})                  # 设计表里没有：交给旧实现（它还有 _rewardType 数组可退）
     training._grant_stage_rewards(Conn({}), {"_id": 33, "_rushGift": 0})
@@ -425,7 +429,9 @@ def rush_route(session, te, times, calls=None):
     N.register(router)
     calls = calls if calls is not None else []
     legacy = {"training_enter": lambda: calls.append("enter"), "training_rushed": lambda *a: calls.append(("rushed",) + a)}
-    ctx = Ctx(FixedClock(NOW), session, design=D, legacy=legacy)
+    counted = Counted()
+    ctx = Ctx(FixedClock(NOW), session, design=D, legacy=legacy, events=counted)
+    ctx.defer(lambda: calls.extend(counted) or [])
     return router.dispatch(ctx, Rpc.make(S_TRAINING_EVENT, u32=[[4], [te, times]], u64=[[9]]))
 
 
@@ -435,7 +441,7 @@ def test_rush_route_replies_the_five_ints_and_the_gift_json_then_asks_the_old_co
     out = rush_route(s, 40, 2, calls)
     assert [o.index for o in out][-1] == C_TRAINING_EVENT and out[-1].u32 == ((20,), (0, 40, 100, 3, 0)) and out[-1].u64 == ((9,),)
     assert json.loads(out[-1].strs[0][0]) == {"currency": {"16": 200}, "item": {}, "role": {}}      # 三个键都要有，客户端的报告界面不认缺键
-    assert calls == ["enter", ("rushed", 40, 2, 100)] and s["qb_entrance"] == {"40": 3}
+    assert calls == ["enter", {"rush": 2, "explore": 2}, ("rushed", 40, 100)] and s["qb_entrance"] == {"40": 3}
 
 
 def test_rush_route_replies_the_error_and_changes_nothing_when_refused():

@@ -14,6 +14,7 @@ from server.net.rpc import Rpc                                    # noqa: E402
 from server.ids import C_EXPLORATION, S_EXPLORATION                # noqa: E402
 from server.modules import exploration                             # noqa: E402
 from server.services import cities as CT                           # noqa: E402
+from server.tests.counting import Counted  # noqa: E402
 
 
 def quest(qid, kind=1):
@@ -62,12 +63,12 @@ def test_open_cities(s, cities):
 
 
 def call(s, command, *args):
-    router, calls = Router(), []
+    router, calls, counted = Router(), [], Counted()
     exploration.register(router)
-    legacy = {"liberl_entered": lambda: calls.append("liberl"), "exploration_sync": lambda: calls.append("sync"), "event_shop": lambda event: 0}
-    ctx = Ctx(FixedClock(datetime(2026, 12, 23, tzinfo=timezone.utc)), s, design=D(), legacy=legacy)
+    legacy = {"exploration_sync": lambda: calls.append("sync"), "event_shop": lambda event: 0}
+    ctx = Ctx(FixedClock(datetime(2026, 12, 23, tzinfo=timezone.utc)), s, design=D(), legacy=legacy, events=counted)
     out = router.dispatch(ctx, Rpc.make(S_EXPLORATION, u32=[[command], list(args)], strs=[[]]))
-    return [r.u32 for r in out if r.index == C_EXPLORATION], calls
+    return [r.u32 for r in out if r.index == C_EXPLORATION], calls + counted
 
 
 def test_sync_message_names_the_place_and_the_open_maps():
@@ -82,14 +83,14 @@ def test_switching_to_an_open_city_moves_there_and_a_closed_one_is_refused():
     out, calls = call(s, 48, 401)
     assert [tuple(map(tuple, u)) for u in out] == [((65535,), (4095, 401))] and "last_city" not in s
     out, calls = call(s, 48, 201)
-    assert [tuple(map(tuple, u)) for u in out] == [((5,), (201, 100))] and calls == ["liberl"]
+    assert [tuple(map(tuple, u)) for u in out] == [((5,), (201, 100))] and calls == [{"liberl": 1}]
     assert (s["last_city"], s["last_map"], s["visited_cities"]) == (201, 100, [101, 201])
     assert call(s, 48, 201)[1] == []                               # 在同一张地图里走动不算大陸移動
 
 
 def test_the_client_reports_where_it_landed():
     s = state()
-    assert call(s, 96, 100, 5001) == ([], ["liberl"]) and (s["last_city"], s["last_map"]) == (5001, 100)
+    assert call(s, 96, 100, 5001) == ([], [{"liberl": 1}]) and (s["last_city"], s["last_map"]) == (5001, 100)
     before = json.dumps(s)
     assert call(s, 96, 100, 12345) == ([], []) and call(s, 96) == ([], []) and json.dumps(s) == before
 

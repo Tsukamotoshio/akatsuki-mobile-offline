@@ -29,7 +29,7 @@ from .role_data import in_teams, instances
 from .trigger import COMPLETED
 
 KEY, BONUS_KEY = "airship", "ship_bonus"
-KEYS = (KEY, BONUS_KEY, "currencies", "items", "item_slot_next")
+KEYS = (KEY, BONUS_KEY, "currencies", *B.STORE)
 READ = ("quests", "player_lv", "orbments", "backpack_buys", "conquering", "arena", "deploy_uids", "team_sub_uids",
         "roles_owned", "role_dupes", "role_base_gone", "role_uid_override")
 BC, MIRA = 1, 16
@@ -43,6 +43,7 @@ LINES, EXPLORATION, RECIPE, TIME_DOWN, BATTLE_EXP, SEPITH = 7, 8, 12, 13, 14, 15
 SECOND_VALUE, KNOWN = (BATTLE_EXP, SEPITH), range(1, 17)
 CURRENCY_RECIPES = (12, 14)
 COOKING_ORIGINS, COOKING_RECIPES = (310, 380, 820), (1, 15)        # 「調理室で料理を作る」
+ELEMENT_STONES = range(75602, 75606)                               # 琥耀色、蒼耀色、紅耀色、翠耀色の強化石：資材加工室「四種類の属性強化石」
 DONE_TOLERANCE = 3                                                 # 客户端的倒计时可能比服务器快几秒
 MAX_TIME_DOWN = 90
 CREW_LUCK, CREW_SCORE = 15, 16                                     # crewmod._para
@@ -216,7 +217,6 @@ class Ship:
                 raise Refused("任务 %s 没完成" % n)
         self.pay(self._cost(row["_cost"]))
         self.st["rank"] = rank + 1
-        self.counts["rank"] = rank + 1
 
     def unlock(self, slot):
         """开放一个舱位；价格看这是第几个开放的。"""
@@ -252,6 +252,7 @@ class Ship:
         if row["_add_time_min"]:
             cab["expires"] = self.now + row["_add_time_min"] * 60
         self.st["cabins"][str(slot)] = cab
+        self.count("cabin_build")
 
     def left(self, cab):
         """还能用几秒；没有时限的舱室是 0。"""
@@ -301,7 +302,7 @@ class Ship:
             raise Refused("已经是最高级")
         self.pay(self._cost(row["_upgrade_price"]))
         cab.update(cabin_id=better["_id"], level=better["_cabin_rank"])
-        self.count("cum_cabin_remodel")
+        self.count("cabin_remodel")
         return cab
 
     def unlock_tech(self, slot, tid):
@@ -314,7 +315,7 @@ class Ship:
             raise Refused("舱室等级不够 %s" % tech["_techRank"])
         self.pay(self._cost(tech["_techPrice"]))
         cab["tech"].append(tid)
-        self.count("cum_cabin_facility")
+        self.count("cabin_facility")
 
     # ---- 船员 ----
     def set_crew(self, slot, uids):
@@ -403,11 +404,13 @@ class Ship:
             got[iid] = got.get(iid, 0) + n
         money = recipe["_recipe_type"] in CURRENCY_RECIPES
         self.give(got if money else {}, {} if money else got)
-        self.count("cum_cabin_make")
+        self.count("cabin_make")
         if cab["origin_id"] in COOKING_ORIGINS and recipe["_recipe_type"] in COOKING_RECIPES:
-            self.count("cum_cooking")
+            self.count("cooking")
+            self.count("dish", sum(got.values()))
+        self.count("element_stone", sum(iid in ELEMENT_STONES for _, iid, _ in results))
         if money and got.get(MIRA):
-            self.count("cum_airship_income", got[MIRA])
+            self.count("airship_income", got[MIRA])
         return results
 
     def harvest(self, slot, line):

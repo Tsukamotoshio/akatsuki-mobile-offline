@@ -16,6 +16,7 @@ from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import shop as SH                             # noqa: E402
 from server.services.role_training import Failed                   # noqa: E402
 from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
+from server.tests.counting import Counted  # noqa: E402
 
 TABLES = copy.deepcopy(BASE_TABLES)
 POTION, ORE, QUARTZ = 700, 701, 702
@@ -101,10 +102,10 @@ def call(session, cmd, ints=(), texts=()):
     router = Router()
     N.register(router)
     providers = Legacy().providers()
-    bought = []
-    providers.update(roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY), shop_bought=bought.append,
-                     roles_sync=lambda teams: R.sync_messages(Design(), session, providers, teams)[1], roles_got=lambda rids: None)
-    ctx = Ctx(None, session, design=Design(), legacy=providers)
+    bought = Counted()
+    providers.update(roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY),
+                     roles_sync=lambda teams: R.sync_messages(Design(), session, providers, teams)[1])
+    ctx = Ctx(None, session, design=Design(), legacy=providers, events=bought)
     out = router.dispatch(ctx, Rpc.make(S_SHOP, u32=[[cmd], list(ints)], strs=[list(texts)]))
     return out, bought
 
@@ -117,7 +118,7 @@ def test_routes_open_buy_and_sell_in_the_client_shapes():
     out, bought = call(s, N.BUY, [1, 3], ["2", "1"])
     order = cmds(out)
     assert order.index((C_BACKPACK, 145)) < order.index((C_ROLE, 513)) < order.index((C_SHOP, 513)) and (C_CURRENCY, 513) in order
-    assert out[order.index((C_SHOP, 513))].u32 == ((513,), (1, 3)) and out[order.index((C_SHOP, 513))].strs == (("2", "1"),) and bought == [{POTION: 4}]
+    assert out[order.index((C_SHOP, 513))].u32 == ((513,), (1, 3)) and out[order.index((C_SHOP, 513))].strs == (("2", "1"),) and bought == [{"shop": 1, "shop_item": 4}]
     assert json.loads(call(s, N.OPEN, [1])[0][0].strs[0][0]) == {"products": {"1": 2, "3": 1}}
     out, _ = call(s, N.SELL_SEPITH, [10], ["1"])
     assert out[-1].u32 == ((515,), (0,)) and s["currencies"]["32"] == [9, 0]

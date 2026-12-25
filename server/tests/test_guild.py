@@ -17,6 +17,7 @@ from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import guild as G                             # noqa: E402
 from server.services import market as MK                           # noqa: E402
 from server.services import quest as Q                             # noqa: E402
+from server.tests.counting import Counted  # noqa: E402
 
 JST = timezone(timedelta(hours=9))
 BC, MIRA, EARTH, MEDAL, TOKEN, STAR = 1, 16, 32, 86, 700, 1116
@@ -55,13 +56,13 @@ def at(hour, minute=0, day=23):
 @pytest.fixture
 def call(monkeypatch):
     monkeypatch.setattr(MK, "_cache", {2: {"token": 0, "goods": [[STAR, 10, 1], [STAR, 5, 1]]}, 3: {"token": 0, "goods": [[STAR, 1, 3]]}, 4: {"token": TOKEN, "goods": [[STAR, 2, 2]]}})
-    s, router, seen = {"currencies": {str(MIRA): 1100000, str(BC): 1000, str(EARTH): 1000}, "items": {}, "quests": {str(G.QUEST): {"status": Q.COMPLETED}}}, Router(), []
+    s, router, seen = {"currencies": {str(MIRA): 1100000, str(BC): 1000, str(EARTH): 1000}, "items": {}, "quests": {str(G.QUEST): {"status": Q.COMPLETED}}}, Router(), Counted()
     guild.register(router)
     market.register(router)
 
     def send(cmd, *ints, strs=(), now=at(10), index=S_GUILD):
-        legacy = {"team_power": lambda: 777, "guild_progress": lambda *a, **k: seen.append((a, k))}
-        return router.dispatch(Ctx(FixedClock(now), s, design=Design(), legacy=legacy), Rpc.make(index, [[cmd], list(ints)], strs=[list(strs)]))
+        legacy = {"team_power": lambda: 777}
+        return router.dispatch(Ctx(FixedClock(now), s, design=Design(), legacy=legacy, events=seen), Rpc.make(index, [[cmd], list(ints)], strs=[list(strs)]))
     send.s, send.seen = s, seen
     return send
 
@@ -95,7 +96,7 @@ def test_creating_costs_a_million_mira(call):
     assert out[2].strs == (("1",),) and ints(out[3]) == (562, [1, 0])
     member, fill = map(json.loads, out[3].strs[0])
     assert member[UID]["rbp"] == 777 and fill[UID]["rank"] == G.MASTER
-    assert call.seen == [((1, [1, 0, 1]), {})]
+    assert call.seen == [{}] and call.seen.best == {"cum_guild_lv": 1, "cum_guild_tech2": 0, "cum_guild_tech3": 0, "cum_guild_tech4": 0, "cum_guild_tech5": 0}
 
 
 @pytest.mark.parametrize("change, name, errno", [({"quests": {}}, "星の翼", 606), ({"currencies": {str(MIRA): 999999}}, "星の翼", 606), ({}, "星", 607), ({}, "あ" * 11, 607)])
@@ -111,9 +112,9 @@ def test_donating_levels_up_and_opens_buildings(call):
     assert ints(out[-1]) == (537, [0, 1, 1, 10000, 10000, 4]) and out[-1].strs == ((UID,),) and money(call.s, BC) == 900 and money(call.s, G.POINTS) == 200
     assert ints(call(281, 0, 1, BC, 1)[-1]) == (537, [0, 1, 2, 0, 5000, 3])                       # 表里最后一级，多出来的不留
     assert call.s["guild"]["builds"]["3"]["lv"] == 1 and call.s["guild"]["contribution"] == 15000
-    assert call.seen[-1] == ((2, [1, 1, 1]), {"exp": 5000})
+    assert call.seen[-1] == {"guild_exp": 5000} and call.seen.best["cum_guild_lv"] == 2
     assert ints(call(281, 0, 1, BC, 1)[-1]) == (65535, [613])                                      # 到顶了
-    assert ints(call(281, 0, 2, EARTH, 2, MIRA, 1, BC, 0)[-1]) == (537, [0, 2, 2, 0, 2200, 0]) and call.seen[-1][1] == {"tech_exp": 2200}
+    assert ints(call(281, 0, 2, EARTH, 2, MIRA, 1, BC, 0)[-1]) == (537, [0, 2, 2, 0, 2200, 0]) and call.seen[-1] == {"guild_tech_exp": 2200}
     assert money(call.s, EARTH) == 400 and money(call.s, MIRA) == 90000
 
 
@@ -149,22 +150,6 @@ def test_a_save_from_the_old_server(call):
     out = call(272)
     assert ints(out[0]) == (528, [1, 2, 6]) and set(json.loads(out[0].strs[0][0])["build"]) == {"1", "2", "3", "24"}      # 1 级公会只能发动一项
     assert ints(call(281, 0, 1, BC, 1)[-1]) == (537, [0, 1, 1, 5000, 5000, 5]) and call.s["guild"]["contribution"] == 5000
-
-
-def test_guild_achievements_only_go_up(monkeypatch):
-    from server import legacy_bridge as LB
-    conn, saves = LB.LegacyConn.__new__(LB.LegacyConn), []
-    conn.state = {}
-    cum = lambda c, key, n=1: c.state["achv_cum"].update({key: c.state["achv_cum"].get(key, 0) + n})
-    monkeypatch.setitem(sys.modules, "achv", types.SimpleNamespace(bump=cum))
-    monkeypatch.setitem(sys.modules, "quests", types.SimpleNamespace(persist=lambda c: saves.append(1)))
-    conn._guild_progress(2, [3, 2, 1], exp=100)
-    want = {"cum_guild_lv": 2, "cum_guild_tech2": 2, "cum_guild_tech3": 1, "cum_guild_exp": 100}
-    assert conn.state["achv_cum"] == want
-    conn._guild_progress(1, [1, 1])                                                                # 退会重建、再次同步
-    assert conn.state["achv_cum"] == want and len(saves) == 1
-    conn._guild_progress(2, [3, 2, 1], tech_exp=50)
-    assert conn.state["achv_cum"] == {**want, "cum_guild_tech_exp": 50}
 
 
 def test_texts_and_labels(call):

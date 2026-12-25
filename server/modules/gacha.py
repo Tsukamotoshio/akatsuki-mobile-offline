@@ -22,6 +22,7 @@ import random
 from ..core.clock import JST, business_day
 from ..ids import C_BACKPACK, C_GACHA, S_GACHA
 from ..proto import MODULES
+from ..services import achievement_count as AN
 from ..services import bag as B
 from ..services import currency as CUR
 from ..services import gacha_draw as GD
@@ -92,8 +93,6 @@ def register(router):
         if result.get("rolled"):
             ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
             ctx.defer(ctx.legacy["level_messages"])
-            if result["new_roles"]:
-                ctx.defer(lambda: ctx.legacy["roles_got"](result["new_roles"]) or [])
         reply(ctx, 0, result)
         return result
 
@@ -117,7 +116,8 @@ def register(router):
         if result:
             if result["daily"]:
                 ctx.send(C_GACHA, u32=[[DAILY], [0, box_id]], strs=[[]])
-            ctx.defer(lambda: ctx.legacy["gacha_drawn"](result["rolled"]) or [])
+            ctx.emit("count", what=AN.drawn(ctx.design, result["rolled"]))
+            ctx.defer(lambda: ctx.legacy["gacha_drawn"]() or [])
 
     @router.route(S_GACHA, LAST_ONE)
     def last_one(ctx, rpc):
