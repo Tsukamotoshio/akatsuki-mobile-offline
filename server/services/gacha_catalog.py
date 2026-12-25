@@ -38,6 +38,7 @@ def role_name(design, rid):
     return text["_text"] if text else None
 
 
+@functools.lru_cache(maxsize=None)
 def _keys(name):
     """名字的两种写法：称号留着（《緋》のローゼリア → 緋ローゼリア）和称号去掉（→ ローゼリア）。称号整个是名字的（《銀》）只有前一种。"""
     base = re.sub(r"[（(]LE[）)]", "", name).replace(" ", "").replace("　", "").replace("緋の", "緋")
@@ -145,16 +146,17 @@ def _day(text):
 def assign_covers(items, banners):
     """给有日期的组配横幅：起始日差 ≤ COVER_DAYS 天、UP 名字对上至少一半；先配差得最小、对得最全的，一张横幅只给一个组（it["cover"] = 横幅的文件名）；
     剩下的再由 _reuse_covers 按角色配。"""
-    pairs = []
+    pairs, days = [], [_day(b["start"]) for b in banners]
     for it in items:
         if not it["up_names"] or not it["date"]:
             continue
+        day = _day(it["date"])
         for j, b in enumerate(banners):
-            if _is_box(b):
+            gap = abs(days[j] - day)
+            if gap > COVER_DAYS or _is_box(b):
                 continue
-            gap = abs(_day(b["start"]) - _day(it["date"]))
             hit = sum(1 for n in it["up_names"] if any(same_name(n, w) for w in b["names"])) / max(len(it["up_names"]), len(b["names"]), 1)
-            if gap <= COVER_DAYS and hit >= 0.5:
+            if hit >= 0.5:
                 pairs.append((gap, -hit, it["id"], j))
     used, done = set(), set()
     by_id = {it["id"]: it for it in items}

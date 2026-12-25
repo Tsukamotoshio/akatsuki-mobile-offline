@@ -21,6 +21,13 @@ class Matcher:
 
     def __init__(self, items):
         self.items = items
+        self._names, self._known = {n for it in items for n in (*it["up_names"], *it["pool_names"])}, {}
+
+    def _written(self, name):
+        """横幅上的一个名字可以指哪些角色名（同一个名字要查几百次，记下来）。"""
+        if name not in self._known:
+            self._known[name] = {n for n in self._names if CATALOG.same_name(n, name)}
+        return self._known[name]
 
     def _pick(self, found, banner):
         """同一个 UP 有几个组：配了这张横幅的优先，再看日期最近的，没有日期的取组号最大的（合并时留的也是它）。"""
@@ -31,8 +38,8 @@ class Matcher:
 
     def _within(self, names, field):
         """field 里的角色全在 names 里的组；按 pool_names 找时只要没有 UP、最高稀有度只有一个角色的。"""
-        return [it for it in self.items if it[field] and (field == "up_names" or not it["up_names"] and len(it[field]) == 1)
-                and all(any(CATALOG.same_name(n, w) for w in names) for n in it[field])]
+        meant = set().union(*map(self._written, names))
+        return [it for it in self.items if it[field] and meant.issuperset(it[field]) and (field == "up_names" or not it["up_names"] and len(it[field]) == 1)]
 
     def groups_of(self, banner):
         """→ ([组], [没有对应卡池的角色名])。先用 UP 最多的组去盖横幅上的名字（整张横幅一个组的就是它），剩下的名字再找更小的组，直到单 UP 的；
