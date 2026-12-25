@@ -112,7 +112,7 @@ def _json(s, rules, t, now):
     iv, t0 = rules.ival(t), (s.get("energy_cycle") or {}).get(str(t))
     v = s["energies"][str(t)]
     bias = int(now - t0) % iv if iv > 0 and t0 is not None and v < cap(s, rules, t) and now >= t0 else 0
-    return json.dumps({"type": t, "energy": v, "energy_cap": cap(s, rules, t), "refresh_time_bias": bias},
+    return json.dumps({"type": t, "energy": v, "energy_cap": cap(s, rules, t), "refresh_time_bias": bias, "autofill_enabled": iv > 0},      # 缺了 autofill_enabled 客户端不走表
                       separators=(",", ":"))
 
 

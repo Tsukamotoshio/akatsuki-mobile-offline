@@ -35,7 +35,7 @@ def test_spend_from_full_starts_cycle_and_regen():
     s = {}
     v, upd = N.spend(s, R, 1, 10, T0)
     assert v == 30 and s["energy_cycle"]["1"] == T0
-    assert json.loads(upd[0]) == {"type": 1, "energy": 30, "energy_cap": 40, "refresh_time_bias": 0}
+    assert json.loads(upd[0]) == {"type": 1, "energy": 30, "energy_cap": 40, "refresh_time_bias": 0, "autofill_enabled": True}
     assert N.get(s, R, 1, T0 + 360 * 3 + 100) == 33                 # 3 个周期，余 100 秒
     assert json.loads(EN._json(s, R, 1, T0 + 360 * 3 + 100))["refresh_time_bias"] == 100
     assert N.get(s, R, 1, T0 + 360 * 100) == 40 and "1" not in s["energy_cycle"]        # 到上限停表
@@ -54,7 +54,7 @@ def test_sync_handler_commits_state():
     out = r.dispatch(Ctx(FixedClock(when), session, design=FakeDesign()), Rpc.make(S_ENERGY, u32=[[256]]))
     assert out[0].index == C_ENERGY and out[0].u32 == ((512,), ())
     energies = json.loads(out[0].strs[0][0])["energies"]
-    assert energies["1"] == {"type": 1, "energy": 31, "energy_cap": 40, "refresh_time_bias": 40}
+    assert energies["1"] == {"type": 1, "energy": 31, "energy_cap": 40, "refresh_time_bias": 40, "autofill_enabled": True}
     assert session["energies"]["1"] == 31 and session["energy_cycle"]["1"] == T0 + 360
 
 
