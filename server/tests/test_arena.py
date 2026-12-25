@@ -16,6 +16,7 @@ from server.ids import C_ARENA, C_BACKPACK, C_CURRENCY, C_ENERGY, C_MAIL, S_AREN
 from server.modules import arena as N                              # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import arena as AR                            # noqa: E402
+from server.services import resume as RS   # noqa: E402
 from server.services.battle import state as S                      # noqa: E402
 from server.services.mail import MAILBOX_CAP                       # noqa: E402
 from server.services.team import in_teams                          # noqa: E402
@@ -62,7 +63,7 @@ def game(monkeypatch):
     N.register(router)
 
     def send(name, ints=(), texts=(), mode=0, at=NOW):
-        ctx = Ctx(FixedClock(at), s, design=Design(), legacy={"snapshot": lambda: s.update(snapshot=True)})
+        ctx = Ctx(FixedClock(at), s, design=Design(), legacy={})
         return router.dispatch(ctx, Rpc.make(S_ARENA, u32=[[N.M.up[name]], [mode]], s32=[list(ints)], strs=[list(texts)]))
     return send, s, opened
 
@@ -289,6 +290,6 @@ def test_only_a_fight_that_opened_is_charged(game, opens):
     s["opens"] = opens
     out = send("fight_begin")
     if opens:
-        assert (s["currencies"]["1"], state(s)["used"], s["snapshot"], len(out)) == ([15, 0], 6, True, 1)
+        assert (s["currencies"]["1"], state(s)["used"], s[RS.NOW], len(out)) == ([15, 0], 6, True, 1)
     else:
-        assert (s["currencies"]["1"], state(s)["used"]) == ([25, 0], 5) and names(out) == ["battle_end", "vs_end"] and "snapshot" not in s
+        assert (s["currencies"]["1"], state(s)["used"]) == ([25, 0], 5) and names(out) == ["battle_end", "vs_end"] and RS.NOW not in s

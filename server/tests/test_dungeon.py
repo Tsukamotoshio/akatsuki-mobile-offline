@@ -143,13 +143,10 @@ S_MAX_HP, S_MAX_EP = 2, 4
 
 
 class Legacy(dict):
-    """桥的替身：记下同步给旧实现的一局和开的战斗。"""
+    """记下开的战斗。"""
     def __init__(self, busy=False):
-        super().__init__(dungeon_mirror=self.mirror)
-        self.mirrored, self.battles, self.busy = [], [], busy
-
-    def mirror(self, run):
-        self.mirrored.append(run and dict(run))
+        super().__init__()
+        self.battles, self.busy = [], busy
 
     def battle(self, ctx, spec):
         self.battles.append((spec["mob"], spec))
@@ -241,10 +238,11 @@ def test_interaction_follows_the_kind_table_and_the_floor_data():
     assert DG.interaction(FLOORS, dict(run, floor=1, cleared=True), 10400195, DG.ENTRANCE) == "ignore"   # 通关之后什么都不处理
 
 
-def test_routes_mob_battle_next_floor_and_leaving_sync_the_legacy_state():
-    s, legacy = state(), Legacy()
+def test_routes_mob_battle_next_floor_and_leaving():
+    s, legacy = {**state(), "battle_condition": {"a": {"1": 37}}, "dungeon_mob_done": {"x": ["1"]}, "dungeon_ko": 1}, Legacy()
     call(s, 0, (101, 101), legacy)
-    assert legacy.mirrored[-1]["floor"] == 0
+    assert not any(s[key] for key in ("battle_condition", "dungeon_mob_done", "dungeon_ko"))            # 上一局、上一场的不带进来
+    s["battle_condition"] = {"a": {"1": 50}}
     [reply] = call(s, 2, (10100226, 1, 30, 51, 4), legacy)
     assert reply.s32 == ((258,), (10100226, 1, 0, 1)) and legacy.battles[0][0] == 10100226 and legacy.battles[0][1]["roles"] == [100108] * 3
     assert legacy.battles[0][1]["source"] == "dungeon" and legacy.battles[0][1]["cp"] == 50
@@ -252,11 +250,19 @@ def test_routes_mob_battle_next_floor_and_leaving_sync_the_legacy_state():
     assert busy.s32 == ((2457,), (DG.ERR_INTERACT,)) and busy.strs == (("10100226",),)          # 正在打：只解锁这个 uid 的输入
     opened, nxt = call(s, 2, (10400155, 4, 51, 41), legacy)
     assert opened.s32 == ((258,), (10400155, 4, 0, 1)) and nxt.s32 == ((257,), (1, 101))
-    assert json.loads(nxt.strs[0][0])["3"] == "20002_00000" and s["dungeon_run"]["floor"] == 1 and legacy.mirrored[-1]["floor"] == 1
+    assert json.loads(nxt.strs[0][0])["3"] == "20002_00000" and s["dungeon_run"]["floor"] == 1 and s["battle_condition"]                    # 下一层：血量接着用
     *_, result, _ = call(s, 2, (10400195, 4, 0, 0), legacy)
     assert result.s32[0] == (259,) and result.s32[1][2] == 1 and s["dungeon_run"]["floor"] == 1    # 最后一层的出口：通关结算
-    call(s, 5, (), legacy)
-    assert legacy.mirrored[-1] is None
+    s["items"] = {"112": {"a": 2, "slot": 1, "bp": 2}, "7": {"a": 1, "slot": 2, "bp": 2}}
+    assert [r.index for r in call(s, 5, (), legacy)] == [C_BACKPACK, C_DUNGEON]
+    assert not s["dungeon_run"] and not s["battle_condition"] and list(s["items"]) == ["7"]            # 古ぼけた鍵收回
+
+
+def test_a_key_left_from_a_run_cut_off_after_the_clear_does_not_reach_the_next_run():
+    s = {**state(), "items": {"112": {"a": 2, "slot": 1, "bp": 2}, "7": {"a": 1, "slot": 2, "bp": 2}}}
+    s["dungeon_run"] = {"instance": 101, "section": 101, "floors": ["20001_00000"], "floor": 0, "cleared": True}
+    assert C_BACKPACK in [r.index for r in call(s, 0, (101, 101))]
+    assert list(s["items"]) == ["7"] and not s["dungeon_run"].get("cleared")
 
 
 CHESTS = {"chests": {"20001_00000/10200125": {"items": {"30002": 2}}}, "salvage": {"102": {"items": {"30002": 1, "30005": 1}}},

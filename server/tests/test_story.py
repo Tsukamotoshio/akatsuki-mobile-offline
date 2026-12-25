@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from server.core.clock import FixedClock                            # noqa: E402
 from server.core.context import Ctx                                 # noqa: E402
 from server.core.dispatch import Router                             # noqa: E402
+from server.core.events import Events                              # noqa: E402
 from server.ids import C_EXPLORATION, C_QUEST, C_TRIGGER, S_EXPLORATION, S_QUEST, S_TRIGGER          # noqa: E402
 from server.modules import exploration, quest as quest_module, trigger as trigger_module              # noqa: E402
 from server.net.rpc import Rpc                                      # noqa: E402
@@ -92,7 +93,7 @@ D = Design()
 def ctx(session, **legacy):
     """story_battle：要开战时调 fn(触发器)，不真开。"""
     battle = legacy.pop("story_battle", None)
-    given = {"skip_quests": lambda: frozenset(), "quests_finished": lambda q: [], "exploration_sync": lambda: [], "event_shop": lambda e: 0, **legacy}
+    given = {"skip_quests": lambda: frozenset(), **legacy}
     out = Ctx(FixedClock(datetime(2026, 12, 23, tzinfo=timezone.utc)), session, design=D, legacy=given)
 
     def timer(seconds, fn, key, always):
@@ -157,11 +158,12 @@ def test_a_scene_waiting_for_its_condition_is_not_skipped():
     assert play(s, "click", 5) == [(512, 1, 81)]
 
 
-def test_engine_twice_in_one_request_settles_once():
+def test_engine_twice_in_one_request_settles_once(monkeypatch):
     s = {}
     play(s, "server_trigger", 900)
     s["quests"] = {"5": {"id": 5, "status": 3, "completed_step": 0, "pending_step": 1, "pending_step_data": {}}}
-    out = call(s, S_EXPLORATION, 32, 5555, event_shop=lambda e: 50)
+    monkeypatch.setattr(exploration.SH, "open_trigger", lambda design, row: 50)
+    out = call(s, S_EXPLORATION, 32, 5555)
     assert (s["player_lv"], s["player_xp"]) == (1, 100) and out.count((C_QUEST, [530], [5, 1])) == 1
 
 
@@ -258,14 +260,16 @@ def call(session, index, cmd, arg, **legacy):
     return [(r.index, *map(list, r.u32)) for r in out]
 
 
-def test_routes_reply_first_and_refuse_with_the_client_codes():
+def test_routes_reply_first_and_refuse_with_the_client_codes(monkeypatch):
     s = {}
     assert call(s, S_QUEST, 258, 1) == [(C_QUEST, [65535], [17])] and call(s, S_QUEST, 257, 99) == [(C_QUEST, [65535], [16])]
     assert call(s, S_QUEST, 257, 1)[0] == (C_QUEST, [513], [1]) and call(s, S_QUEST, 257, 1) == [(C_QUEST, [65535], [16])]
     assert call(s, S_TRIGGER, 256, 12) == [(C_TRIGGER, [512], [0, 12])]
     assert call(s, S_EXPLORATION, 32, 1001) == [(C_EXPLORATION, [4], [1]), (C_TRIGGER, [512], [1, 10])]
     assert call(s, S_EXPLORATION, 32, 1003) == [(C_EXPLORATION, [4], [0])]                        # 任务没接
-    assert call(s, S_EXPLORATION, 32, 5555, event_shop=lambda e: 50)[:2] == [(C_EXPLORATION, [4], [1]), (C_TRIGGER, [512], [1, 50])]
+    with monkeypatch.context() as shop:
+        shop.setattr(exploration.SH, "open_trigger", lambda design, row: 50)
+        assert call(s, S_EXPLORATION, 32, 5555)[:2] == [(C_EXPLORATION, [4], [1]), (C_TRIGGER, [512], [1, 50])]
     assert call(s, S_EXPLORATION, 32, 7) == [(C_EXPLORATION, [4], [1]), (C_EXPLORATION, [6], [100])]      # 出航，不演任务 1 的剧情
     assert call(s, S_EXPLORATION, 128, 1) == [(C_EXPLORATION, [7], [1]), (C_TRIGGER, [512], [1, 10])]
     assert call({**s, "story_battle_clearing": 13}, S_EXPLORATION, 32, 1001) == [(C_EXPLORATION, [4], [0])]
@@ -281,12 +285,41 @@ def test_after_story_quests_open_once_the_main_story_is_over():
     assert not Q.closed(Rows(), s, 48081, now) and Q.closed(Rows(), s, 5, now) and len(Q.date_overrides(Rows(), s["quests"])) == 8
 
 
-def test_open_cities_are_sent_again_only_when_a_quest_moved():
-    s, sent = {}, []
-    again = {"exploration_sync": lambda: sent.append(1)}
-    play(s, "accept", 1, **again)
-    assert sent == [1]
-    play(s, "click", 1, **again)                                   # 只播剧情
-    assert sent == [1]
-    play(s, "client_trigger", 11, **again)                         # 到了下一步
-    assert sent == [1, 1]
+def test_the_rest_hears_when_a_quest_moved(monkeypatch):
+    s, heard, counted, events = {}, [], [], Events()
+    quest_module.subscribe(events)
+    events.on("quests_moved", lambda ctx, finished: heard.append(list(finished)))
+    events.on("count", lambda ctx, what: counted.append(what))
+    monkeypatch.setattr(quest_module.CT, "sync_rpcs", lambda ctx: [(C_EXPLORATION, [[3], []], [])])
+
+    def go(ask, *args):
+        timers, c = [], ctx(s)
+        c.events, c.timer = events, lambda seconds, fn, key, always: timers.append((seconds, fn))
+        ST.play(c, ask, *args)
+        c.commit()
+        c.run_later()
+        for seconds, fn in timers:
+            if not seconds:                                        # 能去的城市重发一次
+                later = ctx(s)
+                fn(later)
+                later.commit()
+                heard.append([m.u32[0] for m in later.out])
+    go("accept", 1)
+    assert heard == [[], [(3,)]]
+    go("click", 1)                                                 # 只播剧情
+    assert len(heard) == 2
+    go("client_trigger", 11)                                       # 到了下一步
+    assert len(heard) == 4 and not counted
+    monkeypatch.setitem(D.row("quest", 1), "_type", Q.DAILY)
+    go("force_finish", 1)
+    assert [1] in heard and counted == [{"daily_quest": 1}]
+
+
+def test_a_failing_listener_does_not_stop_the_quest():
+    s, events = {}, Events()
+    events.on("quests_moved", lambda ctx, finished: 1 / 0)
+    c = ctx(s)
+    c.events = events
+    ST.play(c, "accept", 1)
+    c.commit()
+    assert s["quests"]

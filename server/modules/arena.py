@@ -24,6 +24,7 @@ from ..services import battle_flow as BF
 from ..services import currency as CUR
 from ..services import energy as EN
 from ..services import mail, rival
+from ..services import resume as RS
 from ..services.battle import start as BS
 from ..services.battle import state as S
 from ..services.battle.hero import Heroes
@@ -220,7 +221,7 @@ def register(router):
         spec, side = AR.begin(hall.st, hall.mode, kits, hall.me(kits), sum(score for score, _ in hall.scored(kits)) // max(1, len(kits)), plus)
         log.info("武術大会 %s 开战：%s（%d）对 %s（%d）", AR.MODE_NAME[hall.mode], [rid for rid, _ in side["starters"]], spec["me"]["tbp"], spec["roles"], spec["foe"]["tbp"])
         if BF.begin(ctx, spec, side):                              # 开成了才扣次数或者 BC
-            ctx.legacy["snapshot"]()                               # 这时断线也要能接着打
+            ctx.put(RS.NOW, True)                                  # 这时断线也要能接着打
             for update in AR.charge(ctx.design, hall.work, hall.st, spec):
                 index, u32, s32, texts = CUR.update_rpc(update)
                 ctx.send(index, u32=u32, s32=s32, strs=texts)

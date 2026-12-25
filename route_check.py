@@ -163,7 +163,7 @@ def check(per_route, part, parts):
                 if name not in NO_REPLY:
                     found.setdefault("没有应答", rpc)
             elif name not in MAY_CHANGE:
-                changed = sorted(k for k in set(session) | set(save) if (session.get(k) or None) != (save.get(k) or None))
+                changed = sorted(k for k in set(session) | set(save) if not k.startswith("_") and (session.get(k) or None) != (save.get(k) or None))
                 if changed:
                     found.setdefault("乱填的请求改了存档：%s" % ", ".join(changed[:6]), rpc)
             if len(found) >= 3:

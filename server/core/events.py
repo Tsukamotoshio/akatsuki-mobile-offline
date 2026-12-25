@@ -10,6 +10,8 @@
                               发出点：net/session.py，旧实现那边。
   count(what, best)           成就计数：{事件: 次数}，事件名见 rules/achievement_counts.json；best（可省）{计数: 值} 只记历来最高的。发出点：各玩法模块。
   arrived()                   客户端到了街区、换了城市。发出点：modules/exploration。
+  quests_moved(finished)      任务有变化（接了、走了一步、完成了），或者因为任务升了级；finished 是这次完成的。发出点：services/story。
+  dungeon_resumed()           断线续玩回到了地城的楼层里。发出点：modules/dungeon。
   gacha_drawn()               抽了一次卡。发出点：modules/gacha。
   combat(what, seen, rank)    戦闘手帳：what {计数名: 增量}，名字见 modules/monster_book.COUNTERS；seen（可省）解析过的敌人；rank（可省）武術大会的名次。发出点：各玩法模块。
   下面三个的 booked 是这一场的敌人编成（services/dungeon_battle.spec，连续战的几战合成一份），booked["source"] 是哪种来源，各玩法模块只管自己的。
@@ -22,7 +24,7 @@
                               玩家点完了结算，或者输了不续战：result {"how", "damage"}。一场只来一次。
 """
 
-KNOWN = {"new_day", "login", "battle_opened", "battle_over", "battle_closed", "count", "combat", "arrived", "gacha_drawn", "story"}
+KNOWN = {"new_day", "login", "battle_opened", "battle_over", "battle_closed", "count", "combat", "arrived", "gacha_drawn", "story", "quests_moved", "dungeon_resumed"}
 
 
 class Events:

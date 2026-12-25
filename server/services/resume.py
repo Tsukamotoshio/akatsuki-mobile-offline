@@ -1,7 +1,7 @@
 """断线续玩：战斗中掉线回到同一场的同一手，副本中掉线回到同一层。纯函数。
 
 存什么（存档键 resume_runtime = {"battle": 是不是在战斗里, "state": {键: repr}}）：会话里不进存档的状态整体存下——
-战斗账本、地城里打掉的怪都在里面，不按键挑。有整数键和元组，JSON 存不下，所以每个值存 repr，用 literal_eval 读（不会执行代码）。
+战斗账本、地城里打掉的怪都在里面，不按键挑；下划线开头的键只属于这条连接，不存。有整数键和元组，JSON 存不下，所以每个值存 repr，用 literal_eval 读（不会执行代码）。
 战斗里每次轮到下一手（客户端 StartTurn 109）存一次；地城里不在战斗时，每个请求之后有变化就存。
 
 客户端的规则（反汇编手游 SceneSync.GetSwitchSceneModule、SceneExploration.OnPanelLoaded、PlayerBattle.HandleResume、BattleDataInitializer.ResumeGame）：
@@ -17,8 +17,14 @@ import ast
 import json
 import logging
 
+from ..ids import S_BATTLE
+from . import dungeon as DG
+
 log = logging.getLogger(__name__)
 KEY = "resume_runtime"
+OFFER = "_resume_offer"                          # 登录时有可以续的，还没等到客户端选继续还是放弃
+NOW = "_resume_now"                              # 这条请求处理完就存一份战斗，不等下一个 109
+START_TURN = 109
 RESUME = 214
 HP, MAX_HP, EP, MAX_EP, CP = "1", "2", "3", "4", "5"
 PLAYER, ENEMY = 0, 1
@@ -30,7 +36,44 @@ PIECES = ["1"]                                   # DataSegment 的片数
 
 def freeze(state, saved_keys):
     skip = {*saved_keys, KEY}
-    return {"battle": bool(state.get("in_battle")), "state": {k: repr(v) for k, v in state.items() if k not in skip}}
+    return {"battle": bool(state.get("in_battle")), "state": {k: repr(v) for k, v in state.items() if k not in skip and not k.startswith("_")}}
+
+
+def _keep(state, frozen):
+    changed = state.get(KEY) != frozen
+    state[KEY] = frozen
+    return changed
+
+
+def before(state, saved_keys, rpcs):
+    """处理请求之前：轮到下一手（回合边界）就存下这场战斗，在处理 109 之前，续战时客户端会重发它。返回要不要落盘。"""
+    if not state.get("in_battle") or not any(r.index == S_BATTLE and r.u32 and START_TURN in r.u32[0] for r in rpcs):
+        return False
+    state[OFFER] = None
+    return _keep(state, freeze(state, saved_keys))
+
+
+def after(state, saved_keys):
+    """请求处理完：不在战斗里（或者有 NOW）时，地城里存一份，别的地方清掉。登录后还没决定续不续时不动。返回要不要落盘。"""
+    if state.get(OFFER) or state.get("in_battle") and not state.get(NOW):
+        return False
+    state.pop(NOW, None)
+    return _keep(state, freeze(state, saved_keys) if in_dungeon(state.get(DG.RUN)) or state.get("in_battle") else None)
+
+
+def load(ctx):
+    """继续：把存下的状态装回会话（重复的请求不再装）。返回掉线时是不是在战斗里。"""
+    frozen = ctx.state(KEY) if ctx.state(OFFER) else None
+    ctx.put(OFFER, None)
+    for key, value in (thaw(frozen) if frozen else {}).items():
+        ctx.put(key, value)
+    return bool(ctx.state("in_battle"))
+
+
+def drop(ctx):
+    """放弃。"""
+    ctx.put(OFFER, None)
+    ctx.put(KEY, None)
 
 
 def thaw(frozen):

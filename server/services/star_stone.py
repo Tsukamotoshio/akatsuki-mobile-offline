@@ -175,7 +175,7 @@ class Stones:
         entry.setdefault("star_stone_list", {})
         entry.setdefault("open_slot_skill_group_list", {})
         entry.setdefault("attr_sum_list", {})
-        entry.setdefault("_v", 2)                                  # 旧实现登录时按 _v < 2 撤销白送的 LINE 1，新建的不能被它误撤
+        entry.setdefault("_v", 2)
         return entry
 
     def plate_row(self, group, line):

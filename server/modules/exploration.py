@@ -15,8 +15,10 @@ import logging
 
 from ..ids import C_EXPLORATION, S_EXPLORATION
 from ..proto import MODULES
+from ..services import battle_resume as BR
 from ..services import cities as CT
 from ..services import resume as RS
+from ..services import shop as SH
 from ..services import story as ST
 from ..services import story_link as SL
 
@@ -49,7 +51,7 @@ def register(router):
                     happened = True
                 else:
                     happened = ST.play(ctx, "click", row.get(column) or 0)
-                    shop = ctx.legacy["event_shop"](event)
+                    shop = SH.open_trigger(ctx.design, row)
                     if not happened and ctx.design.row("trigger", shop):
                         ST.play(ctx, "server_trigger", shop)
                         happened = True
@@ -66,7 +68,7 @@ def register(router):
     @router.route(S_EXPLORATION, M.up["Sync"])
     def sync(ctx, rpc):
         ctx.emit("arrived")
-        ctx.defer(lambda: ctx.legacy["exploration_sync"]() or [])
+        ctx.defer(lambda: CT.sync_rpcs(ctx))
 
     @router.route(S_EXPLORATION, M.up["SwitchCity"])
     def switch_city(ctx, rpc):
@@ -90,11 +92,9 @@ def register(router):
     def reconnected(ctx, rpc):
         if len(rpc.u32) > 1 and rpc.u32[1][:1] == (GIVE_UP,):
             log.info("断线续玩：放弃战斗")
-            ctx.legacy["resume_drop"](None)
+            BR.give_up(ctx)
             return
-        messages = ctx.legacy["resume_battle"]() if ctx.legacy["resume_load"](None) else []
-        log.info("断线续玩：%s", "继续战斗" if messages else "没有可以继续的战斗")
-        for index, u32, s32, strs in messages:
-            ctx.send(index, u32=u32, s32=s32, strs=strs)
-        if not messages:
-            ctx.defer(lambda: ctx.legacy["exploration_sync"]() or [])
+        going = RS.load(ctx) and BR.go_on(ctx)
+        log.info("断线续玩：%s", "继续战斗" if going else "没有可以继续的战斗")
+        if not going:
+            ctx.defer(lambda: CT.sync_rpcs(ctx))

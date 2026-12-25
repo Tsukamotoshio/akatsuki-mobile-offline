@@ -11,7 +11,9 @@
 import json
 
 from ..ids import C_EXPLORATION
+from . import dungeon as DG
 from . import quest as Q
+from . import resume as RS
 from . import story as ST
 from . import trigger as TR
 
@@ -64,6 +66,13 @@ def sync(design, s, now, reconnect):
     data = {"city_list": {str(c): True for c in sorted(cities)},
             "map_list": {str(m): True for m in sorted({maps[c] for c in cities if c in maps} | {where[0]})}}
     return [[SYNC], [*where, int(reconnect)]], [[json.dumps(data, separators=(",", ":"))]]
+
+
+def sync_rpcs(ctx):
+    """探索同步，给 ctx.defer 用：提交之后才拼。地城的在登录时就问过续不续。"""
+    offered = ctx.session.get(RS.OFFER) and not RS.in_dungeon(ctx.session.get(DG.RUN))
+    u32, strs = sync(ctx.design, ctx.session, ctx.clock.now().timestamp(), bool(offered))
+    return [(C_EXPLORATION, u32, strs)]
 
 
 def go_home(ctx):

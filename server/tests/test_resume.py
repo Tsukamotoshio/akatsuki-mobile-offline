@@ -2,16 +2,17 @@
 import json
 import os
 import sys
-from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.context import Ctx                               # noqa: E402
 from server.core.dispatch import Router                           # noqa: E402
-from server.ids import C_BATTLE, C_DUNGEON, C_GENERAL, S_DUNGEON, S_EXPLORATION   # noqa: E402
+from server.ids import C_BATTLE, C_DUNGEON, C_EXPLORATION, C_GENERAL, S_BATTLE, S_DUNGEON, S_EXPLORATION   # noqa: E402
 from server.modules import dungeon, exploration, general                 # noqa: E402
 from server.net.rpc import Rpc                                    # noqa: E402
+from server.services import battle_resume as BR                    # noqa: E402
+from server.services import cities as CT                          # noqa: E402
 from server.services import dungeon as DG                         # noqa: E402
 from server.services import resume as RS                          # noqa: E402
 
@@ -51,36 +52,38 @@ def test_unit_uses_the_values_of_now_over_the_prototype():
     assert "spelling_info" not in RS.unit(1, {}, RS.ENEMY, True, 5)
 
 
-class Legacy(dict):
-    """旧实现的那几样：装回状态、放弃、拼 214。"""
-
-    def __init__(self, session, restored):
-        super().__init__(resume_load=self.load, resume_drop=lambda run: self.calls.append(("drop", run)),
-                         resume_battle=lambda: [(C_BATTLE, [[RS.RESUME], []], [[]], [["1"]])],
-                         team_condition=lambda: {"p0": {"1": 50, "5": 80}}, exploration_sync=lambda: self.calls.append("sync"))
-        self.session, self.restored, self.calls = session, restored, []
-
-    def load(self, run):
-        self.session.update(self.restored)
-        return bool(self.session.get("in_battle"))
-
-
-def call(session, legacy, index, **buckets):
+def call(session, index, **buckets):
     router = Router()
     exploration.register(router)
     dungeon.register(router)
-    return router.dispatch(Ctx(None, session, design=Design(), legacy=legacy), Rpc.make(index, **buckets))
+    ctx = Ctx(None, session, design=Design())
+    out = router.dispatch(ctx, Rpc.make(index, **buckets))
+    ctx.run_later()
+    return out
 
 
-def test_continue_outside_a_dungeon_resumes_the_battle_or_syncs_again():
-    session = {}
-    out = call(session, Legacy(session, {"in_battle": True}), S_EXPLORATION, u32=[[144], [0]])
-    assert [(r.index, r.u32[0]) for r in out] == [(C_BATTLE, (RS.RESUME,))]
-    session, legacy = {}, Legacy({}, {})
-    assert call(session, legacy, S_EXPLORATION, u32=[[144], [0]]) == [] and legacy.calls == ["sync"]
-    legacy = Legacy({}, {"in_battle": True})
-    legacy["resume_battle"] = lambda: []                                                               # 拼不出来
-    assert call({}, legacy, S_EXPLORATION, u32=[[144], [0]]) == [] and legacy.calls == ["sync"]
+@pytest.fixture(autouse=True)
+def pushed(monkeypatch):
+    """214 的内容和探索同步不真拼。"""
+    monkeypatch.setattr(BR, "go_on", lambda ctx: ctx.send(C_BATTLE, u32=[[RS.RESUME], []]) or True)
+    monkeypatch.setattr(CT, "sync_rpcs", lambda ctx: [(C_EXPLORATION, [[3], []], [])])
+
+
+def offered(state, **session):
+    """登录后、还没选续不续的会话。"""
+    return {RS.KEY: RS.freeze(state, ["quests"]), RS.OFFER: True, **session}
+
+
+def test_continue_outside_a_dungeon_resumes_the_battle_or_syncs_again(monkeypatch):
+    session = offered({"in_battle": True, "turn": 1})
+    out = call(session, S_EXPLORATION, u32=[[144], [0]])
+    assert [(r.index, r.u32[0]) for r in out] == [(C_BATTLE, (RS.RESUME,))] and session["turn"] == 1
+    session["turn"] = 2
+    call(session, S_EXPLORATION, u32=[[144], [0]])
+    assert session["turn"] == 2                                                                         # 重复的不再装一遍
+    assert [r.index for r in call({}, S_EXPLORATION, u32=[[144], [0]])] == [C_EXPLORATION]
+    monkeypatch.setattr(BR, "go_on", lambda ctx: False)                                                 # 拼不出来
+    assert [r.index for r in call(offered({"in_battle": True}), S_EXPLORATION, u32=[[144], [0]])] == [C_EXPLORATION]
 
 
 @pytest.fixture
@@ -90,33 +93,31 @@ def team(monkeypatch):
 
 def test_continue_in_a_dungeon_rebuilds_the_floor_then_the_battle(monkeypatch, team):
     monkeypatch.setattr(DG, "floors", lambda path=None: FLOORS)
-    session = {DG.RUN: RUN}
-    legacy = Legacy(session, {"in_battle": True, "dungeon_mob_done": {"a": ["10"], "b": ["11"]}})
-    [reply] = call(session, legacy, S_DUNGEON, s32=[[20], [0]])
+    session = offered({"in_battle": True, "dungeon_mob_done": {"a": ["10"], "b": ["11"]}, "battle_condition": {"p0": {"1": 50, "5": 80}}}, **{DG.RUN: RUN})
+    [reply] = call(session, S_DUNGEON, s32=[[20], [0]])
     assert reply.index == C_DUNGEON and reply.s32 == ((DG.REPLY_ENTER,), (101, 1, 0))
     floor, interacts, team, *rest = reply.strs[0]
     assert json.loads(floor)["3"] == "a" and rest == ["32", "56", "0", "[]"]
     assert json.loads(interacts) == [[10, 1, 1, 0], [20, 2, 1, 1], [30, 3, 0, 1]]                       # 打掉的敌人、开过的宝箱、开了的门；没动过的不列
     [[a, b], []] = json.loads(team)
     assert a["attribute"] == {"1": 50, "5": 80} and b["attribute"] == {"5": 25.0}                       # 没有账本的照进本时的样子
-    out = call(session, legacy, S_DUNGEON, s32=[[18], [1]])
+    out = call(session, S_DUNGEON, s32=[[18], [1]])
     assert [r.index for r in out] == [C_DUNGEON, C_BATTLE]
     session.pop("in_battle")
-    assert [r.index for r in call(session, legacy, S_DUNGEON, s32=[[18], [1]])] == [C_DUNGEON]
+    assert [r.index for r in call(session, S_DUNGEON, s32=[[18], [1]])] == [C_DUNGEON]
 
 
 @pytest.mark.parametrize("run, choice", [(RUN, 1), (None, 0), (dict(RUN, cleared=True), 0)])
 def test_giving_up_or_having_no_run_goes_back_to_the_district(run, choice):
-    session = {DG.RUN: run}
-    legacy = Legacy(session, {})
-    [reply] = call(session, legacy, S_DUNGEON, s32=[[20], [choice]])
+    session = offered({"in_battle": True}, **{DG.RUN: run})
+    [reply] = call(session, S_DUNGEON, s32=[[20], [choice]])
     assert reply.index == C_GENERAL and reply.u32 == ((532,), (16,)) and reply.strs == ((),)
-    assert not session[DG.RUN] and legacy.calls == [("drop", run)]
+    assert not session[DG.RUN] and not session[RS.KEY] and not session[RS.OFFER] and "in_battle" not in session
 
 
 def test_giving_up_a_battle_needs_no_reply():
-    legacy = Legacy({}, {})
-    assert call({}, legacy, S_EXPLORATION, u32=[[144], [1]]) == [] and legacy.calls == [("drop", None)]
+    session = offered({"in_battle": True})
+    assert call(session, S_EXPLORATION, u32=[[144], [1]]) == [] and not session[RS.KEY] and "in_battle" not in session
 
 
 @pytest.mark.parametrize("run, checkpoint", [(RUN, 32), (None, 16), (dict(RUN, cleared=True), 16)])
@@ -127,10 +128,9 @@ def test_login_checkpoint(run, checkpoint):
 def test_reconnecting_stands_where_the_last_interaction_was(monkeypatch, team):
     monkeypatch.setattr(DG, "floors", lambda path=None: FLOORS)
     session = {DG.RUN: dict(RUN, opened=[])}
-    legacy = Legacy(session, {})
-    call(session, legacy, S_DUNGEON, s32=[[2], [30, 3, 40, 41]])                                        # 开门；整数后两个是队长站的格子
-    call(session, legacy, S_DUNGEON, s32=[[2], [999, 3, 1, 1]])                                         # 不在这层上的不算
-    [reply] = call(session, legacy, S_DUNGEON, s32=[[20], [0]])
+    call(session, S_DUNGEON, s32=[[2], [30, 3, 40, 41]])                                        # 开门；整数后两个是队长站的格子
+    call(session, S_DUNGEON, s32=[[2], [999, 3, 1, 1]])                                         # 不在这层上的不算
+    [reply] = call(session, S_DUNGEON, s32=[[20], [0]])
     assert reply.strs[0][3:5] == ("40", "41")
     DG.next_floor(session)
     assert not session[DG.RUN]["at"]
@@ -143,27 +143,18 @@ def test_an_opened_gate_is_remembered_once():
     assert s[DG.RUN]["opened"] == ["0:30"]
 
 
-def test_entering_a_dungeon_drops_the_ledger_of_the_last_battle():
-    from server.legacy_bridge import BF, LegacyConn
-    conn = LegacyConn.__new__(LegacyConn)
-    conn._dungeon_reset = lambda: None
-    conn.state = {BF.CONDITION: {"a": {"1": 37}}, "quests": QUESTS}
-    conn._dungeon_mirror(RUN)
-    assert BF.CONDITION not in conn.state and conn.state["quests"] == QUESTS
-    conn.state[BF.CONDITION] = {"a": {"1": 50}}
-    conn._dungeon_mirror(dict(RUN, floor=1))                                                           # 下一层：血量接着用
-    assert conn.state[BF.CONDITION] == {"a": {"1": 50}}
-
-
-def test_a_repeated_continue_does_not_roll_the_session_back():
-    from server import legacy_resume as LR
-    conn = SimpleNamespace(resuming=True, state={RS.KEY: RS.freeze({"in_battle": True, "turn": 1}, [])})
-    assert LR.load(conn) and conn.state["turn"] == 1
-    conn.state["turn"] = 2
-    assert LR.load(conn) and conn.state["turn"] == 2
-
-
-def test_the_cached_power_is_not_part_of_the_snapshot(monkeypatch):
-    from server import legacy_resume as LR
-    monkeypatch.setitem(sys.modules, "quests", SimpleNamespace(SAVE_KEYS=("items",)))
-    assert RS.freeze({"items": 1, "power_seen": (5, 1.0), "turn": 2}, LR.saved_keys())["state"] == {"turn": "2"}
+def test_what_is_kept_and_when():
+    rpc = Rpc.make(S_BATTLE, u32=[[RS.START_TURN], []])
+    state = {"quests": QUESTS, "in_battle": True, "turn": 1, "_power_seen": (5, 1.0)}
+    assert not RS.after(state, ["quests"]) and RS.before(state, ["quests"], [rpc]) and not RS.before(state, ["quests"], [rpc])       # 没变的不再写
+    assert state[RS.KEY] == {"battle": True, "state": {"in_battle": "True", "turn": "1"}}               # 存档里有的、只属于这条连接的不存
+    state["turn"] = 2
+    assert not RS.after(state, ["quests"]) and not RS.before(state, ["quests"], [])                     # 战斗里只在回合边界
+    state[RS.NOW] = True
+    assert RS.after(state, ["quests"]) and state[RS.KEY]["state"]["turn"] == "2" and RS.NOW not in state     # 刚付钱续战
+    state["in_battle"] = None
+    assert RS.after(state, ["quests"]) and state[RS.KEY] is None and not RS.after(state, ["quests"])     # 街区里没什么可存
+    state[DG.RUN] = RUN
+    assert RS.after(state, ["quests", DG.RUN]) and not state[RS.KEY]["battle"]
+    state.update({RS.OFFER: True, "turn": 3})
+    assert not RS.after(state, ["quests", DG.RUN])                                                      # 还没决定续不续，别冲掉

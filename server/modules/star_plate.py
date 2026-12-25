@@ -2,7 +2,7 @@
 
 上行 PlayerStarPlateServerCmd(uint cmd, List<uint>, List<string>)：1 换选中的 LINE 组 [LINE 组] + ["角色 uid"]；2 开放 LINE 组（扣 star_plate._openSlotCostId）。
 客户端不等专用应答：改完重推星盘 1（全量 JSON）；开放失败（费用不够）也重推，客户端回到未开放。
-登录时给每个角色推一次星盘（面板空引用）还在旧实现（导力器同步之后，桥提供者 after_sync），那里还会一次性补发 LINE 開放設計図，等第 5 组再收。
+登录时给每个角色推一次星盘（面板空引用），在导力器同步之后，见 modules/orbment。
 """
 import logging
 

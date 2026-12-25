@@ -21,8 +21,30 @@ from .role_instances import add_dupes, grant, slots_left
 from .role_training import Failed
 
 NORMAL, SELL_SEPITH = 1, 2
+ICONS = {510: 1, 509: 2, 512: 3, 511: 4}         # 街区光点的图标 → store._storeType：武器、工房、雑貨、交換屋
+SPECIAL_ICON, SPECIAL = 522, 15                   # 《特販ショップ》每座城市都是同一家
 CURRENCY, ITEM, ROLE = 1, 2, 3
 MIRA = CUR.MIRA
+
+
+def _shop_icon(design, spot):
+    """光点的商店图标，不是商店是 0。任务期间店主换成任务图标的光点（同城同一个 NPC），按他平时的图标算。"""
+    icons = (*ICONS, SPECIAL_ICON)
+    if spot.get("_npc_icon") in icons:
+        return spot["_npc_icon"]
+    who = (spot.get("_city_id"), spot.get("_npc_id"))
+    return next((r["_npc_icon"] for r in design.table("district_event").values()
+                 if who[1] and r["_npc_icon"] in icons and (r["_city_id"], r["_npc_id"]) == who), 0)
+
+
+def open_trigger(design, spot):
+    """街区光点（district_event 的行）是商店的，返回打开它的触发器，别的返回 0。301、501、601、701 的店客户端没有这种触发器。"""
+    icon = _shop_icon(design, spot)
+    if not icon:
+        return 0
+    triggers = {row["_aOpenShopId"]: i for i, row in design.table("trigger").items() if row["_aOpenShopEnabled"]}
+    shops = [SPECIAL] if icon == SPECIAL_ICON else sorted(i for i, row in design.table("store").items() if (row["_city"], row["_storeType"]) == (spot["_city_id"], ICONS[icon]))
+    return next((triggers[i] for i in shops if i in triggers), 0)
 
 
 def sold_json(design, s, shop_id):

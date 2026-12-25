@@ -387,10 +387,8 @@ def play(ctx, ask, *args, tell=True):
         if tell or index not in (C_QUEST, C_TRIGGER):
             ctx.send(index, u32=u32, u64=u64, s32=s32, strs=strs)
     LV.push(ctx, story.exp)
-    if story.finished:
-        ctx.after_send(lambda: ctx.legacy["quests_finished"](story.finished))
-    if moved or story.exp:                                  # 任务走到新的地方、升级后能接的任务变了：能去的城市重发一次
-        ctx.after_send(lambda: ctx.legacy["exploration_sync"]())
+    if moved or story.exp:                                  # 升级后能接的任务也会变
+        ctx.emit_each("quests_moved", finished=story.finished)
     if story.battle:
         ctx.after(BATTLE_DELAY, lambda later: BF.open_story(later, story.battle))
     return result

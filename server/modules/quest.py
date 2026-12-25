@@ -61,14 +61,26 @@ def battle_over(ctx, booked, battle, how, reward):
         ST.play(ctx, "killed", Counter(booked["roles"]))
 
 
+def go_on(ctx):
+    """打赢了剧情战，往下演。"""
+    if trigger := ctx.state(CLEARING):
+        ctx.attempt("剧情战 %s 打赢以后" % trigger, ST.play, ctx, "won", trigger)
+        ctx.put(CLEARING, None)
+
+
+def quests_moved(ctx, finished):
+    """能去的城市重发一次；完成了的：数每日任务，序章剧情播完送进城（客户端没有可以回的场景）。"""
+    ctx.after(0, lambda later: later.defer(lambda: CT.sync_rpcs(later)), key="cities")
+    if daily := sum(ctx.design.row("quest", qid)["_type"] == Q.DAILY for qid in finished):
+        ctx.emit("count", what={"daily_quest": daily})
+    if PROLOGUE in finished:
+        ctx.after(TOWN_DELAY, CT.go_home)
+
+
 def battle_closed(ctx, booked, result):
     trigger = booked["trigger_id"] if booked["source"] == "story" else 0
     if trigger and result["how"] == BF.WON:
         ctx.put(CLEARING, trigger)
-
-        def go_on(later):
-            later.attempt("剧情战 %s 打赢以后" % trigger, ST.play, later, "won", trigger)
-            later.put(CLEARING, None)
         ctx.after(STORY_IN_DUNGEON if ctx.session.get(DG.RUN) else STORY_PROLOGUE if trigger == PROLOGUE_BATTLE else BF.BACK, go_on, always=True)
     elif trigger and not ctx.session.get(DG.RUN) and (Q.get(ctx.session, PROLOGUE) or {}).get("status") != Q.COMPLETED:
         ctx.after(BF.BACK, CT.go_home)                      # 序章里还没有可以回去的地方；之后客户端自己回得去，再推会把街区加载两遍
@@ -81,6 +93,8 @@ def subscribe(events):
     events.on("gacha_drawn", gacha_drawn)
     events.on("battle_over", battle_over)
     events.on("battle_closed", battle_closed)
+    events.on("dungeon_resumed", lambda ctx: ctx.after(STORY_IN_DUNGEON, go_on, always=True))      # 打赢了还没往下演就断了
+    events.on("quests_moved", quests_moved)
     events.on("story", lambda ctx, ask, args: ST.play(ctx, ask, *args))
 
 
@@ -97,7 +111,7 @@ def register(router):
         for qid, start, end in Q.date_overrides(ctx.design, ctx.state("quests", {})):
             ctx.send(C_QUEST, u32=[[Q.DATE], [qid, 9, 0]], strs=[[start, end]])
         ctx.send_segment(C_QUEST, M.down["Sync"], json.dumps(Q.sync_data({"quests": ctx.state("quests", {})}), separators=(",", ":")))
-        ctx.defer(lambda: ctx.legacy["exploration_sync"]() or [])
+        ctx.defer(lambda: CT.sync_rpcs(ctx))
 
     def command(name, ask, errno):
         @router.route(S_QUEST, M.up[name])

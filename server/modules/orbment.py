@@ -1,7 +1,7 @@
 """导力器（PlayerOrbment）：同步、插 / 拔石英、石英升级、开槽、强化槽。规则和存档格式见 services/orbment.py。
 
 上行 PlayerOrbmentServerCmd(uint cmd, List<uint>, List<string> [角色实例 uid])；下行 Invoke(cmd, List<uint>, List<string> [uid])：
-  256 同步 → 512（DataSegment）；之后旧实现推星盘（メディカルクォーツ没有自己的同步请求，靠这一次）
+  256 同步 → 512（DataSegment）；之后推星盘（メディカルクォーツ没有自己的同步请求，靠这一次）
   272 插 [槽, 背包类型, 背包槽] → 528 [槽, 装上的那一格]   失败 65535 [1]
   273 拔 [槽]                  → 529 [槽]                   失败 65535 [2]
   274 石英升级 [槽, 背包类型, 背包槽] → 531 [槽, 5, 背包槽]   失败 65535 [3]（5 = 服务端 Quartz 包；客户端只有收到石英包
@@ -23,12 +23,14 @@ from ..services import currency as CUR
 from ..services.airship import behaviors
 from ..services.orbment import MASTER, Orbments
 from ..services.role_data import instances, sync_role_message
+from ..services.star_stone import Stones
 
 SYNC, INSERT, REMOVE, UPGRADE, UNLOCK, UPGRADE_SLOT = 256, 272, 273, 274, 288, 289
 SYNC_REPLY, INSERT_REPLY, REMOVE_REPLY, MASTER_XP, UPGRADE_REPLY, UNLOCK_REPLY, UPGRADE_SLOT_REPLY, ERROR = (
     512, 528, 529, 530, 531, 544, 545, 65535)
 INSERT_ERR, REMOVE_ERR, UPGRADE_ERR, UNLOCK_ERR, UPGRADE_SLOT_ERR = 1, 2, 3, 4, 5
 SERVER_QUARTZ_BAG = 5
+STAR_KEYS = ("star_plates", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override")
 SAVE_KEYS = ()
 
 
@@ -132,8 +134,9 @@ def register(router):
                 mine.setdefault("slots", {}).update(fix.get("slots", {}))
             ctx.put("orbments", books)
         ctx.send_segment(C_ORBMENT, SYNC_REPLY, payload)
-        if ctx.legacy.get("after_sync"):
-            ctx.legacy["after_sync"]()                   # 星盘
+        work, stones = ctx.work(STAR_KEYS), Stones(ctx.design)       # 每个角色的星盘：没有的话打开面板客户端会空引用
+        for index, u32, strs in stones.messages(work, {"plates": [uid for _, uid, _ in instances(work)]}):
+            ctx.send(index, u32=u32, strs=strs)
 
     @router.route(S_ORBMENT, INSERT)
     def insert_req(ctx, rpc):

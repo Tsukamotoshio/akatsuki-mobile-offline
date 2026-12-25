@@ -7,7 +7,7 @@ from .kizuna import score
 from .role_data import RoleData
 
 ATTRS = (("hp", 2), ("str", 6), ("def", 7), ("ats", 8), ("adf", 9), ("spd", 10))
-FRESH, SEEN = 60, "power_seen"                       # 秒；上次算的总战力和时刻，只在内存里
+FRESH, SEEN = 60, "_power_seen"                      # 秒；上次算的总战力和时刻，只在内存里
 
 
 def kits(design, s, members):

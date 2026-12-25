@@ -5,7 +5,6 @@ import os
 import random
 import sys
 from collections import Counter
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -215,7 +214,9 @@ class World:
         before = {o: (u["pos"], u["attrs"][11]) for o, u in (self.fight or {"units": {}})["units"].items()}
         closed = lambda ctx: self.over and ctx.send(C_BATTLE, u32=[[209], []], s32=[[]], strs=[[]])
         with patch.multiple(BF, over=self._settle, closed=closed, force_quit=lambda ctx, battle: self.quit.append(battle)):
-            out = self.router.dispatch(Ctx(None, self.session, design=Design(), events=self, legacy={"snapshot": lambda: self.agains.append(1), "quit": lambda: None}), rpc)
+            out = self.router.dispatch(Ctx(None, self.session, design=Design(), events=self, legacy={}), rpc)
+            if self.session.pop(RS.NOW, None):
+                self.agains.append(1)
         encode_rpcs(out)                                               # 参数放错位置的，编码时才报错
         self.pushed += [m for m in out if m.index == C_BACKPACK]
         self.money = [m for m in out if m.index == C_CURRENCY]
@@ -397,7 +398,7 @@ def test_battle_messages_without_a_battle_are_ignored():
 
 
 def test_resume_leaves_fallen_enemies_out_and_fallen_allies_in(monkeypatch):
-    from server import legacy_resume as LR
+    from server.services import battle_resume as BR
     world = World(1)
     fight, team = world.fight, [u for u in world.fight["units"].values() if u["side"] == S.PLAYER]
     foes = [u for u in fight["units"].values() if u["side"] == S.ENEMY]
@@ -406,9 +407,8 @@ def test_resume_leaves_fallen_enemies_out_and_fallen_allies_in(monkeypatch):
     foes[-1]["table"] = {**foes[-1]["raw"], S.MAX_HP: 5}                                    # 血量被关卡规则改过
     team[0]["rates"] = {M.TARRY + 23: 50, M.CAST + 3: 180}
     team[-1]["spelling"] = {"skill": FIELD_ART, "point": [3, 4], "ally": False, "fallen": False}
-    monkeypatch.setattr(LR, "roles", lambda design, s, members: [{"id": rid, "uid": uid, "level": 1} for rid, uid in members])
-    conn = SimpleNamespace(design=None, state={})
-    units = LR.units(conn, fight)
+    monkeypatch.setattr(BR, "roles", lambda design, s, members: [{"id": rid, "uid": uid, "level": 1} for rid, uid in members])
+    units = BR.units(None, {}, fight)
     assert [u["uid"] for u in units] == [u["uid"] for _, u in sorted(BS.members(fight).items())]
     shown = {u["uid"] for u in units if u["appear"]}
     assert shown == {u["uid"] for u in fight["units"].values()} - {foes[0]["uid"]}

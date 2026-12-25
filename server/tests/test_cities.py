@@ -65,8 +65,7 @@ def test_open_cities(s, cities):
 def call(s, command, *args):
     router, calls, counted = Router(), [], Counted()
     exploration.register(router)
-    legacy = {"exploration_sync": lambda: calls.append("sync"), "event_shop": lambda event: 0}
-    ctx = Ctx(FixedClock(datetime(2026, 12, 23, tzinfo=timezone.utc)), s, design=D(), legacy=legacy, events=counted)
+    ctx = Ctx(FixedClock(datetime(2026, 12, 23, tzinfo=timezone.utc)), s, design=D(), legacy={}, events=counted)
     out = router.dispatch(ctx, Rpc.make(S_EXPLORATION, u32=[[command], list(args)], strs=[[]]))
     return [r.u32 for r in out if r.index == C_EXPLORATION], calls + counted
 
@@ -75,7 +74,7 @@ def test_sync_message_names_the_place_and_the_open_maps():
     u32, strs = CT.sync(D(), state(last_city=201, last_map=100), 0, True)
     assert u32 == [[3], [100, 201, 1]]
     assert json.loads(strs[0][0]) == {"city_list": {"101": True, "201": True}, "map_list": {"100": True, "101": True}}
-    assert call(state(), 16) == ([], ["sync"])
+    assert call(state(), 16) == ([((3,), (101, 101, 0))], [])
 
 
 def test_switching_to_an_open_city_moves_there_and_a_closed_one_is_refused():

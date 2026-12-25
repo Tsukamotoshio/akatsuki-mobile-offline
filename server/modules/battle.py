@@ -11,6 +11,7 @@ from ..services import achievement_count as AN
 from ..services import bag
 from ..services import battle_flow as BF
 from ..services import currency
+from ..services import resume as RS
 from ..services.battle import damage, start, state, turn
 from ..services.battle import skill as K
 
@@ -162,7 +163,7 @@ def register(router, rng=None, rules=None):
         act.again()
         ctx.put(BF.RESULT, None)
         ctx.put(BF.IN, True)
-        ctx.legacy["snapshot"]()                                   # BC 扣了，这时断线也要能接着打
+        ctx.put(RS.NOW, True)                                      # BC 扣了，这时断线也要能接着打
         for update in updates:
             index, u32, s32, strs = currency.update_rpc(update)
             ctx.send(index, u32=u32, s32=s32, strs=strs)
@@ -183,6 +184,6 @@ def register(router, rng=None, rules=None):
         """「緊急脱出」：还在打的算输，已经分出胜负的收尾，客户端收到应答就重启。"""
         battle = start.running(ctx.session)
         ctx.put(FIGHT, None)
-        ctx.legacy["quit"]()
+        ctx.put(BF.QUIT, True)
         BF.force_quit(ctx, battle)
         ctx.send(C_BATTLE, u32=[[M.down["ForceQuitBattle"]], []], s32=[[]], strs=[[]])

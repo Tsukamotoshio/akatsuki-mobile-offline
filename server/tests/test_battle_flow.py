@@ -290,31 +290,14 @@ def test_force_quit_finishes_whatever_was_left(monkeypatch, shells):
     assert world.state == {}
 
 
-# ---- 续玩 ----
-def bridge(state):
-    from server import legacy_bridge as LB
-    conn = LB.LegacyConn.__new__(LB.LegacyConn)
-    conn.state = state
-    return LB, conn
-
-
-def test_a_paid_continue_is_saved_at_once(monkeypatch):
-    LB, conn = bridge({"in_battle": True, "battle_mobs": {}, "fight": {"again": 2, "units": {}}})
-    saves, conn.resuming, conn.snapshot = [], False, True
-    monkeypatch.setattr(LB.LR, "persist", lambda c, frozen: saves.append(frozen["battle"] and frozen["state"]["fight"]))
-    monkeypatch.setattr(LB.LR, "saved_keys", lambda: ())
-    LB.LR.after(conn)
-    LB.LR.after(conn)
-    assert saves == [repr(conn.state["fight"])] and not conn.snapshot
-
-
-@pytest.mark.parametrize("source, extra, key, value", [("dungeon", {"dungeon_mob_uid": 5}, "mob", 5), ("training", {"quickbattle": {"te": 1003}}, "te", 1003)])
-def test_a_battle_saved_before_the_rewrite_can_be_finished(source, extra, key, value):
-    from server.services import resume as RS
-    LB, conn = bridge({})
-    old = {"in_battle": True, "battle_mobs": {"source": source}, "fight": {"units": {}, "places": []}, **extra}
-    conn.state[RS.KEY], conn.resuming = RS.freeze(old, ()), True
-    assert LB.LR.load(conn) and conn.state["battle_mobs"][key] == value and conn.state["fight"]["slots"] is None
+def test_a_story_won_just_before_a_reconnect_goes_on(shells):
+    world = World((quest,), **RUN, **{quest.CLEARING: 60101})
+    world(lambda ctx: ctx.emit("dungeon_resumed"))
+    world.later()
+    assert shells.told == [("won", 60101)] and not world.state[quest.CLEARING]
+    world(lambda ctx: ctx.emit("dungeon_resumed"))
+    world.later()                                                  # 没有等着往下演的
+    assert len(shells.told) == 1
 
 
 # ---- 站位 ----

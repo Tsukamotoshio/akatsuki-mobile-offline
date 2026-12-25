@@ -122,3 +122,13 @@ def test_a_closed_limited_box_starts_full_the_next_time_it_opens(monkeypatch):
     monkeypatch.setattr(schedule, "config", lambda: {"gacha_limited": [30464], "event_dungeon": [], "training_event": [], "campaign": []})
     assert GP.stale_boxes(D, used, NOW.date()) == []                                                     # 开着的不动
     assert GP.stale_boxes(D, {"gacha_draws": {"30464": 30}}, NOW.date()) == [30464]                      # 有次数没有箱子记录：还不是 BOX 时抽的
+
+
+def test_pools_a_finished_quest_opens_are_announced(monkeypatch):
+    monkeypatch.setattr(GP, "unlocked_rows", lambda design, s: [1, 2] if s.get("quests") else [1])
+    monkeypatch.setattr(GP, "unlocked_boxes", lambda design, s: [30] if s.get("quests") else [])
+    for finished, sent in (([], []), ([5], [((11,), (0, 2)), ((14,), (0, 30))])):
+        ctx = Ctx(None, {})
+        ctx.put("quests", {"5": {"status": 4}})
+        N.quests_moved(ctx, finished)
+        assert [m.u32 for m in ctx.out] == sent

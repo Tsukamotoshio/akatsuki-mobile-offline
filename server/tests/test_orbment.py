@@ -6,7 +6,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_BACKPACK, C_ORBMENT, C_ROLE, S_ORBMENT    # noqa: E402
+from server.ids import C_BACKPACK, C_ORBMENT, C_ROLE, C_STAR_PLATE, S_ORBMENT    # noqa: E402
 from server.modules import orbment as N                            # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import bag as B                              # noqa: E402
@@ -103,7 +103,7 @@ class Game:
                         "currencies": {"32": money, "33": money}}
         self.router = Router()
         N.register(self.router)
-        self.legacy = {"role_extra": None, "after_sync": lambda: self.calls.append("star")}
+        self.legacy = {"role_extra": None}
         self.calls = Counted()
 
     def call(self, cmd, *ints, uid=UID):
@@ -229,7 +229,7 @@ def test_sync_payload_skips_missing_quartz_and_relocates_moved_ones():
     data = json.loads("".join(r.strs[0][0] for r in out[1:] if r.index == C_ORBMENT))["orbments"][UID]
     assert data == {"id": 7, "master_quartz_sid": 7, "slot_ranks": {"1": 1, "2": 0, "3": 0, "4": 1, "5": 1, "6": 1},
                     "slot_quartz_iids": {"1": HP1, "3": ATK1}, "slot_quartz_sids": {"1": 5, "3": 12}}
-    assert g.mine["slots"]["3"] == 12 and g.mine["master_sid"] == 7 and g.calls == ["star"]
+    assert g.mine["slots"]["3"] == 12 and g.mine["master_sid"] == 7 and [r.strs[0][0] for r in out if r.index == C_STAR_PLATE] == [UID]
 
 
 def test_a_new_role_comes_with_its_own_quartz_once():

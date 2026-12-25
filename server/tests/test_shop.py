@@ -128,3 +128,14 @@ def test_failed_routes_reply_with_the_error_codes_and_keep_the_save():
     assert cmds(out) == [(C_GENERAL, 530), (C_SHOP, 65535)] and out[-1].u32 == ((65535,), (2,)) and s == before and not bought
     assert call(s, N.BUY, [99], ["1"])[0][0].u32 == ((65535,), (2,)) and call(s, N.SELL_SEPITH, [1], ["1"])[0][0].u32 == ((65535,), (4,))
     assert call(s, N.BUY, [1], ["x"])[0][0].u32 == ((65535,), (2,)) and s == before
+
+
+def test_a_shop_on_the_street_opens_the_shop_of_that_city_and_kind():
+    tables = {"trigger": {27012: {"_aOpenShopEnabled": True, "_aOpenShopId": 12}, 27015: {"_aOpenShopEnabled": True, "_aOpenShopId": 15}, 9: {"_aOpenShopEnabled": False, "_aOpenShopId": 7}},
+              "store": {7: {"_city": 101, "_storeType": 2}, 12: {"_city": 101, "_storeType": 2}, 32: {"_city": 301, "_storeType": 2}},
+              "district_event": {1: {"_city_id": 101, "_npc_id": 1111, "_npc_icon": 509}, 2: {"_city_id": 101, "_npc_id": 5, "_npc_icon": 507}}}
+    design = type("Tables", (), {"table": lambda self, name: tables[name]})()
+    assert [SH.open_trigger(design, {"_city_id": city, "_npc_icon": icon}) for city, icon in ((101, 509), (301, 509), (101, 510), (301, 522), (101, 507))] == [27012, 0, 0, 27015, 0]
+    assert SH.open_trigger(design, {}) == 0
+    dots = ((101, 1111), (301, 1111), (101, 5), (101, 0))                  # 任务期间店主换了图标，还是开他的店
+    assert [SH.open_trigger(design, {"_city_id": city, "_npc_id": npc, "_npc_icon": 519}) for city, npc in dots] == [27012, 0, 0, 0]

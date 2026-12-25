@@ -38,6 +38,7 @@ from .role_sync import push as push_roles
 M = MODULES["battle"]
 FIGHT, CONDITION = start.FIGHT, start.CONDITION
 IN, BOOKED, RESULT = "in_battle", "battle_mobs", "battle_result"
+QUIT = "_quitting"                                   # 強制終了了，客户端正在重启，别再推消息
 WON, LOST, FLED = "won", "lost", "fled"
 # 秒：客户端收到 209 之后关掉战斗、切回原处要一会儿
 BACK, HEAL, LEVELS = 1.5, 2.5, 5.0

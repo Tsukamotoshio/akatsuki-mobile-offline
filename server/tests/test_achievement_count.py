@@ -97,7 +97,7 @@ def test_everything_asked_of_the_old_side_is_provided():
                 bridge = text if f == "legacy_bridge.py" else locals().get("bridge")
     given = set(re.findall(r'^            "(\w+)": ', bridge[bridge.index("def providers"):], re.M))
     asked = set(re.findall(r'legacy(?:\[|\.get\()"(\w+)"', source))
-    assert len(asked) > 5 and asked <= given
+    assert asked and asked <= given
 
 
 def test_the_old_code_and_a_request_can_count_in_the_same_go():

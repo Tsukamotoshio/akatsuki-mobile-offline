@@ -32,6 +32,7 @@ from ..services.role_sync import push as push_roles
 
 M = MODULES["gacha"]
 log = logging.getLogger(__name__)
+UNLOCK_GACHA, UNLOCK_BOX = 11, 14
 SAVE_KEYS = ("gacha_draws", "gacha_role_draws", "gacha_box_taken", "gacha_daily", "gacha_last_one")
 KEYS = (*SAVE_KEYS, *GRANT_KEYS)
 DRAW, VALID_IDS, DATA, HISTORY, TIMES_RECORD, LAST_ONE, RESET_BOX = 1, 5, 12, 3, 25, 7, 9
@@ -41,6 +42,16 @@ DAILY, RESET_DAILY = 15, 16
 
 def subscribe(events):
     events.on("new_day", new_day)
+    events.on("quests_moved", quests_moved)
+
+
+def quests_moved(ctx, finished):
+    """任务完成后新解锁的卡池。"""
+    if finished:
+        now = ctx.work((), read=("quests",))
+        for command, unlocked in ((UNLOCK_GACHA, GP.unlocked_rows), (UNLOCK_BOX, GP.unlocked_boxes)):
+            for i in sorted({*unlocked(ctx.design, now)} - {*unlocked(ctx.design, ctx.session)}):
+                ctx.send(C_GACHA, u32=[[command], [0, i]], strs=[[]])
 
 
 def new_day(ctx, day, previous):

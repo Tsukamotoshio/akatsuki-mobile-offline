@@ -18,19 +18,15 @@ from .save import Store
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "legacy"))
 import game_server as GS                                              # noqa: E402
-from . import legacy_resume as LR                                     # noqa: E402
 from . import rewrite as RW                                           # noqa: E402
-from .ids import C_ENERGY, C_EXPLORATION, C_NOTIFICATION   # noqa: E402
-from .modules.quest import TOWN_DELAY                              # noqa: E402
+from .ids import C_ENERGY, C_NOTIFICATION   # noqa: E402
 from .core.clock import SystemClock                                    # noqa: E402
 from .services import achievement_count as AN                         # noqa: E402
 from .services import notification as NT                              # noqa: E402
 from .services import energy as EN                                    # noqa: E402
 from .services import level as LV                                      # noqa: E402
 from .services import battle_flow as BF                               # noqa: E402
-from .services import cities as CT                                    # noqa: E402
 from .services import dungeon as DG                                   # noqa: E402
-from .services import quest as QUEST                                  # noqa: E402
 from .services import resume as RS                                    # noqa: E402
 from .services import role_instances as RI                            # noqa: E402
 from .services import strength as STR                              # noqa: E402
@@ -53,7 +49,7 @@ class _LockedTimer(threading.Timer):
             with STATE_LOCK:
                 function(*a, **k)
                 if a and isinstance(a[0], LegacyConn):
-                    a[0].after()                     # 延时改的状态也要进断线续玩的快照（例：败北 2.5 秒后全队回满）
+                    a[0].checkpoint()                  # 延时改的状态也要进断线续玩的快照（例：败北 2.5 秒后全队回满）
         super().__init__(interval, run, args, kwargs)
 
 
@@ -87,7 +83,6 @@ def start(design, skip_tutorials=False):
     另外把旧实现的落盘（quests.persist，离线时直接覆盖写文件）换成 Store 的原子写，返回 1 号账号的 Store（别的账号的见 accounts.py，会话登录后设 conn.store）；
     已经重写的模块，把旧实现里对应的函数换成调新实现（install_*）。"""
     import quests as Q
-    import resume_state
     import server_config as SC
     # 只支持离线模式：账号和分档由 accounts.py 做，不用旧实现的线上 / 多账号模式
     assert not (SC.ONLINE or SC.DEV_MULTI), "日服手游服务器只支持离线模式（不要设 AKATSUKI_ONLINE / AKATSUKI_DEV_MULTI）"
@@ -103,13 +98,11 @@ def start(design, skip_tutorials=False):
             log.exception("存档失败")
 
     Q.persist = persist
-    resume_state.should_reconnect = lambda conn: conn.resuming and not RS.in_dungeon(conn.state.get(DG.RUN))   # 探索同步还在旧实现，它问这里要不要弹「戦闘を再開しますか」；地城的在登录时就问过
     install_energy(design)
     install_currency()
     install_achievement(design)
     install_level(design)
     install_leveling(design)
-    install_gacha(design)
     install_backpack(design)
     install_rewards()
     install_identify(design)
@@ -117,7 +110,6 @@ def start(design, skip_tutorials=False):
     install_transmute(design)
     install_role(design)
     install_orbment(design)
-    install_dungeon_floors()
     install_quest(design)
     if skip_tutorials:
         LegacyConn.skip_quests = TU.guides(design)
@@ -373,7 +365,7 @@ def install_transmute(design):
             attr = wear.attrs(result, {"eq_extra_attr": copy.deepcopy(extra)} if keep and extra else {},
                               wear.after_recreate(result) if mode == "worn" else None)
             if mode == "bag":
-                changes += N.grant(conn.state, bag_rules, result, 1, bool(conn.state.get("dungeon_instance")),
+                changes += N.grant(conn.state, bag_rules, result, 1, RS.in_dungeon(conn.state.get(DG.RUN)),
                                    attr, equipped(conn), back=True)          # 錬成的产物不算「入手」，和穿着的一样
             else:
                 trec["iid"], trec["attr"] = result, attr          # 还穿在原角色身上，槽号（客户端 uid）不变
@@ -478,7 +470,7 @@ def install_backpack(design):
             return 0
         if rules.row(iid).get("_class") == N.STAR:
             return legacy_grant(conn, iid, amount, push, bp, attr)
-        changes = N.grant(conn.state, rules, iid, amount, bool(conn.state.get("dungeon_instance")), attr, eq(conn))
+        changes = N.grant(conn.state, rules, iid, amount, RS.in_dungeon(conn.state.get(DG.RUN)), attr, eq(conn))
         IT._acc_loot(conn, "item", iid, amount)          # 副本战利品记账（通关报告用），落盘前记上
         Q.persist(conn)
         if push:
@@ -533,33 +525,6 @@ def install_backpack(design):
     H.backpack_info_json = lambda conn: N.info_json(conn.state, equipped=eq(conn))
 
 
-def install_gacha(design):
-    """旧的抽卡（cmd 1，4e-2 接管前）、成就和任务完成还在用旧的卡池清单（PC 版的池号）：换成新规则（services/gacha_pools，手游 gacha_box 表），
-    抽卡后重发的有效池清单、线上规则的开放校验才和新模块的 5 一致；任务完成时的解锁推送也改成按手游表推 11（行）和 14（池）。
-    注意：手游新增的池（30xxx）旧抽卡抽不出东西，要等 4e-2。"""
-    import handlers as H
-    from datetime import datetime
-    from .core.clock import JST, business_day
-    from .ids import C_GACHA
-    from .services import gacha_pools as GP
-
-    def valid_ids(conn):
-        at = datetime.now(JST)
-        return GP.valid_ids(design, conn.state, at.strftime("%Y%m%d%H%M"), business_day(at))
-
-    def push_unlocks(conn, qid=None):
-        rows, boxes = GP.unlocked_rows(design, conn.state), GP.unlocked_boxes(design, conn.state)
-        if conn.state.get("gacha_unlock_sig") == [rows, boxes]:
-            return 0
-        conn.state["gacha_unlock_sig"] = [rows, boxes]
-        for index, ids in ((11, rows), (14, boxes)):
-            for i in ids:
-                conn.push(C_GACHA, uint32=[[index], [0, int(i)]], strings=[[]])
-        return len(rows) + len(boxes)
-
-    H._valid_gacha_box_ids, H.push_gacha_unlocks = valid_ids, push_unlocks
-
-
 def install_leveling(design):
     """分队等级：加经验用新实现（services/level.gain）；更新消息用手游的格式；GM 直接设等级时 AP 上限随等级变，推一条 AP 更新让 HUD 刷新（不回满）。"""
     import leveling as L
@@ -578,19 +543,6 @@ def install_leveling(design):
     L.set_level = wrapped
     L.add_xp = lambda conn, exp: conn.gain_exp(int(exp or 0))
     L.push_update = push_update
-
-
-def install_dungeon_floors():
-    """旧实现按 PC 的 section 表算「这一局的楼层」（dungeon.floors_of）。地城进出已由新模块接管（modules/dungeon），
-    它把这一局的楼层名经 dungeon_mirror 写进 dungeon_floor_names：有就用它，旧实现的当前层、头目战判定、打怪记账都对上手游的楼层。"""
-    import dungeon as D
-    original = D.floors_of
-
-    def floors_of(conn):
-        names = conn.state.get("dungeon_floor_names") if conn is not None else None
-        return list(names) if names else original(conn)
-
-    D.floors_of = floors_of
 
 
 def install_currency():
@@ -755,13 +707,12 @@ def add_save_keys(store, keys):
 
 class LegacyConn(GS.Conn):
     design = None                                    # install_role 设（新模块拼同步数据要用）
-    snapshot = False                                 # 这条请求处理完就存一份战斗，不等下一个 109
-    quitting = False                                 # 強制終了了，客户端正在重启，旧实现的定时器也别再推
     store = None                                     # 登录的账号的 Store（会话层设）
     teller = None                                    # 会话层设的 fn(ask, *args)：剧情引擎做一件事
     skip_quests = frozenset()                        # 不做的教学任务，接到就完成（配置 skip_tutorials）
     timer = None                                     # 会话层设的 fn(秒, fn, key)，见 core/context 的 after
     runner = None                                    # 会话层设的 fn(处理)：在自己的事务里跑 处理(ctx)
+    checkpoint = None                                # 会话层设的 fn()：存断线续玩的状态
 
     def __init__(self, addr, out):
         super().__init__(None, addr)                 # 只设属性、登记到 ACTIVE_CONNS（GM 触发要用），不 start
@@ -771,130 +722,21 @@ class LegacyConn(GS.Conn):
         self._down = RW.Downstream(say, self._shared)
         self.out = out                               # 直接发给手游（不经 rewrite 改写）；任何线程都可以调
         self.lock = STATE_LOCK                       # 会话层处理每个上行消息时持有
-        self.resuming = False                        # 登录时有可以续的战斗 / 地城，还没等到客户端选继续还是放弃
 
     def providers(self):
         """新模块还要向旧实现要的东西（Ctx.legacy）。每迁走一块就删掉对应的一项。"""
-        import handlers as H
-        import player_data as PD
-        state = self.state
-
         return {
-            "dungeon_mirror": self._dungeon_mirror,
-            "snapshot": lambda: setattr(self, "snapshot", True),
-            "quit": lambda: setattr(self, "quitting", True),
-            "after_sync": self._push_star_plates,
-            "resume_load": self._resume_load,
-            "resume_drop": self._resume_drop,
-            "resume_battle": self._resume_battle,
-            "team_condition": lambda: LR.condition(self),
-            "exploration_sync": self._exploration_sync,
             "skip_quests": lambda: self.skip_quests,
-            "quests_finished": self._quests_finished,
-            "event_shop": self._event_shop,
         }
 
     def push(self, index, uint32=None, uint64=None, sint32=None, strings=None):
-        if self.quitting:
+        if self.state.get(BF.QUIT):
             return
         super().push(index, uint32=uint32, uint64=uint64, sint32=sint32, strings=strings)
-
-    def _resume_load(self, run):
-        """继续：装回掉线时的会话状态，返回是不是在战斗里。地城里没存下状态的（刚进本就断了）只补旧实现的地城键。"""
-        battle = LR.load(self)
-        if run and self.state.get("dungeon_instance") != run["instance"]:
-            self._dungeon_mirror(run)
-        return battle
-
-    def _resume_battle(self):
-        """续战要推的消息；拼不出来就放弃这一场，返回空的，让客户端回到楼层 / 街区。"""
-        try:
-            return LR.battle_messages(self)
-        except Exception:
-            log.exception("续战拼不出来，放弃这一场")
-            fight = self.state.get(BF.FIGHT)
-            if fight:
-                self.runner(lambda ctx: BF.forfeit(ctx, fight))
-            self.runner(BF.drop)
-            LR.drop(self)
-            return []
-
-    def _resume_drop(self, run):
-        """放弃：这一场 / 这一局不算，地城的照离开地城收尾；試練の道、武術大会的算撤退。"""
-        fight = RS.thaw(self.state[RS.KEY]).get(BF.FIGHT) if self.state.get(RS.KEY) else None
-        if fight:
-            self.runner(lambda ctx: BF.forfeit(ctx, fight))
-        LR.drop(self)
-        if run:
-            self._dungeon_mirror(None)
 
     def story(self, ask, *args):
         """剧情引擎做一件事。"""
         return self.teller(ask, *args)
-
-    def _quests_finished(self, qids):
-        """任务完成之后的连带：每日任务的计数、扭蛋解锁。"""
-        import handlers as H
-        import quests as Q
-        for qid in qids:
-            hooks = [lambda: H.push_gacha_unlocks(self, qid)]
-            if self.design.row("quest", qid)["_type"] == QUEST.DAILY:
-                hooks.append(lambda: self.count({"daily_quest": 1}))
-            if qid == Q.Q101:                                             # 序章剧情播完：客户端没有可以回的场景，要送进城
-                hooks.append(lambda: self.timer(TOWN_DELAY, CT.go_home))
-            for hook in hooks:
-                try:
-                    hook()
-                except Exception:
-                    log.exception("任务 %s 完成后的连带出错", qid)
-        if qids:
-            Q.persist(self)
-
-    def _event_shop(self, event):
-        import shops
-        return shops.event_shop_trigger(event)
-
-    def _exploration_sync(self):
-        import resume_state
-        u32, strs = CT.sync(self.design, self.state, time.time(), resume_state.should_reconnect(self))
-        self.push(C_EXPLORATION, uint32=u32, strings=strs)
-
-    # 旧实现读的地城状态（战斗、物品进リュック都看它）。新的进出（modules/dungeon）每次变化都经 dungeon_mirror 同步过来。
-    # 清理的键和旧实现离本（dungeon.push_exit）清的一致，另加 dungeon_section、dungeon_loot
-    LEGACY_DUNGEON_KEYS = ("in_dungeon", "dungeon_instance", "dungeon_section", "dungeon_floor_idx", "dungeon_floor_key", "dungeon_floor_name",
-                           "dungeon_floor_names", "dungeon_mob_uid", "dungeon_mob_floor", "dungeon_mob_done", "dungeon_cp", "simple_battle",
-                           "used_interacts", "dead_mobs", "dyn_chest", "resume_state", "dungeon_loot", "dungeon_ko", "dungeon_continue", "dungeon_boss_turns")
-
-    def _dungeon_reset(self):
-        import dungeon as D
-        for key in self.LEGACY_DUNGEON_KEYS:
-            self.state.pop(key, None)
-        D.clear_entry_ap(self)
-        D.strip_chest_keys(self)
-
-    def _dungeon_mirror(self, run):
-        """run（services/dungeon 的一局）给旧实现：进本（第 0 层）先清掉上一局残留的键（断线、杀进程后存档里可能还留着），
-        进本和下一层时写它的地城键；run 为 None（离开地城）时清掉，并做旧实现离本时的收尾（リュック搬回倉庫）。"""
-        state = self.state
-        if run is None:
-            self._dungeon_reset()
-            import items as IT
-            IT.move_rucksack_to_storage(self)
-            return
-        if run["floor"] == 0:
-            self._dungeon_reset()
-            state.pop(BF.CONDITION, None)
-            state["dungeon_loot"] = {"item": {}, "currency": {}, "role": {}}
-        state.update(in_dungeon=True, dungeon_instance=run["instance"], dungeon_section=run["section"], dungeon_floor_idx=run["floor"],
-                     dungeon_floor_names=list(run["floors"]), dungeon_floor_name=run["floors"][run["floor"]])
-
-    def _push_star_plates(self):
-        """星盘（メディカルクォーツ）没有自己的同步请求，旧实现在导力器同步之后推。"""
-        import starplate as SP
-        try:
-            SP.push_all(self)
-        except Exception:
-            log.exception("星盘推送失败")
 
     def count(self, what):
         """{事件: 次数} 记进成就（services/achievement_count），出错只记日志。达成在客户端轮询时结算。"""
@@ -937,21 +779,6 @@ class LegacyConn(GS.Conn):
         for m, b in forward:
             self.handle(m, b)
 
-    def before(self, rpcs):
-        """每个上行消息处理之前 / 之后：存断线续玩要用的状态（legacy_resume）。出错只记日志。"""
-        self._checkpoint(LR.before, rpcs)
-
-    def after(self):
-        self._checkpoint(LR.after)
-
-    def _checkpoint(self, save, *args):
-        if not self.logged_in:
-            return
-        try:
-            save(self, *args)
-        except Exception:
-            log.exception("断线续玩的状态没存下")
-
     def after_login(self):
         """旧实现登录后对存档做的回填和自愈（属于还没重写的模块，随各模块迁走）。
         和旧 _after_login 一样逐项做，一项出错不影响别的。不做的：线上模式的几项（回收开局货币等），
@@ -961,7 +788,6 @@ class LegacyConn(GS.Conn):
         import player_data as PD
         import training as T
         self.logged_in = True
-        self.resuming = RS.wanted(self.state, self.state.get(DG.RUN))
         for fix in (T.backfill_stars, BS.backfill, BS.migrate_book_ids, PD.heal_stale_role_state, PD.heal_role_ownership):
             try:
                 fix(self)

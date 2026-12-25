@@ -11,7 +11,10 @@ import threading
 from .. import record
 from ..accounts import Refused
 from ..core.context import Ctx
+from ..services import battle_flow as BF
 from ..services import currency as CUR
+from ..services import dungeon as DG
+from ..services import resume as RS
 from .frame import KEY_C2S, KEY_S2C, MSG_LOGIN, MSG_RPC, FrameDecoder, FrameEncoder
 from .rpc import decode_client, encode_login_reply, encode_rpcs
 
@@ -42,6 +45,7 @@ class Session:
         self.legacy.runner = self._run
         self.legacy.teller = self.story
         self.legacy.timer = self.timer
+        self.legacy.checkpoint = self.checkpoint
         self._rec = record.Recorder(self.addr) if record.DIR else None
 
     def send(self, msgs):
@@ -107,10 +111,10 @@ class Session:
                     if self._timers.get(key) is not timer:     # 等锁的时候又重排了
                         return
                     del self._timers[key]
-                if self._store is None or not always and (self._closed or self.legacy.quitting):
+                if self._store is None or not always and (self._closed or self.legacy.state.get(BF.QUIT)):
                     return
                 self._run(fn)
-                self.legacy.after()                            # 改的状态也要进断线续玩的快照
+                self.checkpoint()                              # 改的状态也要进断线续玩的快照
         if key in self._timers:
             self._timers.pop(key).cancel()
         timer = threading.Timer(seconds, run)
@@ -118,6 +122,16 @@ class Session:
         if key is not None:
             self._timers[key] = timer
         timer.start()
+
+    def checkpoint(self, keep=RS.after, *args):
+        """每个上行消息处理之前 / 之后：存断线续玩要用的状态。出错只记日志。"""
+        if not self._logged_in or self._store is None:
+            return
+        try:
+            if keep(self.legacy.state, self._store.keys, *args):
+                self._store.save(self.legacy.state)
+        except Exception:
+            log.exception("断线续玩的状态没存下")
 
     def story(self, ask, *args):
         """剧情引擎做一件事，单独一个事务（见 core/events 的 story）。返回成没成功。"""
@@ -158,6 +172,7 @@ class Session:
         self.legacy.state.update(saved)
         log.info("%s:%d 登录，已读档：%s", *self.addr, who.username)
         self.legacy.after_login()
+        self.legacy.state[RS.OFFER] = RS.wanted(self.legacy.state, self.legacy.state.get(DG.RUN))
         self._store.save(self.legacy.state)               # 自愈改的东西先落盘（旧实现也是改了就存）
         self._logged_in = True
         if self._on_request:
@@ -177,13 +192,13 @@ class Session:
         if self._on_request and self._logged_in:
             self._run(self._on_request)
         rpcs = decode_client(body).rpcs if mtype == MSG_RPC else ()
-        self.legacy.before(rpcs)
+        self.checkpoint(RS.before, rpcs)
         mira = CUR.get(self.legacy.state, CUR.MIRA)
         self._requests(mtype, body, rpcs)
         spent = mira - CUR.get(self.legacy.state, CUR.MIRA)                # 花米拉的地方很多，统一在这里看这次请求少了多少
         if spent > 0:
             self.legacy.mira_spent(spent)
-        self.legacy.after()
+        self.checkpoint()
 
     def _requests(self, mtype, body, rpcs):
         if not any(self._router.handles(r, self.legacy.state) for r in rpcs):

@@ -17,6 +17,8 @@ from server.ids import C_BACKPACK, C_CONQUERING, C_CURRENCY, S_CONQUERING   # no
 from server.modules import conquering as N                         # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import conquering as CQ                       # noqa: E402
+from server.services import battle_resume as BR   # noqa: E402
+from server.services import resume as RS   # noqa: E402
 from server.services import rival                                  # noqa: E402
 from server.services.battle import effect as E                     # noqa: E402
 from server.services.battle import skill as K                      # noqa: E402
@@ -268,34 +270,28 @@ def test_the_marionette_accessory_does_not_work():
 
 
 @pytest.fixture
-def conn(monkeypatch):
-    """掉线时在試練の道第 2 关里。settled：记过账的关；跑事务的替身直接写回会话。"""
-    from server import legacy_bridge as LB
-    c, events = LB.LegacyConn.__new__(LB.LegacyConn), Events()
+def resumed():
+    """掉线时在試練の道第 2 关里：(请求的 ctx, 记过账的关)。"""
+    events, settled = Events(), []
     fight = {**battle([unit(S.PLAYER, (5, 5))], [unit(S.ENEMY, (6, 5))]), "bench": [], "waves": [{"source": "conquering", "kits": [], "stage": 2, "team": 1}]}
-    c.state, c.settled = {"in_battle": True, "battle_mobs": {"source": CQ.KEY}, BS.FIGHT: fight}, []
-    events.on("battle_over", lambda ctx, booked, battle, how, reward: c.settled.append((booked["stage"], how)))
-
-    def run(fn):
-        ctx = Ctx(None, c.state, events=events)
-        fn(ctx)
-        ctx.commit()
-    c.runner = run
-    monkeypatch.setattr(LB.LR, "drop", lambda conn: None)
-    return c
+    events.on("battle_over", lambda ctx, booked, battle, how, reward: settled.append((booked["stage"], how)))
+    return Ctx(None, {"in_battle": True, "battle_mobs": {"source": CQ.KEY}, BS.FIGHT: fight}, events=events), settled
 
 
-def test_a_dropped_fight_counts_as_a_retreat(conn):
-    from server.services import resume as RS
-    conn.state[RS.KEY] = RS.freeze({BS.FIGHT: conn.state[BS.FIGHT]}, [])
-    conn._resume_drop(None)
-    assert conn.settled == [(2, "fled")]
+def test_a_dropped_fight_counts_as_a_retreat(resumed):
+    ctx, settled = resumed
+    ctx.put(RS.KEY, RS.freeze({BS.FIGHT: ctx.state(BS.FIGHT)}, []))
+    ctx.put(BS.FIGHT, None)
+    BR.give_up(ctx)
+    assert settled == [(2, "fled")] and not ctx.state(RS.KEY)
 
 
-def test_a_fight_that_cannot_be_resumed_is_settled_and_leaves_nothing(conn, monkeypatch):
-    from server import legacy_bridge as LB
-    monkeypatch.setattr(LB.LR, "battle_messages", lambda c: 1 / 0)
-    assert conn._resume_battle() == [] and conn.settled == [(2, "fled")] and not any(conn.state.values())
+def test_a_fight_that_cannot_be_resumed_is_settled_and_leaves_nothing(resumed, monkeypatch):
+    ctx, settled = resumed
+    monkeypatch.setattr(BR, "units", lambda *args: 1 / 0)
+    assert not BR.go_on(ctx) and settled == [(2, "fled")]
+    ctx.commit()
+    assert not ctx.out and not any(ctx.session.values())
 
 
 def test_the_result_is_booked_at_once_and_the_client_hears_after_the_result_screen(game):
