@@ -20,6 +20,7 @@
 from ..ids import C_BACKPACK, C_ORBMENT, S_ORBMENT
 from ..services import bag as B
 from ..services import currency as CUR
+from ..services.airship import behaviors
 from ..services.orbment import MASTER, Orbments
 from ..services.role_data import instances, sync_role_message
 
@@ -116,8 +117,7 @@ def register(router):
         """整个 512（面板刷新），再 561（这个角色的属性）。"""
         payload, _ = Orbments(ctx.design).payload(dict(ctx.session, items=s["items"], orbments=books))
         ctx.send_segment(C_ORBMENT, SYNC_REPLY, payload)
-        msg = sync_role_message(ctx.design, dict(ctx.session, items=s["items"], orbments=books), [uid],
-                                extra=ctx.legacy.get("role_extra"))
+        msg = sync_role_message(ctx.design, dict(ctx.session, items=s["items"], orbments=books), [uid], behaviors(ctx.session))
         if msg:
             ctx.send(msg[0], u32=msg[1], strs=msg[2])
 

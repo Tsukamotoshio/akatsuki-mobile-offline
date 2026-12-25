@@ -10,10 +10,11 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_BACKPACK, C_ROLE, S_ROLE                  # noqa: E402
+from server.ids import C_BACKPACK, C_LEVEL, C_ROLE, S_ROLE         # noqa: E402
 from server.modules import role as N                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import role_training as T                     # noqa: E402
+from server.tests.ship import aboard                               # noqa: E402
 from server.tests.counting import Counted  # noqa: E402
 
 SWORD, QUARTZ_ITEM = 410000, 300001
@@ -65,12 +66,8 @@ def state(**extra):
     return s
 
 
-def idle(uid, rid):
-    return 0
-
-
-def run(s, target, mats, behavior=idle, crafts=None, rng=None):
-    return T.train(Design(), s, target, mats, behavior, crafts if crafts is not None else {"500": {"crafts": [101]}}, rng or random.Random(1))
+def run(s, target, mats, crafts=None, rng=None):
+    return T.train(Design(), s, target, mats, crafts if crafts is not None else {"500": {"crafts": [101]}}, rng or random.Random(1))
 
 
 def test_training_gives_exp_takes_the_materials_and_pays_the_mira():
@@ -98,16 +95,17 @@ def test_dupes_are_consumed_one_at_a_time_and_each_has_its_own_level():
 def test_failures_change_nothing():
     dupe = "role-local-204#1"
     s = state(role_dupes={"204": [dupe]}, role_locked=[MAT2])
-    for target, mats, behavior in [("nobody", [MAT], idle), (BASE, [], idle), (BASE, [BASE], idle), (BASE, [MAT, MAT], idle),
-                                   (BASE, [MAT, MAT2, dupe, PURPLE, FIRE, BLANK], idle), (BASE, ["role-local-999"], idle),
-                                   (BASE, [MAT2], idle),                                            # 上锁
-                                   (BASE, [BLANK], idle),                                           # 这类角色不能训练
-                                   (BASE, [MAT], lambda uid, rid: 2 if uid == MAT else 0),          # 在编成里
-                                   (BASE, [MAT], lambda uid, rid: 15 if uid == BASE else 0)]:       # 目标在遠征
-        before = copy.deepcopy(s)
+    for target, mats, more in [("nobody", [MAT], {}), (BASE, [], {}), (BASE, [BASE], {}), (BASE, [MAT, MAT], {}),
+                                   (BASE, [MAT, MAT2, dupe, PURPLE, FIRE, BLANK], {}), (BASE, ["role-local-999"], {}),
+                               (BASE, [MAT2], {}),                                              # 上锁
+                               (BASE, [BLANK], {}),                                             # 这类角色不能训练
+                               (BASE, [MAT], {"deploy": [204], "deploy_uids": [MAT]}),          # 在编成里
+                               (BASE, [MAT], {"airship": aboard(BASE, away=True)})]:            # 目标在遠征
+        t = copy.deepcopy({**s, **more})
+        before = copy.deepcopy(t)
         with pytest.raises(T.Failed):
-            run(s, target, mats, behavior)
-        assert s == before
+            run(t, target, mats)
+        assert t == before
     s["currencies"]["16"] = [4, 0]
     before = copy.deepcopy(s)
     with pytest.raises(T.Failed):
@@ -117,15 +115,15 @@ def test_failures_change_nothing():
 
 def test_a_duplicate_holding_a_team_slot_cannot_be_a_material():
     dupe = "role-local-204#1"
-    s = state(role_dupes={"204": [dupe]}, deploy_uids=[dupe])
+    s = state(role_dupes={"204": [dupe]}, deploy=[204], deploy_uids=[dupe])
     with pytest.raises(T.Failed):
         run(s, BASE, [dupe])
 
 
 def test_a_target_in_the_team_can_train_but_a_material_on_a_ship_cannot():
-    assert run(state(), BASE, [MAT], lambda uid, rid: 2 if uid == BASE else 0)["gained"] == 30
+    assert run(state(deploy=[104], deploy_uids=[BASE]), BASE, [MAT])["gained"] == 30
     with pytest.raises(T.Failed):
-        run(state(), BASE, [MAT], lambda uid, rid: 11 if uid == MAT else 0)
+        run(state(airship=aboard(MAT)), BASE, [MAT])
 
 
 def test_same_character_materials_add_luck_and_upgrade_a_craft():
@@ -153,13 +151,12 @@ def test_materials_wearing_things_give_them_back_to_the_storage():
 
 
 class Legacy:
-    def __init__(self, behavior=idle):
-        self.counted, self.behavior = Counted(), behavior
+    """旧实现的替身：角色模块只向它要羁绊成员的能力值。counted 是报上来的成就计数。"""
+    def __init__(self):
+        self.counted = Counted()
 
     def providers(self):
-        return {"role_extra": lambda rid, uid, data: None, "craft_data": lambda: {"500": {"craft_group": 500, "crafts": [101]}},
-                "fit_quartz": lambda: None, "capacity": lambda: (-750, 800), "deployment": lambda: N.DEFAULT_DEPLOY, "team": lambda: N.EMPTY_TEAM,
-                "orbment_resync": lambda: None, "behavior": self.behavior, "level_messages": lambda: [(77, [[512], []], [["levels"]])]}
+        return {}
 
 
 def call(session, legacy, texts):
@@ -177,7 +174,7 @@ def test_route_replies_success_then_resyncs_roles_and_levels():
     session, legacy = state(role_lv={BASE: {"lv": 1, "xp": 0}}), Legacy()
     out = call(session, legacy, [BASE + "," + MAT])
     order = cmds(out)
-    assert order.index((C_ROLE, 517)) < order.index((C_ROLE, 513)) < order.index((77, 512)) and out[order.index((C_ROLE, 517))].u32[1] == (1,)
+    assert order.index((C_ROLE, 517)) < order.index((C_ROLE, 513)) < order.index((C_LEVEL, 512)) and out[order.index((C_ROLE, 517))].u32[1] == (1,)
     assert session["role_lv"][BASE] == {"lv": 1, "xp": 30} and session["currencies"]["16"] == [995, 0] and 204 not in session["roles_owned"]
     assert legacy.counted == [{"train": 1}]
     sync = [r.strs[0][0] for r in out if r.index == C_ROLE and r.u32[0][0] == 513][1:]            # 第一条是片数
@@ -192,8 +189,9 @@ def test_route_failure_replies_zero_and_keeps_the_session():
     assert cmds(out) == [(C_ROLE, 517)] and out[0].u32[1] == (0,) and session == before and legacy.counted == []
 
 
-def test_route_replies_zero_when_something_unexpected_blows_up():
-    session, legacy = state(), Legacy(behavior=lambda uid, rid: 1 / 0)
+def test_route_replies_zero_when_something_unexpected_blows_up(monkeypatch):
+    monkeypatch.setattr(N, "train", lambda *a: 1 / 0)
+    session, legacy = state(), Legacy()
     before = copy.deepcopy(session)
     out = call(session, legacy, [BASE + "," + MAT])
     assert cmds(out) == [(C_ROLE, 517)] and out[0].u32[1] == (0,) and session == before
@@ -201,7 +199,7 @@ def test_route_replies_zero_when_something_unexpected_blows_up():
 
 def test_route_refuses_a_duplicate_that_holds_a_team_slot():
     dupe = "role-local-204#1"
-    session = state(role_dupes={"204": [dupe]}, deploy_uids=[dupe])
+    session = state(role_dupes={"204": [dupe]}, deploy=[204], deploy_uids=[dupe])
     before = copy.deepcopy(session)
     out = call(session, Legacy(), [BASE + "," + dupe])
     assert out[0].u32[1] == (0,) and session == before

@@ -13,7 +13,6 @@ from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_ACHIEVEMENT, C_BACKPACK, C_CURRENCY, C_ROLE, S_ACHIEVEMENT  # noqa: E402
 from server.modules import achievement as N                        # noqa: E402
-from server.modules import role as R                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import achievement as A                       # noqa: E402
 from server.services import bag as B                               # noqa: E402
@@ -132,8 +131,6 @@ def call(session, cmd, ints=(), legacy=None):
     router = Router()
     N.register(router)
     providers = (legacy or AchLegacy()).providers()
-    providers.update(roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY),
-                     roles_sync=lambda teams: R.sync_messages(Design(), session, providers, teams)[1])
     ctx = Ctx(FixedClock(datetime(2026, 12, 23, 12, tzinfo=timezone.utc)), session, design=Design(), legacy=providers)
     return router.dispatch(ctx, Rpc.make(S_ACHIEVEMENT, u32=[[cmd], list(ints)], u64=[[88]]))
 

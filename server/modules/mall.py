@@ -18,6 +18,7 @@ from ..services import currency as CUR
 from ..services import mall as ML
 from ..services.rewards import Rewards
 from ..services.role_instances import GRANT_KEYS
+from ..services.role_sync import push as push_roles
 
 log = logging.getLogger(__name__)
 SYNC, BUY, RECORD = 1, 2, 3
@@ -63,8 +64,6 @@ def register(router):
         for key in KEYS:
             if key in work:
                 ctx.put(key, work[key])
-        if result["gave_roles"]:
-            ctx.put("_orbment_dirty", True)
         if result["changes"]:
             u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
             ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
@@ -72,9 +71,6 @@ def register(router):
             index, u32, s32, strs = CUR.update_rpc(update)
             ctx.send(index, u32=u32, s32=s32, strs=strs)
         if result["gave_roles"]:
-            teams = ctx.legacy["roles_teams"](ctx.state("teams"))
-            ctx.put("teams", teams)
-            ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
-            ctx.defer(ctx.legacy["level_messages"])
+            push_roles(ctx)
         send(ctx, GRANT_REPLY, [row_id])
         sync(ctx, work)

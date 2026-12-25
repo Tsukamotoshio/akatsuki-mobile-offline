@@ -10,7 +10,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_BACKPACK, C_GENERAL, C_ROLE, C_ROLE_SHOP, S_ROLE_SHOP  # noqa: E402
-from server.modules import role as R                               # noqa: E402
 from server.modules import role_shop as N                          # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services.role_data import instances                    # noqa: E402
@@ -72,8 +71,6 @@ def call(session, cmd, ints=()):
     router = Router()
     N.register(router)
     legacy = Legacy().providers()
-    legacy.update(roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY),
-                  roles_sync=lambda teams: R.sync_messages(Design(), session, legacy, teams)[1])
     ctx = Ctx(None, session, design=Design(), legacy=legacy)
     return router.dispatch(ctx, Rpc.make(S_ROLE_SHOP, u32=[[cmd], list(ints)]))
 

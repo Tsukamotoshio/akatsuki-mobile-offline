@@ -9,9 +9,8 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_BACKPACK, C_CURRENCY, C_MAIL, C_ROLE, S_MAIL  # noqa: E402
+from server.ids import C_BACKPACK, C_CURRENCY, C_MAIL, C_ORBMENT, C_ROLE, S_MAIL  # noqa: E402
 from server.modules import mail as N                               # noqa: E402
-from server.modules import role as R                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import arena as AR, expedition as EX, login_bonus as LB, offline_reward as OFF  # noqa: E402
 from server.services import mail as M                              # noqa: E402
@@ -105,8 +104,6 @@ def call(session, cmd, texts=(), legacy=None):
     router = Router()
     N.register(router)
     providers = (legacy or Legacy()).providers()
-    providers.update(roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY),
-                     roles_sync=lambda teams: R.sync_messages(Design(), session, providers, teams)[1], roles_got=lambda rids: None)
     ctx = Ctx(None, session, design=Design(), legacy=providers)
     return router.dispatch(ctx, Rpc.make(S_MAIL, u32=[[cmd], []], u64=[[77]], strs=[list(texts)]))
 
@@ -141,7 +138,7 @@ def test_a_mail_with_only_a_duplicate_role_still_resyncs_the_roster():
     s = setup(mail("a", role={201: 1}))
     out = call(s, N.RECEIVE, ["a"])
     order = cmds(out)
-    assert order.index((C_ROLE, 513)) < order.index((C_MAIL, 6)) and s["role_dupes"] == {"201": ["role-local-201#1"]} and s["_orbment_dirty"]
+    assert order.index((C_ROLE, 513)) < order.index((C_MAIL, 6)) and s["role_dupes"] == {"201": ["role-local-201#1"]} and (C_ORBMENT, 512) in order
 
 
 def test_items_mails_push_the_bag_change_and_receive_all_merges_the_pushes():

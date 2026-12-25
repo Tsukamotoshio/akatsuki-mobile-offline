@@ -13,12 +13,14 @@
 图鉴（GetRecords 271 → 529）：客户端要一个整数数组，是出现过的角色组（DesignRoleForm.GroupIds，_faction 为 0 的行的 _roleGroup）。
   记 role_book（拿到过的角色组）：打开图鉴时补上现有的，角色被解雇 / 被当素材吃掉之前也先记下；以前拿到过又没了的没有记录。
 """
+from . import airship as AS
 from . import currency as CUR
 from .kizuna_book import blocked as kizuna_blocked
 from . import role_growth as G
-from .role_data import RoleData, in_teams, instances
+from .role_data import RoleData, instances
 from .role_instances import EXTRA_MAX, capacity, carry_over, consume, remember_groups, transform
 from .role_training import Failed, release_gear
+from .team import in_teams
 
 PROTECTED = (201, 302, 1001)                       # 固定角色：按角色组算（换装、觉醒之后角色 id 变了，组不变）
 DISBAND_MAX = 50
@@ -26,13 +28,13 @@ EXPAND_STEP, EXPAND_COST_BC = 5, 70
 _lookup_cache = {}
 
 
-def disband(design, s, uids, behavior, limit=DISBAND_MAX):
+def disband(design, s, uids, limit=DISBAND_MAX):
     """解雇一批。返回 {"count", "mira", "consumed", "changes", "updates"}。limit 给 None 不限个数。"""
     by_uid = {uid: rid for _, uid, rid in instances(s)}
     if not uids or (limit is not None and len(uids) > limit) or len(set(uids)) != len(uids):
         raise Failed("个数不对")
     locked = set(s.get("role_locked") or [])
-    teamed = in_teams(s)
+    teamed = in_teams(s) | AS.behaviors(s).keys()
     protected = {design.row("role", r)["_roleGroup"] for r in PROTECTED if design.row("role", r)}
     counts = {}
     for rid in by_uid.values():
@@ -46,7 +48,7 @@ def disband(design, s, uids, behavior, limit=DISBAND_MAX):
             raise Failed("角色 %s 不存在" % uid)
         if uid in locked:
             raise Failed("角色 %s 上了锁" % uid)
-        if uid in teamed or behavior(uid, rid):
+        if uid in teamed:
             raise Failed("角色 %s 在编成 / 船上 / 遠征" % uid)
         if kizuna_blocked(s, uid):
             raise Failed("角色 %s 有羁绊关系" % uid)

@@ -25,13 +25,13 @@ from . import bag as B
 from . import currency as CUR
 from .mail import bag_fits
 from .orbment import cost_parts
-from .role_data import in_teams, instances
+from . import team as TM
+from .role_data import instances
 from .trigger import COMPLETED
 
 KEY, BONUS_KEY = "airship", "ship_bonus"
 KEYS = (KEY, BONUS_KEY, "currencies", *B.STORE)
-READ = ("quests", "player_lv", "orbments", "backpack_buys", "conquering", "arena", "deploy_uids", "team_sub_uids",
-        "roles_owned", "role_dupes", "role_base_gone", "role_uid_override")
+READ = ("quests", "player_lv", "orbments", "backpack_buys", *TM.READ)
 BC, MIRA = 1, 16
 GATES = {1: 9, 2: 14, 3: 18}                                       # 船型 → 舱位数（AirshipDefine）
 MEDIUM_GATES = {11}                                                # 只放大舱室的舱位（场景包 CabinCtrl._cabinGates）
@@ -59,12 +59,17 @@ def new():
     return {"rank": 0, "cabins": {}, "storage": {}, "unlocked": [], "expeditions": {}}
 
 
-def work_of(st, uid):
-    """这个角色在船上做什么（RoleBehavior）：不在船上是 0。"""
-    for slot, cab in ((st or {}).get("cabins") or {}).items():
-        if uid in cab["crew"]:
-            return busy(st, slot) or IDLE
-    return 0
+def behaviors(s):
+    """{uid: RoleBehavior}：主编成里的和船上的，空闲的不在里面。"""
+    st, out = s.get(KEY) or {}, TM.positions(s)
+    for slot, cab in (st.get("cabins") or {}).items():
+        out.update(dict.fromkeys(cab["crew"], busy(st, slot) or IDLE))
+    return out
+
+
+def away(s):
+    """正在遠征的 uid：不能进编成、下船。"""
+    return {uid for task in ((s.get(KEY) or {}).get("expeditions") or {}).values() for uid in task["members"]}
 
 
 def busy(st, slot):
@@ -92,10 +97,10 @@ def _round(x):
 
 
 class Ship:
-    """crew：fn(uid) → crew_params，查不到的角色给 {}；now：现在（epoch 秒）；in_team：fn(uid, 角色) → 在不在编成里。"""
+    """crew：fn(uid) → crew_params，查不到的角色给 {}；now：现在（epoch 秒）。"""
 
-    def __init__(self, design, s, crew, now, in_team=lambda uid, rid: False, rng=random):
-        self.design, self.s, self._crew, self.now, self._in_team, self.rng = design, s, crew, now, in_team, rng
+    def __init__(self, design, s, crew, now, rng=random):
+        self.design, self.s, self._crew, self.now, self.rng = design, s, crew, now, rng
         self.st = s.get(KEY) or new()
         self._params, self.changes, self.updates, self.counts = {}, [], [], {}
 
@@ -323,19 +328,27 @@ class Ship:
         cab, uids = self.cabin(slot), list(dict.fromkeys(uids))
         if len(uids) > self._row(cab)["_people_limit"]:
             raise Refused("超过船员上限")
-        owned, teamed = {uid: rid for _, uid, rid in instances(self.s)}, in_teams(self.s)
+        owned, teamed = {uid: rid for _, uid, rid in instances(self.s)}, TM.in_teams(self.s)
         for uid in uids:
-            if uid not in owned or self.design.row("role", owned[uid])["_nonRegular"] or uid in teamed or self._in_team(uid, owned[uid]):
+            if uid not in owned or self.design.row("role", owned[uid])["_nonRegular"] or uid in teamed:
                 raise Refused("%s 不能当船员" % uid)
-        homes = {where: other for where, other in self.st["cabins"].items() if where != str(slot) and set(uids) & set(other["crew"])}
+        homes = [where for where, other in self.st["cabins"].items() if where != str(slot) and set(uids) & set(other["crew"])]
         if any(busy(self.st, where) == EXPEDITION for where in (slot, *homes)):
             raise Refused("遠征中")
-        touched = set(uids) | set(cab["crew"])
-        for other in homes.values():
-            other.update(crew=[uid for uid in other["crew"] if uid not in uids], produce_line={})
-            touched |= set(other["crew"])                          # 剩下的人从生产变成待机
+        touched = {*uids, *cab["crew"], *self.leave(uids)[1]}
         cab.update(crew=uids, produce_line={})
         return sorted(touched), sorted(int(where) for where in homes)
+
+    def leave(self, uids):
+        """这些角色下船，所在舱室停产；遠征中的不动。返回（下来的, 状态变了的——包括同舱剩下的人：从生产变成待机）。"""
+        gone, touched = [], []
+        for slot, cab in self.st["cabins"].items():
+            here = [uid for uid in cab["crew"] if uid in uids]
+            if here and busy(self.st, slot) != EXPEDITION:
+                gone += here
+                touched += cab["crew"]
+                cab.update(crew=[uid for uid in cab["crew"] if uid not in uids], produce_line={})
+        return gone, touched
 
     def clear_crew(self, slot):
         cab = self.cabin(slot)

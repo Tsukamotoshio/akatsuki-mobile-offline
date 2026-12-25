@@ -18,6 +18,7 @@ from ..services import currency as CUR
 from ..proto import MODULES
 from ..services import mail as ML
 from ..services.rewards import Rewards
+from ..services.role_sync import push as push_roles
 
 M = MODULES["mail"]
 log = logging.getLogger(__name__)
@@ -47,12 +48,10 @@ def register(router):
         for i, part in enumerate(chunks):
             reply(ctx, rid_of(rpc), 2, [0, int(i == len(chunks) - 1)], [part])
 
-    def finish(ctx, work, result, teams):
+    def finish(ctx, work, result):
         for key in KEYS:
             if key in work:
                 ctx.put(key, work[key])
-        if result["gave_roles"]:
-            ctx.put("_orbment_dirty", True)
         if result["changes"]:
             u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
             ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
@@ -60,9 +59,7 @@ def register(router):
             index, u32, s32, strs = CUR.update_rpc(update)
             ctx.send(index, u32=u32, s32=s32, strs=strs)
         if result["gave_roles"]:
-            ctx.put("teams", teams)
-            ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
-            ctx.defer(ctx.legacy["level_messages"])
+            push_roles(ctx)
 
     def work_copy(ctx):
         return ctx.work(KEYS)
@@ -82,7 +79,7 @@ def register(router):
         except Exception:
             log.exception("领邮件出错")
             return reply(ctx, rid_of(rpc), 6, [ML.UNKNOWN_ERROR], [uid])
-        finish(ctx, work, result, ctx.legacy["roles_teams"](ctx.state("teams")) if result["gave_roles"] else None)
+        finish(ctx, work, result)
         reply(ctx, rid_of(rpc), 6, [0], [uid])
 
     @router.route(S_MAIL, RECEIVE_ALL)
@@ -93,7 +90,7 @@ def register(router):
         except Exception:
             log.exception("全部领取出错")
             return reply(ctx, rid_of(rpc), 8, [ML.UNKNOWN_ERROR], ["[]"])
-        finish(ctx, work, result, ctx.legacy["roles_teams"](ctx.state("teams")) if result["gave_roles"] else None)
+        finish(ctx, work, result)
         reply(ctx, rid_of(rpc), 8, [errno], [json.dumps(uids)])
 
     @router.route(S_MAIL, DELETE)

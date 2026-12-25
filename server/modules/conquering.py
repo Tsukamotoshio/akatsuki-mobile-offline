@@ -14,7 +14,7 @@ from ..services import conquering as CQ
 from ..services import currency as CUR
 from ..services.battle import start as BS
 from ..services.battle.hero import Heroes
-from ..services.craft import Crafts
+from ..services.craft import Crafts, craft_data
 from ..services.rewards import Rewards
 from ..services.role_data import RoleData
 
@@ -66,7 +66,7 @@ def register(router):
     def ready(ctx, st):
         """编成去掉已经不在的，敌人排好。"""
         CQ.prune(ctx.design, ctx.session, st)
-        CQ.fill(ctx.design, Heroes(ctx.design), Crafts(ctx.design), RoleData(ctx.design), ctx.legacy["craft_data"](), ctx.session, st)
+        CQ.fill(ctx.design, Heroes(ctx.design), Crafts(ctx.design), RoleData(ctx.design), craft_data(ctx.design, ctx.session), ctx.session, st)
         ctx.put(CQ.KEY, st)
 
     def currency(ctx, updates):
@@ -106,7 +106,7 @@ def register(router):
         if not st["count"]:                                        # 三队都从这一刻冻结
             owned = CQ.eligible(ctx.design, ctx.session)
             members = [(owned[uid], uid) for uids in st["teams"].values() for uid in uids]
-            st["kits"] = {kit["role"]["uid"]: kit for kit in BS.kits(ctx.design, RoleData(ctx.design), ctx.session, members, Crafts(ctx.design), ctx.legacy["craft_data"]())}
+            st["kits"] = {kit["role"]["uid"]: kit for kit in BS.kits(ctx.design, RoleData(ctx.design), ctx.session, members, Crafts(ctx.design), craft_data(ctx.design, ctx.session))}
         spec, side = CQ.sortie(st, stage, team)
         ctx.put(CQ.KEY, st)
         log.info("試練の道第 %d 关，第 %d 队出击：%s，敌人 %s", stage, team, side["starters"] + side["bench"], spec["roles"])

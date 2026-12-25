@@ -53,10 +53,6 @@ class Conn:
         self.opened.append((spec, side))
         return self.opens
 
-    def team_members(self, run=None):
-        self.run = run
-        return [[(11, "u0"), (12, "u1")], [(13, "u9")]]
-
     def _kit_settle(self, battle):
         self.told.append("settle")
 
@@ -89,9 +85,12 @@ def names(old):
 
 
 # ---- 开战 ----
+TEAM = {"roles_owned": [11, 12, 13], "role_uid_override": {"11": "u0", "12": "u1", "13": "u9"}, "deploy": [11, 12], "team_sub": [13]}
+
+
 def test_a_battle_opens_with_the_main_team_and_what_the_last_one_left(old):
     left = {"u0": {"1": 30}}
-    conn = Conn(dungeon_instance=1, deploy_slots=[1, 2], battle_condition=left, battle_result={"how": "won"}, fight={"lost": True})
+    conn = Conn(**TEAM, dungeon_instance=1, deploy_slots=[1, 2], battle_condition=left, battle_result={"how": "won"}, fight={"lost": True})
     spec, later = {"source": "dungeon", "roles": [1], "uids": ["a"], "hps": [1], "cls": 0}, {"roles": [2], "uids": ["b"], "hps": [1], "cls": 2}
     assert FIN.begin(conn, {**spec, "next": [later]})
     [(_, side)] = conn.opened
@@ -280,22 +279,13 @@ def test_a_paid_continue_is_saved_at_once(monkeypatch):
     assert saves == [repr(conn.state["fight"])] and not conn.snapshot
 
 
-def test_the_team_is_the_one_rearranged_in_the_dungeon(monkeypatch):
-    _, conn = bridge(monkeypatch, {"roles_owned": [1, 2, 3]})
-    uids = [uid for _, uid, _ in __import__("server.services.role_data", fromlist=["x"]).instances(conn.state)]
-    monkeypatch.setitem(sys.modules, "player_data", SimpleNamespace(team_order_json=lambda c: json.dumps([[uids[0], "gone", None, None], [uids[1], None, None, None]])))
-    assert conn.team_members() == [[(1, uids[0])], [(2, uids[1])]]
-    conn.state["dungeon_run"] = {"team": [uids[1], uids[0]]}
-    assert conn.team_members(conn.state["dungeon_run"]) == [[(2, uids[1]), (1, uids[0])], []] and conn.team_members() == [[(1, uids[0])], [(2, uids[1])]]
-
-
-def test_a_cleared_run_no_longer_decides_the_team():
-    conn = Conn(dungeon_run={"team": ["a"]})
-    FIN.main_side(conn)
-    assert conn.run == {"team": ["a"]}
+def test_the_team_is_the_one_rearranged_in_the_dungeon_until_it_is_cleared():
+    conn = Conn(**TEAM, dungeon_run={"team": ["u9", "gone", "u0"]})
+    side = FIN.main_side(conn)
+    assert (side["starters"], side["bench"]) == ([(13, "u9"), (11, "u0")], [])
     conn.state["dungeon_run"]["cleared"] = True
-    FIN.main_side(conn)
-    assert conn.run is None
+    side = FIN.main_side(conn)
+    assert (side["starters"], side["bench"]) == ([(11, "u0"), (12, "u1")], [(13, "u9")])
 
 
 def test_a_battle_saved_before_the_rewrite_can_be_finished(monkeypatch):

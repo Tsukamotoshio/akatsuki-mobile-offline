@@ -10,14 +10,15 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_ROLE, S_ROLE                              # noqa: E402
+from server.ids import C_LEVEL, C_ROLE, S_ROLE                              # noqa: E402
 from server.modules import role as N                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import role_advancing as A                    # noqa: E402
 from server.services import role_training as T                     # noqa: E402
 from server.services.role_data import instances                    # noqa: E402
 from server.services.role_instances import transform               # noqa: E402
-from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, idle, role, state  # noqa: E402
+from server.tests.ship import aboard                               # noqa: E402
+from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
 
 TABLES = copy.deepcopy(BASE_TABLES)
 UP, UP_SPECIAL = 9001, 9002
@@ -54,8 +55,8 @@ def setup(**extra):
     return s
 
 
-def run(s, target, mats, special=False, behavior=idle, roll=1, crafts=None):
-    return A.advance(Design(), s, target, mats, special, behavior, crafts if crafts is not None else {"500": {"crafts": [101]}},
+def run(s, target, mats, special=False, roll=1, crafts=None):
+    return A.advance(Design(), s, target, mats, special, crafts if crafts is not None else {"500": {"crafts": [101]}},
                      random.Random(1), roll=roll)
 
 
@@ -96,20 +97,21 @@ def test_special_advance_uses_special_materials_and_goes_to_the_special_next_for
 
 def test_validation_failures_change_nothing():
     base = setup(role_dupes={"104": [DUPE]}, role_locked=[M2])
-    cases = [("nobody", [M1, M2], False, idle), (BASE, [M1], False, idle), (BASE, [M1, M2, "role-local-206"], False, idle),
-             (BASE, [M1, M1], False, idle), (BASE, [BASE, M1], False, idle), (BASE, [M1, M2], False, idle),                 # M2 上锁
-             (BASE, [M1, "role-local-206"], False, idle),                                                                   # 稀有度不对
-             (BASE, [M1, "role-local-88"], False, idle),                                                                    # 不能觉醒
-             (BASE, [M1, "role-local-86"], False, idle),                                                                    # 究極覺醒素材不能当普通素材
-             (BASE, [M1, DUPE], True, idle),                                                                                # 特殊觉醒：目标没有下一形态
-             (BASE, [M1, DUPE], False, lambda u, r: 15 if u == BASE else 0),                                               # 目标遠征
-             (BASE, [M1, DUPE], False, lambda u, r: 3 if u == M1 else 0)]                                                   # 素材在编成
-    for target, mats, special, behavior in cases:
-        s = copy.deepcopy(base)
+    cases = [("nobody", [M1, M2], False), (BASE, [M1], False), (BASE, [M1, M2, "role-local-206"], False),
+             (BASE, [M1, M1], False), (BASE, [BASE, M1], False), (BASE, [M1, M2], False),                 # M2 上锁
+             (BASE, [M1, "role-local-206"], False),                                                                   # 稀有度不对
+             (BASE, [M1, "role-local-88"], False),                                                                    # 不能觉醒
+             (BASE, [M1, "role-local-86"], False),                                                                    # 究極覺醒素材不能当普通素材
+             (BASE, [M1, DUPE], True),                                                                                # 特殊觉醒：目标没有下一形态
+             (BASE, [M1, DUPE], False, {"airship": aboard(BASE, away=True)}),                                               # 目标遠征
+             (BASE, [M1, DUPE], False, {"deploy": [104], "team_sub": [204], "team_sub_uids": [M1]})]                                                   # 素材在编成
+    for target, mats, special, *more in cases:
+        s = copy.deepcopy({**base, **(more[0] if more else {})})
+        before = copy.deepcopy(s)
         with pytest.raises(T.Failed) as info:
-            run(s, target, mats, special, behavior)
+            run(s, target, mats, special)
         assert str(info.value)
-        assert s == base
+        assert s == before
     s = setup(role_dupes={"104": [DUPE]}, role_lv={BASE: {"lv": 3, "xp": 0}})                                              # 没满级
     with pytest.raises(T.Failed):
         run(s, BASE, [M1, DUPE])
@@ -171,6 +173,10 @@ def test_transform_cases():
     s = {"roles_owned": [104], "deploy": [104, 7]}                                    # 老存档没有 uid 名单：按角色 id 换
     transform(s, "role-local-104", 104, 105)
     assert s["deploy"] == [105, 7]
+    for who, after in (("d1", [105, 302]), ("role-local-104", [104, 302])):          # 剧情加入的 302 没有 uid，站着的是複製体
+        s = {"roles_owned": [104, 302], "role_dupes": {"104": ["d1"]}, "deploy": [104, 302], "deploy_uids": ["d1"]}
+        transform(s, who, 104, 105)
+        assert s["deploy"] == after
 
 
 def test_a_new_104_after_the_old_one_awakened_does_not_touch_the_awakened_role():
@@ -197,7 +203,7 @@ def test_route_success_replies_then_resyncs_roles_and_levels():
     legacy, session = Legacy(), setup(role_dupes={"104": [DUPE]})
     out = call(session, legacy, [BASE + "," + DUPE + "," + M1], (0, 1))                 # 同名素材：成功率 100，必成功
     order = cmds(out)
-    assert order.index((C_ROLE, 518)) < order.index((C_ROLE, 513)) < order.index((77, 512))
+    assert order.index((C_ROLE, 518)) < order.index((C_ROLE, 513)) < order.index((C_LEVEL, 512))
     assert out[order.index((C_ROLE, 518))].u32[1] == (1,) and legacy.counted[0]["awaken"] == 1
     sync = [r.strs[0][0] for r in out if r.index == C_ROLE and r.u32[0][0] == 513][1:]       # 第一条是片数
     roles = json.loads("".join(sync))["roles_data"]
@@ -219,7 +225,7 @@ def test_route_special_flag_is_the_second_number_zero():
 
 
 def test_a_duplicate_holding_a_team_slot_cannot_be_a_material():
-    s = setup(role_dupes={"104": [DUPE]}, deploy_uids=[DUPE])
+    s = setup(role_dupes={"104": [DUPE]}, deploy=[104], deploy_uids=[DUPE])
     with pytest.raises(T.Failed, match="编成"):
         run(s, BASE, [M1, DUPE])
 
@@ -230,7 +236,7 @@ def test_failed_roll_through_the_route_still_resyncs_and_reports_zero(monkeypatc
     out = call(session, legacy, [BASE + "," + M1 + "," + M2], (0, 1))
     order = cmds(out)
     assert out[order.index((C_ROLE, 518))].u32[1] == (0,)
-    assert (C_ROLE, 513) in order and (77, 512) in order and legacy.counted == [{"awaken_fail": 1}]
+    assert (C_ROLE, 513) in order and (C_LEVEL, 512) in order and legacy.counted == [{"awaken_fail": 1}]
     assert session["currencies"]["16"] == [1500, 0] and session["roles_owned"] == [104, 206, 86, 88]     # 素材没了、角色还是原样
 
 

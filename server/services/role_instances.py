@@ -1,5 +1,5 @@
 """角色实例的增减：发角色、加複製体、消耗一只。只改传进来的存档字典 s（键见 services/role_data），不推送；
-推送和旧实现的连带动作（成就、等级同步、自带的石英）由调用方做。modules/role 重新导出这些名字。
+推送和旧实现的连带动作（成就、等级同步、自带的石英）由调用方做。
 
 原版规则：
   - 角色栏：本体和複製体每只占一格，上限 = 50 + 已扩充数（role_max_extra）+ 飞行船的乗船人数（ship_bonus）。满了不发，提示文本 83
@@ -173,15 +173,10 @@ def transform(s, uid, old_rid, new_rid):
     if was_base:
         overrides.pop(old_key, None)
     for ids_key, uids_key in (("deploy", "deploy_uids"), ("team_sub", "team_sub_uids")):
-        ids, uids = s.get(ids_key), s.get(uids_key)
-        if not isinstance(ids, list):
-            continue
-        if isinstance(uids, list) and len(uids) == len(ids):          # 名单按位置对应：这个 uid 站的那一格换成新 id
-            for i, u in enumerate(uids):
-                if u == uid and ids[i] == old_rid:
-                    ids[i] = new_rid
-        elif was_base:                                                # 老存档没有 uid 名单：只能按角色 id 换
-            s[ids_key] = [new_rid if r == old_rid else r for r in ids]
+        ids, uids = s.get(ids_key) or [], s.get(uids_key) or []
+        for i, rid in enumerate(ids):                              # 剧情加入的、老存档没有对应的 uid：算本体
+            if rid == old_rid and (uids[i] == uid if i < len(uids) else was_base):
+                ids[i] = new_rid
     if new_rid in {int(r) for r in owned}:
         dupes.setdefault(new_key, []).append(uid)
     else:

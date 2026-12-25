@@ -70,7 +70,7 @@ class Design:
 
 
 D = Design()
-MAIN = '[["role-local-1","role-local-2","role-local-3","role-local-4"],["role-local-5",null,null,null]]'
+MAIN = [["role-local-1", "role-local-2", "role-local-3", "role-local-4"], ["role-local-5"]]
 DEPLOY = [0, 2, 1, 2, 2, 2, 3, 2]
 DEFAULT = ET.default_team(MAIN, DEPLOY)
 OWNED = ["role-local-%d" % i for i in range(1, 6)]
@@ -78,7 +78,7 @@ OWNED = ["role-local-%d" % i for i in range(1, 6)]
 
 class Legacy(dict):
     def __init__(self, battles=None):
-        super().__init__(team=lambda: MAIN, deployment=lambda: DEPLOY, tower_challenged=lambda: None,
+        super().__init__(tower_challenged=lambda: None,
                          tower_battle=lambda *a: (battles if battles is not None else []).append(a))
 
 
@@ -91,8 +91,7 @@ def call(session, cmd, ints=(), strs=(), battles=None):
 
 def test_default_team_is_the_current_main_team_flattened():
     assert DEFAULT == (["role-local-1", "role-local-2", "role-local-3", "role-local-4", "role-local-5"], DEPLOY)
-    assert ET.default_team('[["a",null,"b",null],["c",null,null,null]]', DEPLOY)[0] == ["a", "b"]     # 先发不满 4 人不带替补
-    assert ET.default_team("坏", None) == ([], [])
+    assert ET.default_team([["a", "b"], ["c"]], DEPLOY)[0] == ["a", "b"]     # 先发不满 4 人不带替补
 
 
 def test_sync_gives_teams_only_for_groups_open_today():
@@ -217,7 +216,7 @@ def test_party_is_the_tower_team_split_into_starters_and_bench():
 
 def test_route_start_stage_spends_the_key_replies_then_starts_the_battle(monkeypatch):
     monkeypatch.setattr(ET, "lineups", lambda path=None: FLOORS)
-    s, battles = {"roles_owned": [1, 2, 3, 4, 5]}, []
+    s, battles = {"roles_owned": [1, 2, 3, 4, 5], "deploy": [1, 2, 3, 4], "team_sub": [5]}, []
     energy, reply = call(s, 1, (1, 0), battles=battles)
     assert energy.index == C_ENERGY and json.loads(energy.strs[0][0])["energy"] == 9
     assert reply.index == C_ENDLESS_TOWER and reply.s32 == ((4097,), (0, 1, 0))

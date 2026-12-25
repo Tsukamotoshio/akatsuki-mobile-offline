@@ -10,6 +10,7 @@ from server.ids import C_BACKPACK, C_ORBMENT, C_ROLE, S_ORBMENT    # noqa: E402
 from server.modules import orbment as N                            # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import bag as B                              # noqa: E402
+from server.services import role_sync as RSY                       # noqa: E402
 from server.services.orbment import Orbments                       # noqa: E402
 from server.tests.counting import Counted  # noqa: E402
 
@@ -246,3 +247,26 @@ def test_own_quartz_is_not_given_again_after_awakening_or_return():
     assert O.fit_defaults(s, rules) == [] and s["orbments"][UID]["iids"] == {"5": HP1, "1": 0} and not s["items"]
     s["orbments"] = {UID: {"iids": {}}}                                                               # 强化返还之后
     assert O.fit_defaults(s, rules) == [] and s["orbments"][UID]["iids"] == {"1": 0} and not s["items"]
+
+
+def test_role_sync_remembers_the_quartz_it_did_not_give(monkeypatch):
+    monkeypatch.setattr(RSY, "messages", lambda *a: [])
+    monkeypatch.setattr(RSY.LV, "messages", lambda *a: [])
+
+    def push(s, design):
+        ctx = Ctx(None, s, design=design)
+        RSY.push(ctx)
+        ctx.commit()
+        return [r for r in ctx.out if r.index == C_BACKPACK]
+
+    s = {"roles_owned": [201], "items": {}, "orbments": {UID: {"iids": {}}}}                            # 强化返还之后
+    assert not push(s, Design()) and s["orbments"][UID]["iids"] == {"1": 0} and not s["items"]
+
+    class Bare(Design):                                                                                # 觉醒前的形态没有自带石英
+        def table(self, name):
+            return {7: {**ORB, "_slotDefaultQuartzs": [0] * 6}} if name == "orbment" else super().table(name)
+
+    s = {"roles_owned": [201], "items": {}}
+    assert not push(s, Bare()) and not push(s, Design()) and s["orbments"][UID]["iids"] == {"1": 0} and not s["items"]
+    s = {"roles_owned": [201], "items": {}}
+    assert len(push(s, Design())) == 1 and s["orbments"][UID]["iids"] == {"1": HP1}

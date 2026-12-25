@@ -22,7 +22,7 @@ from server.services.battle import skill as K                      # noqa: E402
 from server.services.battle import start as BS                     # noqa: E402
 from server.services.battle import state as S                      # noqa: E402
 from server.services.battle import status as ST                    # noqa: E402
-from server.services.role_data import in_teams                     # noqa: E402
+from server.services.team import in_teams                          # noqa: E402
 from server.services.role_manage import Failed, disband            # noqa: E402
 from server.tests import test_battle_turn as B                     # noqa: E402
 from server.tests.test_battle_skill import battle, turn, unit      # noqa: E402
@@ -76,7 +76,7 @@ def game(monkeypatch):
     N.register(router)
 
     def send(name, *args, texts=(), at=NOW):
-        ctx = Ctx(FixedClock(at), s, design=Design(), legacy={"craft_data": dict, "kit_battle": lambda spec, side: opened.append((spec, side))})
+        ctx = Ctx(FixedClock(at), s, design=Design(), legacy={"kit_battle": lambda spec, side: opened.append((spec, side))})
         return router.dispatch(ctx, Rpc.make(S_CONQUERING, u32=[[N.M.up[name]], list(args)], u64=[[77]], strs=[list(texts)]))
     return send, s, opened
 
@@ -115,7 +115,7 @@ def test_team_rules(game):
     assert errno(out) == 0 and json.loads(out[0].strs[0][0])["team_data"]["1"]["ori_role_uids"] == UIDS[:5]
     assert in_teams(s) == set(UIDS[:9])
     with pytest.raises(Failed):
-        disband(Design(), s, [UIDS[0]], lambda uid, rid: 0)
+        disband(Design(), s, [UIDS[0]])
 
 
 def test_a_sortie_needs_three_teams_and_freezes_them(game):

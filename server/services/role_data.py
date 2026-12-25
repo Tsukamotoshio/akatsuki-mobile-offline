@@ -23,7 +23,7 @@ RoleData 的字段（客户端 RoleData；缺的字段客户端用默认值）�
     [0] 不是 0 客户端就当成装了核心回路。
   avatar：角色有换装（_avatarId）时，同一角色组可用的换装 {换装 id: 衣装等级} = 拥有的角色的换装 ∪ avatar_unlock。
   attr_bonus（潜在力）、luck（运气，训练加）、locked：按实例 uid。faction 恒 0。
-behavior（飞行船船员 / 编队状态）不在这里，由调用方补。
+behavior（在编成、船上做什么）：调用方给 doing（services/airship.behaviors）。
 """
 import json
 
@@ -63,10 +63,9 @@ def instances(state):
     return out
 
 
-def in_teams(state):
-    """在编成里的实例 uid：主编成（複製体占着的 behavior 看不出来）、試練の道、武術大会。不能当素材、解雇。"""
-    trial = [*((state.get("conquering") or {}).get("teams") or {}).values(), *(mode["team"] for mode in ((state.get("arena") or {}).get("modes") or {}).values())]
-    return {*(state.get("deploy_uids") or ()), *(state.get("team_sub_uids") or ()), *(uid for team in trial for uid in team)}
+def behavior(doing):
+    """BehaviorInfo：0 是空闲。"""
+    return {"id": doing, "is_real": bool(doing)}
 
 
 def _upgrade_steps(column):
@@ -164,19 +163,19 @@ class RoleData:
             out["attr_bonus"] = {str(k): int(v) for k, v in bonus.items()}
         return out
 
-    def payload(self, state, extra=None):
-        """roles_data：{同步键: RoleData}。extra(rid, uid, data) 给调用方补字段（behavior 等）。"""
+    def payload(self, state, doing=()):
+        """roles_data：{同步键: RoleData}。doing {uid: RoleBehavior}（services/airship.behaviors）：在编成、船上的。"""
         out, by_uid = {}, {u: r for _, u, r in instances(state)}
         for pid, uid, rid in instances(state):
             data = self.build(state, rid, uid, by_uid)
             if data:
-                if extra:
-                    extra(rid, uid, data)
+                if uid in doing:
+                    data["behavior"] = behavior(doing[uid])
                 out[str(pid)] = data
         return out
 
 
-def sync_role_message(design, state, uids, source=NORMAL, extra=None):
+def sync_role_message(design, state, uids, doing, source=NORMAL):
     """561 SyncRole：只带 uids 这些实例（键和 513 一样：本体 = 角色 id、複製体 = 1e9 + 序号）。都不在了给 None。
     u32 [561, 来源]（RoleCreateType：不是 1 的客户端会弹「获得角色」），strs [RoleSyncData JSON]；
     客户端合并进角色表并刷新面板（513 只发「同步完成」事件，面板不刷新）。返回 (模块哈希, u32, strs)。"""
@@ -186,8 +185,8 @@ def sync_role_message(design, state, uids, source=NORMAL, extra=None):
         if uid in want:
             data = builder.build(state, rid, uid, by_uid)
             if data:
-                if extra:
-                    extra(rid, uid, data)
+                if uid in doing:
+                    data["behavior"] = behavior(doing[uid])
                 roles[str(pid)] = data
     if not roles:
         return None

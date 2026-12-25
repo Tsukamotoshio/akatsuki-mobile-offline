@@ -17,7 +17,7 @@ from ..services.battle import bonus, damage, final, note, passive, start, state,
 from ..services.battle import skill as K
 from ..services.battle.hero import Heroes
 from ..services.battle.status import APPEND, REMOVE, SYNC, TICK, USE
-from ..services.craft import Crafts
+from ..services.craft import Crafts, craft_data
 from ..services.role_data import RoleData
 
 M = MODULES["battle"]
@@ -66,7 +66,7 @@ def prepare(ctx, waves, n, side):
     design, spec, first = ctx.design, {**waves[0], **waves[n]}, len(side["starters"])
     place = start.deployment(side.get("slots"), first + len(side["bench"]), len(spec["roles"]))
     sheet, crafts = Heroes(design), Crafts(design)
-    kits = side.get("kits") or start.kits(design, RoleData(design), ctx.session, side["starters"] + side["bench"], crafts, ctx.legacy["craft_data"]())
+    kits = side.get("kits") or start.kits(design, RoleData(design), ctx.session, side["starters"] + side["bench"], crafts, craft_data(design, ctx.session))
     everyone = start.heroes(design, sheet, kits, side["condition"], spec.get("cp", 0), place, 0, crafts)
     start.support(design, everyone, guild.skills(design, ctx.session.get(guild.KEY)))
     place = start.settle(design, place, spec["roles"], len(everyone))

@@ -27,6 +27,7 @@ import json
 from ..core.context import utf8_chunks
 from ..ids import C_BACKPACK, S_BACKPACK
 from ..services import currency as CUR
+from ..services.airship import behaviors
 from ..services.bag import *                                       # noqa: F401,F403（旧调用方按 backpack.X 用这些名字）
 from ..services.bag import (BC_TYPE, BUY_LIMIT, EMPTY_SLOT, NO_ENOUGH_CURR, NO_MORE_EXTEND, OK, Rules, change_rpcs, count, info_rpc,
                             drop, equipped_slots, exchange, find, grant, info_json, key_iid, sell, sync_json, take, take_slot)
@@ -134,7 +135,7 @@ def register(router):
         ctx.send(C_BACKPACK, u32=[[WEAR_REPLY], [err]], u64=[[rid(rpc)]], strs=[[]])   # 客户端读第一个数当错误码
         if err == OK:                                              # 角色面板「身上那件」靠 561 刷新
             state_after = dict(ctx.session, items=s["items"], equip_items=worn)
-            msg = sync_role_message(ctx.design, state_after, [uid], extra=ctx.legacy.get("role_extra"))
+            msg = sync_role_message(ctx.design, state_after, [uid], behaviors(ctx.session))
             if msg:
                 ctx.send(msg[0], u32=msg[1], strs=msg[2])
 

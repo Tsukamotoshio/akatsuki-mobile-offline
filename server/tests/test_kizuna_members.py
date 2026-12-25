@@ -16,7 +16,8 @@ from server.services import kizuna as K                            # noqa: E402
 from server.services import role_training as T                     # noqa: E402
 from server.services.role_data import RoleData                     # noqa: E402
 from server.services.role_instances import consume                 # noqa: E402
-from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, idle, role, state  # noqa: E402
+from server.tests.ship import aboard                               # noqa: E402
+from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
 
 TABLES = copy.deepcopy(BASE_TABLES)
 for rid, group, rarity in ((501, 5, 5), (601, 6, 4), (602, 6, 4), (701, 7, 4), (801, 8, 4)):
@@ -41,7 +42,7 @@ def setup(**extra):
 
 
 def put(s, owner, members, **kw):
-    return K.set_members(Design(), s, U[owner], [U[m] for m in members], kw.get("behavior", idle), kw.get("attrs", lambda uid, rid: ATTRS))
+    return K.set_members(Design(), s, U[owner], [U[m] for m in members], kw.get("attrs", lambda uid, rid: ATTRS))
 
 
 def test_set_members_stores_scores_and_groups_and_replaces_the_old_ones():
@@ -57,13 +58,13 @@ def test_set_members_stores_scores_and_groups_and_replaces_the_old_ones():
 
 
 def test_set_members_refusals_change_nothing():
-    base = setup(deploy_uids=[U[602]], kizuna={U[701]: {"members": [U[601]], "scores": [1]}})
+    base = setup(deploy=[602], deploy_uids=[U[602]], kizuna={U[701]: {"members": [U[601]], "scores": [1]}})
     cases = [(501, [601, 601]), (501, [501]), (501, ["x"]), (501, [602]), (501, [701]), (501, [801]), (801, [601]),
              (601, [602, 501])]                                                    # 在编成里、自己带着成员、非常规、同角色组 / 超过位数
     for owner, members in cases:
         s = copy.deepcopy(base)
         with pytest.raises(T.Failed):
-            K.set_members(Design(), s, U.get(owner, owner), [U.get(m, m) for m in members], idle, lambda uid, rid: ATTRS)
+            K.set_members(Design(), s, U.get(owner, owner), [U.get(m, m) for m in members], lambda uid, rid: ATTRS)
         assert s == base
     with pytest.raises(T.Failed):
         put(copy.deepcopy(base), 501, [701], attrs=lambda uid, rid: None)
@@ -84,7 +85,7 @@ def test_blocked_roles_cannot_be_training_materials():
     s = setup()
     put(s, 501, [601])
     with pytest.raises(T.Failed, match="羁绊"):
-        T.train(Design(), s, U[701], [U[601]], idle, {}, __import__("random"))
+        T.train(Design(), s, U[701], [U[601]], {}, __import__("random"))
 
 
 def call(session, texts, cmd=N.MODIFY_KIZUNA):

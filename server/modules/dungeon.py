@@ -27,7 +27,9 @@ from ..services.rewards import Rewards
 from ..services import energy as EN
 from ..services import event_dungeon as ED
 from ..services import resume as RS
+from ..services import team as TM
 from ..services.battle import start as BS
+from ..services.craft import craft_data
 
 M = MODULES["dungeon"]
 SAVE_KEYS = (DG.RUN, DL.WATER, *DR.KEYS)
@@ -102,7 +104,7 @@ def register(router, rng=None):
     @router.route(S_DUNGEON, M.up["TEAM_ORDER_MODIFY"])
     def reorder(ctx, rpc):
         """地城里改编成，只管这一局。客户端按应答里的下标换人，不回会一直转圈，所以对不上的回原来的顺序。"""
-        order, work, main = _ints(rpc), ctx.work((DG.RUN,)), json.loads(ctx.legacy["team"]())
+        order, work, main = _ints(rpc), ctx.work((DG.RUN,)), TM.main_uids(ctx.session)
         if work.get(DG.RUN) and DG.reorder(work, main, order):
             ctx.put_work(work)
             log.info("地城里改编成：%s", work[DG.RUN]["team"])
@@ -117,7 +119,7 @@ def register(router, rng=None):
         run, out = ctx.session.get(DG.RUN), []
         if RS.in_dungeon(run) and not ctx.session.get("in_battle"):
             sid, ((caster, *_), targets) = _ints(rpc)[0], json.loads(rpc.strs[0][0])
-            out, now = DH.cast(ctx.design, ctx.session, ctx.legacy["team_members"](run), ctx.legacy["craft_data"](), ctx.legacy["team_condition"](), sid, caster, targets)
+            out, now = DH.cast(ctx.design, ctx.session, DG.members(ctx.session, run), craft_data(ctx.design, ctx.session), ctx.legacy["team_condition"](), sid, caster, targets)
             if out:
                 ctx.put(BS.CONDITION, now)
             log.info("地城里放回复アーツ %s：%s", sid, out or "放不出来")

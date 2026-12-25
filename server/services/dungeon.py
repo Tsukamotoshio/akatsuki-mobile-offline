@@ -42,6 +42,8 @@ import os
 from . import bag as B
 from . import energy as EN
 from . import event_dungeon as ED
+from . import team as TM
+from .role_data import instances
 
 FLOORS_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data", "dungeon_floors.json")
 RUN = "dungeon_run"
@@ -129,9 +131,15 @@ def team_json(design, run, team):
 
 
 def team_uids(run, main):
-    """这一局的先发、替补 [[uid…], [uid…]]：地城里换过人的看 run["team"]，没换过就是主编成 main。空位去掉。"""
+    """这一局的先发、替补 [[uid…], [uid…]]：地城里换过人的看 run["team"]，没换过就是主编成 main。"""
     team = (run or {}).get("team")
-    return [team[:STARTERS], team[STARTERS:]] if team else [[uid for uid in row if uid] for row in main[:2]]
+    return [team[:STARTERS], team[STARTERS:]] if team else main
+
+
+def members(s, run=None):
+    """[(角色, uid)] 先发、替补各一排：run 这一局的；不给就是主编成。"""
+    rid_of = {uid: rid for _, uid, rid in instances(s)}
+    return [[(rid_of[uid], uid) for uid in row if uid in rid_of] for row in team_uids(run, TM.main_uids(s))]
 
 
 def reorder(s, main, order):

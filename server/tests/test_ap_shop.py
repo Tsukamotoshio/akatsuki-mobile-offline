@@ -117,7 +117,6 @@ def call(session, cmd, ints=(), at=NOW):
     N.register(router)
     providers = TS.Legacy().providers()
     log = Counted()
-    providers.update(roles_teams=lambda saved: saved, roles_sync=lambda teams: [])
     ctx = Ctx(FixedClock(at), session, design=Design(), legacy=providers, events=log)
     out = router.dispatch(ctx, Rpc.make(S_SHOP, u32=[[cmd], list(ints)], strs=[[]]))
     return out, log

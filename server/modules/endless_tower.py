@@ -17,6 +17,7 @@ from ..services import endless_tower as ET
 from ..services import energy as EN
 from ..services import quest as QS
 from ..services import role_data as RD
+from ..services import team as TM
 from ..services.rewards import Rewards
 
 M = MODULES["endless_tower"]
@@ -49,7 +50,7 @@ def _ints(rpc):
 
 
 def _default(ctx):
-    return ET.default_team(ctx.legacy["team"](), ctx.legacy["deployment"]())
+    return ET.default_team(TM.main_uids(ctx.session), TM.slots(ctx.session))
 
 
 def _owned(ctx):

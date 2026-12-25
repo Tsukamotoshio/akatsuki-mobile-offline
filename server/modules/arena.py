@@ -25,7 +25,7 @@ from ..services import energy as EN
 from ..services import mail, rival
 from ..services.battle import start as BS
 from ..services.battle.hero import Heroes
-from ..services.craft import Crafts
+from ..services.craft import Crafts, craft_data
 from ..services.role_data import RoleData
 
 M = MODULES["arena"]
@@ -56,7 +56,7 @@ class Hall:
 
     def kits(self, members=None):
         team = AR.members(self.ctx.session, self.st) if members is None else members
-        return BS.kits(self.design, RoleData(self.design), self.ctx.session, team, self.crafts, self.ctx.legacy["craft_data"]()) if team else []
+        return BS.kits(self.design, RoleData(self.design), self.ctx.session, team, self.crafts, craft_data(self.design, self.ctx.session)) if team else []
 
     def scored(self, kits):
         return [(rival.score(self.sheet, kit), kit["role"]) for kit in kits]

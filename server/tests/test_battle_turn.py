@@ -670,7 +670,8 @@ def test_bridge_builds_units_from_the_mobile_tables_and_skips_unknown_roles(monk
     monkeypatch.setattr(LB.LegacyConn, "design", SimpleNamespace(row=lambda name, rid: row if rid == 80219 else None), raising=False)
     conn.state = {"roles_owned": [80219, 5]}
     monkeypatch.setattr(LB, "RoleData", lambda design: None)
-    monkeypatch.setattr(LB, "Crafts", lambda design: SimpleNamespace(book=lambda state, rows: {str(r["_craftGroup"]): {"crafts": [7]} for r in rows}))
+    monkeypatch.setattr(LB, "Crafts", lambda design: None)
+    monkeypatch.setattr(LB, "craft_data", lambda design, state: {"80201": {"crafts": [7]}})
     monkeypatch.setattr(LB.BS, "kits", lambda design, builder, state, members, crafts, book: [{"role": {"id": rid, "uid": uid}, "book": book} for rid, uid in members])
     assert conn.battle_roles([(80219, "a"), (5, "b")]) == [{"id": 80219, "uid": "a", "crafts": [7]}]
     assert conn._member_attrs("b", 5) is None
@@ -806,12 +807,13 @@ def test_the_session_opens_the_battle_with_what_the_source_and_the_enemy_group_s
     monkeypatch.setattr(BS, "support", lambda design, units, skills: aided.append((units, skills)))
     for name in ("RoleData", "Heroes", "Crafts"):
         monkeypatch.setattr(module, name, lambda design: None)
+    monkeypatch.setattr(module, "craft_data", lambda design, s: {})
     monkeypatch.setattr(module.note, "read", lambda design, sid: ())
     events, sent, state, aided = Events(), [], {"guild": 501}, []
     module.subscribe(events)
     s = Session.__new__(Session)
     s._clock, s._store, s._design, s._events, s.send = None, None, Table(), events, sent.append
-    s.legacy = SimpleNamespace(state=state, providers=lambda: {"craft_data": dict})
+    s.legacy = SimpleNamespace(state=state, providers=dict)
     spec = {"roles": [u["role"] for u in foes], "uids": [u["uid"] for u in foes], "lv": 1, "group": 3, "scene": 9, "cp": 40, "deployment": 2, "trigger_id": 77}
     side = {"starters": [(1, u["uid"]) for u in ours], "bench": [], "condition": {}, "slots": None}
     monkeypatch.setattr(BS, "deployment", lambda *args: world.fight["place"])
@@ -825,7 +827,7 @@ def test_the_session_opens_the_battle_with_what_the_source_and_the_enemy_group_s
     assert (fight["info"]["now_wave"], fight["info"]["max_wave"], fight["info"]["has_next"], fight["info"]["continue"]) == (1, 2, True, False)
     assert {u["side"] for u in fight["units"].values() if any(t.get("key") == "rule-0-0" for t in u["triggers"])} == {S.PLAYER}
     fight["again"], fight["sepith"] = 2, 4
-    ctx = Ctx(None, state, design=Table(), legacy={"craft_data": dict})
+    ctx = Ctx(None, state, design=Table())
     module.follow(ctx, fight)
     fight = ctx.state(module.FIGHT)
     assert (fight["info"]["now_wave"], fight["info"]["has_next"], fight["info"]["continue"], fight["info"]["mob_group_id"]) == (2, False, False, 2)

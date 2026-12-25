@@ -19,6 +19,7 @@ from ..services import expedition as EX
 from ..services import mail
 from ..services.airship_session import commit, dumps, push_behavior, ship_of
 from ..services.role_data import RoleData, instances
+from ..services.role_sync import push as push_roles
 from ..services.role_training import gain_xp
 
 M = MODULES["expedition"]
@@ -73,8 +74,7 @@ def register(router):
         task, builder, owned = got["task"], RoleData(ctx.design), {uid: rid for _, uid, rid in instances(work)}
         levels = [(owned[uid], *gain_xp(ctx.design, builder, work, uid, owned[uid], got["exp"])) for uid in task["members"] if uid in owned]
         commit(ctx, work, ship)
-        ctx.defer(lambda: ctx.legacy["roles_sync"](None))
-        ctx.defer(ctx.legacy["level_messages"])
+        push_roles(ctx, orbments=False)
         ctx.emit("count", what={"expedition_clear": 1, "level_up": sum(new - old for _, old, new in levels)})
         items = [x for pair in got["fixed"] + got["drops"] for x in pair]
         return [task["eid"], task["level"], task["luck"], task["rate"], got["exp"], int(got["great"]), *items], [str(args[0])], task["members"]

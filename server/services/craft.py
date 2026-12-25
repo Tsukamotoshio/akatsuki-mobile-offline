@@ -17,6 +17,8 @@
   - 水蓝咪西（标志 4）：这个角色有还没开启、稀有度够了的指挥战技就必定开启；没有（已经开了或这个角色没有指挥战技）
     就 30% 概率随机一个战技 +1 级。
 """
+from .role_data import owned_roles
+
 CATALYST_CRAFT, CATALYST_AURA = 2, 4
 COND_RARITY, COND_AURA, COND_AVATAR, COND_EQUIPMENT = 1, 3, 4, 5
 AURA_CRAFT_CHANCE = 0.3
@@ -133,3 +135,9 @@ class Crafts:
             swap[key] = nxt
             done.append(("upgrade", current, nxt))
         return done
+
+
+def craft_data(design, s):
+    """拥有的角色的战技列表。"""
+    rows = (design.row("role", int(rid)) for rid in owned_roles(s))
+    return Crafts(design).book(s, [row for row in rows if row])

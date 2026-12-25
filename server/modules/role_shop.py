@@ -19,6 +19,7 @@ from ..ids import C_BACKPACK, C_ROLE_SHOP, S_ROLE_SHOP
 from ..services import achievement_count as AN
 from ..services import bag as B
 from ..services.role_instances import add_dupes, full_message, grant, slots_left
+from ..services.role_sync import push as push_roles
 from ..services.role_training import Failed
 
 log = logging.getLogger(__name__)
@@ -101,14 +102,10 @@ def register(router):
             return ctx.send(C_ROLE_SHOP, u32=[[ERROR], [ERR_FAILED]], strs=[[""]])
         for key, value in work.items():
             ctx.put(key, value)
-        ctx.put("_orbment_dirty", True)
-        teams = ctx.legacy["roles_teams"](ctx.state("teams"))
-        ctx.put("teams", teams)
         if result["changes"]:
             u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
             ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
-        ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
-        ctx.defer(ctx.legacy["level_messages"])
+        push_roles(ctx)
         ctx.send(C_ROLE_SHOP, u32=[[EXCHANGE_REPLY], [role_id]], strs=[[""]])
         ctx.emit("count", what={"named": times, "named_mishi": times * (role_id in AN.mishi(ctx.design))})
 

@@ -7,10 +7,10 @@ from . import bag as B
 from . import currency as CUR
 from . import kizuna
 from .battle.hero import Heroes
-from .role_data import RoleData, instances
+from .role_data import RoleData, behavior, instances
+from .role_sync import push
 
 CHANGE_BEHAVIOR = 564
-TEAM = (2, 3)                                                      # RoleBehavior：先发、替补
 SCORE = {"hp": 2, "str": 6, "def": 7, "ats": 8, "adf": 9, "spd": 10}
 
 
@@ -33,7 +33,7 @@ def crew_of(design, session):
 
 
 def ship_of(ctx, s):
-    return AS.Ship(ctx.design, s, crew_of(ctx.design, ctx.session), ctx.clock.now().timestamp(), lambda uid, rid: ctx.legacy["behavior"](uid, rid) in TEAM)
+    return AS.Ship(ctx.design, s, crew_of(ctx.design, ctx.session), ctx.clock.now().timestamp())
 
 
 def limits(design, session):
@@ -65,7 +65,7 @@ def commit(ctx, work, ship):
         u32, u64, strs = B.info_rpc(work, equipped)
         ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
     if work[AS.BONUS_KEY]["crew"] != before.get("crew", 0):    # 抽卡按钮按客户端记的角色栏上限拦，上限只随角色同步下发
-        ctx.defer(lambda: ctx.legacy["roles_sync"](None))
+        push(ctx, orbments=False, levels=False)
     for update in ship.updates:
         index, u32, s32, strs = CUR.update_rpc(update)
         ctx.send(index, u32=u32, s32=s32, strs=strs)
@@ -74,9 +74,8 @@ def commit(ctx, work, ship):
 
 
 def push_behavior(ctx, ship, uids):
-    """这些角色在船上做什么变了：推 Role 564 [角色同步键] + [BehaviorInfo]。"""
-    pids = {uid: pid for pid, uid, _ in instances(ctx.session)}
+    """这些角色在做什么（编成、船上）变了：推 Role 564 [角色同步键] + [BehaviorInfo]。"""
+    pids, doing = {uid: pid for pid, uid, _ in instances(ctx.session)}, AS.behaviors(ship.s)
     for uid in uids:
         if uid in pids:
-            doing = AS.work_of(ship.st, uid)
-            ctx.send(C_ROLE, u32=[[CHANGE_BEHAVIOR], [pids[uid]]], strs=[[dumps({"id": doing, "is_real": bool(doing)})]])
+            ctx.send(C_ROLE, u32=[[CHANGE_BEHAVIOR], [pids[uid]]], strs=[[dumps(behavior(doing.get(uid, 0)))]])

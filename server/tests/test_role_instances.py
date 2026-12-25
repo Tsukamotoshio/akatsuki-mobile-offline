@@ -7,8 +7,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.ids import C_GENERAL, C_ROLE                            # noqa: E402
-from server.modules import role as N                               # noqa: E402
-from server.services.role_data import DUPE_PID_BASE, instances    # noqa: E402
+from server.services import role_instances as N                    # noqa: E402
+from server.services.role_data import DUPE_PID_BASE, ITEM_DROP, SYNC_ROLE, instances, sync_role_message    # noqa: E402
 from server.tests.test_role_data import design                      # noqa: E402
 
 
@@ -95,19 +95,18 @@ def test_consume_starter_when_roles_owned_is_missing():
     assert not N.consume({}, 302, "role-local-302")                                            # 没有的角色
 
 
-def test_update_message_keys_instances_like_the_full_sync():
+def test_single_role_update_keys_instances_like_the_full_sync():
     s = {"roles_owned": [201, 302], "role_dupes": {"201": ["role-local-201#1"]}}
-    index, u32, strs = N.update_message(design(), s, ["role-local-201#1", "role-local-302", "gone"], N.ITEM_DROP,
-                                        lambda rid, uid, d: d.update(behavior={"id": 0}))
+    index, u32, strs = sync_role_message(design(), s, ["role-local-201#1", "role-local-302", "gone"], {"role-local-302": 3}, ITEM_DROP)
     roles = json.loads(strs[0][0])["roles_data"]
-    assert index == C_ROLE and u32 == [[N.SYNC_ROLE], [N.ITEM_DROP]]
+    assert index == C_ROLE and u32 == [[SYNC_ROLE], [ITEM_DROP]]
     assert set(roles) == {str(DUPE_PID_BASE), "302"} and roles[str(DUPE_PID_BASE)]["uid"] == "role-local-201#1"
-    assert roles["302"]["behavior"] == {"id": 0}
-    assert N.update_message(design(), s, ["gone"]) is None
+    assert roles["302"]["behavior"] == {"id": 3, "is_real": True}
+    assert sync_role_message(design(), s, ["gone"], {}) is None
 
 
 def test_full_message_is_the_show_msg_push():
-    assert N.full_message() == (C_GENERAL, [[N.SHOW_MSG], [N.ROLE_FULL_TEXT]], [[]])
+    assert N.full_message() == (C_GENERAL, [[530], [83]], [[]])
 
 
 def test_bridge_grant_role_rejects_when_full_and_runs_legacy_hooks_on_new():

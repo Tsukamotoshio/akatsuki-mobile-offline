@@ -12,9 +12,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from server.core.clock import JST, FixedClock, business_day         # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_CURRENCY, C_GACHA, C_GENERAL, S_GACHA  # noqa: E402
+from server.ids import C_CURRENCY, C_GACHA, C_ROLE, C_GENERAL, S_GACHA  # noqa: E402
 from server.modules import gacha as N                              # noqa: E402
-from server.modules import role as R                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import gacha_draw as GD                       # noqa: E402
 from server.tests import test_shop as TS                           # noqa: E402
@@ -247,8 +246,7 @@ def call(session, ints, at=NOW):
     N.register(router)
     providers = TS.Legacy().providers()
     log = Counted()
-    providers.update(roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY),
-                     roles_sync=lambda teams: [(C_GENERAL, [[777], []], [["roles"]])], gacha_drawn=lambda: log.append("drawn"))
+    providers.update(gacha_drawn=lambda: log.append("drawn"))
     ctx = Ctx(FixedClock(at), session, design=D, legacy=providers, events=log)
     return router.dispatch(ctx, Rpc.make(S_GACHA, u32=[[1], list(ints)])), log
 
@@ -257,7 +255,7 @@ def test_route_syncs_roles_before_the_reply_and_replies_in_the_client_shape():
     s = setup()
     out, log = call(s, [21, 2, 0, 0, 0, 0])
     order = [(r.index, r.u32[0][0]) for r in out]
-    assert order.index((C_CURRENCY, 513)) < order.index((C_GENERAL, 777)) < order.index((C_GACHA, 2))
+    assert order.index((C_CURRENCY, 513)) < order.index((C_ROLE, 513)) < order.index((C_GACHA, 2))
     reply = out[order.index((C_GACHA, 2))]
     assert reply.u32[0] == (2,) and reply.u32[1][:2] == (0, 0) and len(reply.u32[1]) == 12 and len(json.loads(reply.strs[0][0])) == 10
     assert log[0]["gacha"] == 10 and log[1:] == ["drawn"] and s["gacha_draws"] == {"21": 10}
@@ -301,15 +299,13 @@ def test_routes_for_daily_price_last_one_reset_and_new_day():
 
     def go(session, cmd, box_id):
         providers = TS.Legacy().providers()
-        providers.update(roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY), roles_got=lambda rids: None,
-                         roles_sync=lambda teams: [(C_GENERAL, [[777], []], [["roles"]])])
         return router.dispatch(Ctx(FixedClock(NOW), session, design=D, legacy=providers), Rpc.make(S_GACHA, u32=[[cmd], [box_id]]))
     t = setup()
     assert go(t, 7, 26)[0].u32 == ((8,), (0, 8, 26))                                     # 还没抽空
     draw(t, 26, 1, 3)
     out = go(t, 7, 26)
     order = [(r.index, r.u32[0][0]) for r in out]
-    assert order.index((C_GENERAL, 777)) < order.index((C_GACHA, 8)) and out[-1].u32 == ((8,), (0, 0, 951)) and out[-1].strs == (('["role-local-951"]',),) and 951 in t["roles_owned"]
+    assert order.index((C_ROLE, 513)) < order.index((C_GACHA, 8)) and out[-1].u32 == ((8,), (0, 0, 951)) and out[-1].strs == (('["role-local-951"]',),) and 951 in t["roles_owned"]
     assert go(t, 7, 26)[0].u32 == ((8,), (0, 1, 26))                                     # 领过的池已经不开
     u = setup()
     draw(u, 27, 1, 2)

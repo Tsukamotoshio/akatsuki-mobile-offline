@@ -8,7 +8,6 @@ LegacyConn 继承旧的 Conn，但不开线程、不碰 socket：
 
 登录由会话层做（读档、登录时间），旧实现登录后的存档回填和自愈经 after_login 照做。
 """
-import json
 import logging
 import os
 import sys
@@ -29,18 +28,20 @@ from .core.clock import SystemClock                                    # noqa: E
 from .services import achievement_count as AN                         # noqa: E402
 from .services import notification as NT                              # noqa: E402
 from .services import level as LV                                      # noqa: E402
-from .services.craft import Crafts                                    # noqa: E402
+from .services.craft import Crafts, craft_data                        # noqa: E402
 from .services import cities as CT                                    # noqa: E402
 from .services import dungeon as DG                                   # noqa: E402
 from .services import dungeon_battle as DB                             # noqa: E402
 from .services import quest as QUEST                                  # noqa: E402
 from .services import resume as RS                                    # noqa: E402
-from .services.role_data import RoleData, instances, owned_roles      # noqa: E402
+from .services import role_instances as RI                            # noqa: E402
+from .services import role_sync as RSY                               # noqa: E402
+from .services.airship import behaviors                              # noqa: E402
+from .services.role_data import ITEM_DROP, NORMAL, RoleData, instances, sync_role_message   # noqa: E402
 from .services import tutorial as TU                                  # noqa: E402
 from .services.battle import start as BS                              # noqa: E402
 from .services.battle.hero import Heroes                              # noqa: E402
 from .services.battle import state as ST                              # noqa: E402
-from .modules import role as role_module                              # noqa: E402
 
 log = logging.getLogger(__name__)
 # 会话状态锁（离线只有一个玩家，一把就够）：请求处理（会话层）、旧代码的定时器回调、GM 命令排队执行，
@@ -780,7 +781,7 @@ def install_orbment(design):
 
 
 def install_role(design):
-    """角色由新模块管（modules/role.py）：
+    """角色由新服务管（services/role_sync、role_instances）：
     - 同步：旧代码发角色、觉醒之后会自己重推一遍（handlers.push_role_sync，二十多处调用），换成用同一个函数拼、直接发出去；
     - 单个角色的刷新 561（push_role_update / push_role_update_uid / push_role_got）也由新模块拼；
     - 角色实例的增减（player_data 的 grant_role / add_role_dupe / consume_role_instance）和栏位满的提示换成新实现。
@@ -791,7 +792,7 @@ def install_role(design):
     import handlers as H
     import player_data as PD
     import quests as Q
-    from .modules import role
+    from .ids import C_BACKPACK
     from .net.frame import MSG_RPC
     from .net.rpc import Rpc, encode_rpcs
 
@@ -799,28 +800,28 @@ def install_role(design):
         conn.out([(MSG_RPC, encode_rpcs([Rpc.make(index, u32=u32, strs=strs)])) for index, u32, strs in msgs])
 
     def push(conn):
-        teams, msgs = role.sync_messages(design, conn.state, conn.providers())
-        if teams != conn.state.get("teams"):
-            conn.state["teams"] = teams
+        bag = RSY.fit(design, conn.state)
+        if bag:
+            conn.out([(MSG_RPC, encode_rpcs([Rpc.make(C_BACKPACK, **bag)]))])
             Q.persist(conn)
-        send(conn, msgs)
+        send(conn, RSY.messages(design, conn.state, bool(bag)))
 
-    def push_update(conn, uids, source=role.NORMAL):
-        msg = role.update_message(design, conn.state, uids, source, getattr(conn, "_role_extra", None))
+    def push_update(conn, uids, source=NORMAL):
+        msg = sync_role_message(design, conn.state, uids, behaviors(conn.state), source)
         if msg:
             send(conn, [msg])
         return msg is not None
 
     def notify_full(conn):
-        send(conn, [role.full_message()])
+        send(conn, [RI.full_message()])
 
     def grant_role(conn, role_id, join_team=False, push_level=True):
         rid = int(role_id)
-        result = role.grant(conn.state, rid, story=join_team)
-        if result == role.FULL:
-            log.warning("角色栏已满（%d），不发角色 %d", role.capacity(conn.state), rid)
+        result = RI.grant(conn.state, rid, story=join_team)
+        if result == RI.FULL:
+            log.warning("角色栏已满（%d），不发角色 %d", RI.capacity(conn.state), rid)
             PD.notify_role_full(conn)
-        if result != role.NEW:
+        if result != RI.NEW:
             return False
         if push_level:                               # 新角色要有等级实体，否则点训练面板客户端抛 LevelException
             try:
@@ -832,12 +833,12 @@ def install_role(design):
     H.push_role_sync = push
     H.push_role_update = lambda conn, rids: push_update(conn, [PD.base_uid_of(conn, int(r)) for r in rids])
     H.push_role_update_uid = lambda conn, uid: push_update(conn, [str(uid)])
-    H.push_role_got = lambda conn, rids: push_update(conn, [PD.base_uid_of(conn, int(r)) for r in rids], role.ITEM_DROP)
+    H.push_role_got = lambda conn, rids: push_update(conn, [PD.base_uid_of(conn, int(r)) for r in rids], ITEM_DROP)
     PD.grant_role = grant_role
-    PD.add_role_dupe = lambda conn, rid, count=1, uid=None: role.add_dupes(conn.state, int(rid), count, uid)
-    PD.consume_role_instance = lambda conn, rid, uid: role.consume(conn.state, int(rid), str(uid or ""))
+    PD.add_role_dupe = lambda conn, rid, count=1, uid=None: RI.add_dupes(conn.state, int(rid), count, uid)
+    PD.consume_role_instance = lambda conn, rid, uid: RI.consume(conn.state, int(rid), str(uid or ""))
     PD.notify_role_full = notify_full
-    PD.role_capacity = lambda conn: role.capacity(conn.state)
+    PD.role_capacity = lambda conn: RI.capacity(conn.state)
     airship.OLD_SAVE_RANK = 0                        # 新旧代码谁先建飞行船数据都一样
 
 
@@ -877,31 +878,11 @@ class LegacyConn(GS.Conn):
         import player_data as PD
         state = self.state
 
-        def capacity():
-            # 客户端 MaxNumber = additional_number + max_number，MaxCapacity = additional_number + 200
-            H._ensure_role_fit(self)                 # 旧档一次性迁移：栏位垫到装得下现有角色
-            return role_module.capacity(state) - H._ROLE_CLIENT_ADDITIONAL, H._ROLE_CLIENT_ADDITIONAL
-
         return {
-            "role_extra": self._role_extra,
-            "craft_data": self.craft_book,
-            "capacity": capacity,
-            "deployment": lambda: PD.deploy_slots(self),
-            "team": lambda: PD.team_order_json(self),
-            "save_team": self._save_team,
-            "save_deployment": self._save_deployment,
-            "off_ship": self._off_ship,
-            "orbment_resync": self._orbment_resync,
-            "fit_quartz": self._fit_quartz,
-            "behavior": self._behavior,
-            "level_messages": self._level_messages,
-            "roles_teams": lambda saved: role_module.load_teams(saved, PD.team_order_json(self), PD.deploy_slots(self)),
-            "roles_sync": lambda teams: role_module.sync_messages(self.design, state, self.providers(), teams)[1],
             "gacha_drawn": self._gacha_drawn,
             "achv_claimed": self._achv_claimed,
             "member_attrs": self._member_attrs,
             "team_roles": self._team_roles,
-            "team_members": self.team_members,
             "dungeon_mirror": self._dungeon_mirror,
             "dungeon_battle": lambda uid, spec: FIN.open_dungeon(self, uid, spec),
             "battle_over": lambda battle: FIN.over(self, battle),
@@ -1069,17 +1050,6 @@ class LegacyConn(GS.Conn):
         elif quest and not Q.done(self, quest):
             Q.complete(self, quest)
 
-    def _behavior(self, uid, rid):
-        """角色实例现在的 RoleBehavior id（0 = 空闲；编成 2 / 3、舱室 11、生产 12、遠征 15）。"""
-        import airship as AS
-        import player_data as PD
-        is_dupe = PD.uid_index(self).get(uid, (rid, "#" in uid))[1]          # 按「是不是本体那一行」，uid 里有 # 的可能是抽卡首只
-        info = AS.behavior_info(self, uid, rid, is_dupe)
-        return int(info["id"]) if info else 0
-
-    def _level_messages(self):
-        return LV.messages(self.design, self.state)
-
     def _member_attrs(self, uid, rid):
         """羁绊战力分要的最终能力值（客户端的算法，取整）：{"hp", "str", "ats", "def", "adf", "spd"}；算不出给 None。"""
         kits = self._kits([(rid, uid)])
@@ -1090,7 +1060,7 @@ class LegacyConn(GS.Conn):
 
     def _team_roles(self, run=None):
         """run 这一局（不给就是主编成）的战斗用 RoleData 原型：[[先发], [替补]]，空位和认不出的 uid 跳过。"""
-        return [self.battle_roles(row) for row in self.team_members(run)]
+        return [self.battle_roles(row) for row in DG.members(self.state, run)]
 
     def battle_roles(self, members):
         """[(角色, uid)] → 客户端直接拿来当战斗单位的 RoleData（带战技），按手游的表拼：旧实现的 battle_role_def 读 PC 版的角色表，没有★7、★8。"""
@@ -1099,19 +1069,7 @@ class LegacyConn(GS.Conn):
     def _kits(self, members):
         """[(角色, uid)] → 战斗单位的原料（BS.kits）；认不出的角色跳过。"""
         known = [m for m in members if self.design.row("role", m[0])]
-        return BS.kits(self.design, RoleData(self.design), self.state, known, Crafts(self.design), self.craft_book())
-
-    def craft_book(self):
-        """拥有的角色的战技列表（craft_data）。"""
-        rows = (self.design.row("role", int(rid)) for rid in owned_roles(self.state))
-        return Crafts(self.design).book(self.state, [row for row in rows if row])
-
-    def team_members(self, run=None):
-        """[(角色, uid)] 先发、替补各一排：run 这一局的，地城里可能换过人；不给就是主编成。"""
-        import player_data as PD
-        rid_of = {uid: rid for _, uid, rid in instances(self.state)}
-        rows = DG.team_uids(run, json.loads(PD.team_order_json(self)))
-        return [[(rid_of[uid], uid) for uid in row if uid in rid_of] for row in rows]
+        return BS.kits(self.design, RoleData(self.design), self.state, known, Crafts(self.design), craft_data(self.design, self.state))
 
     # 旧实现读的地城状态（战斗、物品进リュック都看它）。新的进出（modules/dungeon）每次变化都经 dungeon_mirror 同步过来。
     # 清理的键和旧实现离本（dungeon.push_exit）清的一致，另加 dungeon_section、dungeon_loot
@@ -1305,7 +1263,7 @@ class LegacyConn(GS.Conn):
 
     def team_power(self):
         """总战力，和客户端显示的一样：每人 (HP×4 + STR×10 + ATS×10 + DEF×5 + ADF×5) × SPD ÷ 200，最高的一个 + 其余的一成。只看主编成的先发。"""
-        team = [self._member_attrs(uid, rid) for rid, uid in self.team_members()[0]]
+        team = [self._member_attrs(uid, rid) for rid, uid in DG.members(self.state)[0]]
         scores = [(a["hp"] * 4 + (a["str"] + a["ats"]) * 10 + (a["def"] + a["adf"]) * 5) * a["spd"] // 200 for a in team if a]
         return max(scores) + (sum(scores) - max(scores)) // 10 if scores else 0
 
@@ -1313,112 +1271,6 @@ class LegacyConn(GS.Conn):
         import quests as Q
         self.count({"mira_spent": amount})
         Q.persist(self)
-
-    def _ship_changed(self):
-        """旧代码让船员下船之后重算飞行船给的上限，变了就推背包容量和角色同步。"""
-        import handlers as H
-        from .ids import C_BACKPACK
-        from .net.frame import MSG_RPC
-        from .net.rpc import Rpc, encode_rpcs
-        from .services import bag
-        from .services.airship_session import limits
-        bonus, before = limits(self.design, self.state), self.state.get("ship_bonus") or {}
-        if not bonus or bonus == before:
-            return
-        self.state["ship_bonus"] = bonus
-        u32, u64, strs = bag.info_rpc(self.state, bag.equipped_slots(self.state.get("orbments")))
-        self.out([(MSG_RPC, encode_rpcs([Rpc.make(C_BACKPACK, u32=u32, u64=u64, strs=strs)]))])
-        if bonus["crew"] != before.get("crew", 0):
-            H.push_role_sync(self)
-
-    def _role_extra(self, rid, uid, data):
-        """新模块拼好的 RoleData 上补旧实现管的字段：behavior（飞行船船员 / 编队状态），
-        计算器「发送测试阵容」打开时的覆盖（等级、属性、满级战技；只改这次下发的数据）。"""
-        import airship as AS
-        import player_data as PD
-        try:
-            behavior = AS.behavior_info(self, uid, rid, "#" in uid)
-        except Exception:
-            log.exception("角色状态（behavior）拼不出来：%s", uid)
-            behavior = None
-        if behavior:
-            data["behavior"] = behavior
-        lineup = self.state.get("test_lineup") or {}
-        if lineup.get("active") and str(rid) in (lineup.get("members") or {}):
-            old = PD.role_def(rid, self, uid) or {}
-            data.update({k: old[k] for k in ("level", "resume", "attribute", "crafts") if k in old})
-
-    def _save_deployment(self, slots):
-        """旧实现那一份阵形（战斗按它站位）。"""
-        import player_data as PD
-        import quests as Q
-        if PD.save_deployment(self, slots):
-            Q.persist(self)
-
-    def _off_ship(self, uids):
-        """飞行船船员下船（编成时把船员拖进队伍）。遠征中的不撤。"""
-        import airship as AS
-        import quests as Q
-        busy = [u for u in uids if AS.is_expedition_member(self, u)]
-        if busy:
-            log.warning("遠征中的角色不能下船：%s", ", ".join(busy))
-        drop = [u for u in uids if u not in busy]
-        if drop:
-            AS.drop_crew(self, drop)
-            self._ship_changed()
-            Q.persist(self)
-            log.info("船员下船：%s", ", ".join(drop))
-
-    def _fit_quartz(self):
-        """给新角色装上自带的石英，推背包变化。"""
-        import quests as Q
-        from .ids import C_BACKPACK
-        from .net.frame import MSG_RPC
-        from .net.rpc import Rpc, encode_rpcs
-        from .services import bag
-        from .services.orbment import Orbments
-        try:
-            slots = Orbments(self.design).fit_defaults(self.state, bag.Rules(self.design))
-        except Exception:
-            log.exception("自带石英装不上")
-            return
-        if not slots:
-            return
-        self.state["_orbment_dirty"] = True
-        equipped = bag.equipped_slots(self.state["orbments"])
-        u32, u64, strs = bag.change_rpcs(self.state, bag.slot_changes(self.state, slots, equipped), equipped)
-        self.out([(MSG_RPC, encode_rpcs([Rpc.make(C_BACKPACK, u32=u32, u64=u64, strs=strs)]))])
-        Q.persist(self)
-
-    def _orbment_resync(self):
-        """角色有增减后要补发的导力器同步；没有就 None。拼不出来只记日志，不连累角色同步（旧处理器也是这样）。"""
-        import handlers as H
-        if not self.state.pop("_orbment_dirty", False):
-            return None
-        try:
-            return H._orbment_payload(self)
-        except Exception:
-            log.exception("角色变化后补发导力器同步失败")
-            return None
-
-    def _save_team(self, raw):
-        """把一套编成交给旧实现保存（旧 258 处理器做的事，不含应答）。收下了返回它存下的那套，否则 None。"""
-        import airship
-        import player_data as PD
-        import quests as Q
-        if not raw:
-            return None
-        busy = airship.expedition_members_in_team(self, raw)
-        if busy:
-            GS.log("! [编队] %s 正在遠征，拒绝保存队伍" % ", ".join(busy))
-            return None
-        old = list(PD.deploy_ids(self)) + list(self.state.get("team_sub") or [])
-        if not PD.save_team_order(self, raw):
-            return None
-        airship.on_team_changed(self, old)           # 编进队的飞行船船员撤下
-        self._ship_changed()
-        Q.persist(self)
-        return PD.team_order_json(self)
 
     def send(self, msg_type, body):
         with self._send_lock:                        # 旧代码的定时器线程也会推消息；Downstream 有状态（竞技场的围栏）

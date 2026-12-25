@@ -71,6 +71,8 @@ def unlocked(design, group, members):
 # RoleData 里：主角色 kizuna_members / kizuna_members_score / kizuna_members_group_id；成员 kizuna_assist = 主角色 uid。
 import json                                                          # noqa: E402
 
+from . import airship as AS                                         # noqa: E402
+from . import team as TM                                            # noqa: E402
 from .kizuna_book import blocked, drop, fields, members_of, owner_of  # noqa: E402,F401
 from .role_data import instances                                     # noqa: E402
 from .role_training import Failed                                    # noqa: E402
@@ -78,18 +80,18 @@ from .role_training import Failed                                    # noqa: E40
 MODIFY_REPLY, RELATION_REPLY = 524, 523
 
 
-def set_members(design, s, owner_uid, member_uids, behavior, attrs_of):
+def set_members(design, s, owner_uid, member_uids, attrs_of):
     """268 换成员。attrs_of(uid, rid) → 最终能力值 {"hp","str","ats","def","adf","spd"}（没算出来给 None）。
     返回 {"uid", "old": […], "new": […], "scores": […], "groups": […]}；不行抛 Failed。"""
     by_uid = {u: rid for _, u, rid in instances(s)}
     if owner_uid not in by_uid or len(set(member_uids)) != len(member_uids) or any(m not in by_uid for m in member_uids):
         raise Failed("角色不存在或重复")
-    if behavior(owner_uid, by_uid[owner_uid]) == 15:
+    if owner_uid in AS.away(s):
         raise Failed("主角色在遠征")
-    teamed = set(s.get("deploy_uids") or []) | set(s.get("team_sub_uids") or [])
+    teamed = TM.positions(s)
 
     def view(uid):
-        return {"uid": uid, "id": by_uid[uid], "in_team": uid in teamed or behavior(uid, by_uid[uid]) in (2, 3),
+        return {"uid": uid, "id": by_uid[uid], "in_team": uid in teamed,
                 "members": members_of(s, uid), "owner": owner_of(s, uid)}
     reason, bad = check_members(design, view(owner_uid), [view(m) for m in member_uids])
     if reason != OK:

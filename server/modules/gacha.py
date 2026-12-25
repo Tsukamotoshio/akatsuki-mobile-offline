@@ -28,6 +28,7 @@ from ..services import currency as CUR
 from ..services import gacha_draw as GD
 from ..services import gacha_pools as GP
 from ..services.role_instances import GRANT_KEYS, full_message
+from ..services.role_sync import push as push_roles
 
 M = MODULES["gacha"]
 log = logging.getLogger(__name__)
@@ -80,10 +81,6 @@ def register(router):
             log.exception("%s出错", label)
             return error_reply(ctx, GD.WRONG_METHOD)
         ctx.put_work(work)
-        if result.get("rolled"):
-            ctx.put("_orbment_dirty", True)
-            teams = ctx.legacy["roles_teams"](ctx.state("teams"))
-            ctx.put("teams", teams)
         if result.get("changes"):
             u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
             ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
@@ -91,8 +88,7 @@ def register(router):
             index, u32, s32, strs = CUR.update_rpc(update)
             ctx.send(index, u32=u32, s32=s32, strs=strs)
         if result.get("rolled"):
-            ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
-            ctx.defer(ctx.legacy["level_messages"])
+            push_roles(ctx)
         reply(ctx, 0, result)
         return result
 

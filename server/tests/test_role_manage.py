@@ -9,13 +9,14 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_BACKPACK, C_CURRENCY, C_ROLE, S_ROLE      # noqa: E402
+from server.ids import C_BACKPACK, C_CURRENCY, C_LEVEL, C_ROLE, S_ROLE      # noqa: E402
 from server.modules import role as N                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import role_manage as M                       # noqa: E402
 from server.services import role_training as T                     # noqa: E402
 from server.services.role_data import instances                    # noqa: E402
-from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, SWORD, cmds, idle, role, state  # noqa: E402
+from server.tests.ship import aboard                               # noqa: E402
+from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, SWORD, cmds, role, state  # noqa: E402
 
 TABLES = copy.deepcopy(BASE_TABLES)
 # 角色组 300 的两套衣装：★2 普通 301 / 制服 302（装扮 9001 / 9002，同档位 7），觉醒后的 ★3 普通 311 / 制服 312（档位 8）
@@ -43,8 +44,8 @@ def setup(**extra):
     return s
 
 
-def disband(s, uids, behavior=idle, limit=50):
-    return M.disband(Design(), s, uids, behavior, limit)
+def disband(s, uids, limit=50):
+    return M.disband(Design(), s, uids, limit)
 
 
 def test_disband_refunds_mira_and_returns_the_gear():
@@ -55,15 +56,16 @@ def test_disband_refunds_mira_and_returns_the_gear():
 
 
 def test_disband_refusals_change_nothing():
-    base = setup(role_locked=[U402], role_dupes={"201": ["role-local-201#9"]}, deploy_uids=["role-local-201#9"])
-    cases = [([], idle), (["nobody"], idle), ([U401, U401], idle), ([U402], idle), (["role-local-403"], idle),            # 上锁、不能解雇
-             (["role-local-201#9"], idle), ([U401], lambda u, r: 2),                                                    # 占着编成位、在编成里
-             ([U401], lambda u, r: 15), ([U401, "role-local-%d" % 403], idle)]
-    for uids, behavior in cases:
-        s = copy.deepcopy(base)
+    base = setup(role_locked=[U402], role_dupes={"201": ["role-local-201#9"]}, deploy=[201], deploy_uids=["role-local-201#9"])
+    cases = [([], {}), (["nobody"], {}), ([U401, U401], {}), ([U402], {}), (["role-local-403"], {}),            # 上锁、不能解雇
+             (["role-local-201#9"], {}), ([U401], {"deploy": [401], "deploy_uids": [U401]}),                    # 占着编成位、在编成里
+             ([U401], {"airship": aboard(U401)}), ([U401, "role-local-403"], {})]
+    for uids, more in cases:
+        s = copy.deepcopy({**base, **more})
+        before = copy.deepcopy(s)
         with pytest.raises(T.Failed):
-            disband(s, uids, behavior)
-        assert s == base
+            disband(s, uids)
+        assert s == before
     s = setup()
     with pytest.raises(T.Failed):
         disband(s, ["role-local-201"])                                               # 固定角色的最后一只
@@ -84,7 +86,7 @@ def test_disband_route_syncs_before_replying_and_failure_replies_zeros():
     legacy, session = Legacy(), setup()
     out = call(session, legacy, N.DISBAND, texts=[U401 + "," + U402])
     order = cmds(out)
-    assert order.index((C_ROLE, 513)) < order.index((C_ROLE, 521)) < order.index((77, 512))
+    assert order.index((C_ROLE, 513)) < order.index((C_LEVEL, 512)) < order.index((C_ROLE, 521))
     assert out[order.index((C_ROLE, 521))].u32[1] == (2, 600) and 401 not in session["roles_owned"]
     assert call(session, legacy, N.ALL_DISBAND, texts=["role-local-403"])[0].u32[1] == (0, 0)
     before = copy.deepcopy(session)
@@ -123,7 +125,7 @@ def test_expand_route_replies_the_new_max_number_or_the_old_one():
     session["currencies"]["1"] = [0, 0]
     before = copy.deepcopy(session)
     out = call(session, legacy, N.EXPAND, [1])
-    assert cmds(out) == [(C_ROLE, 520)] and out[0].u32[1] == (-750,) and session == before
+    assert cmds(out) == [(C_ROLE, 520)] and out[0].u32[1] == (-750 + 5,) and session == before
 
 
 def test_avatar_lookup_follows_group_and_switch_group_and_ignores_enemy_rows():
@@ -156,7 +158,7 @@ def test_avatar_route_syncs_then_replies_with_the_uid_and_failure_still_replies(
     legacy, session = Legacy(), setup(roles_owned=[301], avatar_unlock=[9002])
     out = call(session, legacy, N.AVATAR, [9002], ["role-local-301"])
     order = cmds(out)
-    assert order.index((C_ROLE, 513)) < order.index((77, 512)) < order.index((C_ROLE, 528)) and out[order.index((C_ROLE, 528))].strs == (("role-local-301",),)
+    assert order.index((C_ROLE, 513)) < order.index((C_LEVEL, 512)) < order.index((C_ROLE, 528)) and out[order.index((C_ROLE, 528))].strs == (("role-local-301",),)
     assert out[order.index((C_ROLE, 528))].u32 == ((528,), ()) and session["roles_owned"] == [302]
     before = copy.deepcopy(session)
     out = call(session, legacy, N.AVATAR, [1], ["role-local-301"])

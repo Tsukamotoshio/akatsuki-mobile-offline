@@ -20,15 +20,17 @@
 """
 import random as _random
 
+from . import airship as AS
 from . import bag as B
 from . import currency as CUR
 from .kizuna_book import blocked as kizuna_blocked
 from . import role_growth as G
 from .craft import Crafts
 from .orbment import cost_parts
-from .role_data import RoleData, in_teams, instances
+from .role_data import RoleData, instances
 from .role_instances import carry_over, consume, remember_groups, transform
-from .role_training import BEHAVIOR_EXPEDITION, Failed, release_gear, unit
+from .role_training import Failed, release_gear, unit
+from .team import in_teams
 
 COND_LEVEL = 1
 
@@ -40,13 +42,13 @@ def _special_material(design, target_row, row):
     return target_row["_roleGroup"] == row["_roleGroup"] and mine != 0 and theirs != 0 and mine >= theirs
 
 
-def advance(design, s, target_uid, material_uids, special, behavior, crafts, rng=_random, roll=None):
-    """做一次觉醒。behavior(uid, rid) → RoleBehavior id（0 = 空闲）；crafts：craft_data。校验不过抛 Failed。
+def advance(design, s, target_uid, material_uids, special, crafts, rng=_random, roll=None):
+    """做一次觉醒。crafts：craft_data。校验不过抛 Failed。
     返回 {"ok", "special", "uid", "old_id", "id", "chance", "roll", "cost", "consumed", "crafts", "changes", "updates"}。"""
     by_uid = {uid: rid for _, uid, rid in instances(s)}
     if target_uid not in by_uid:
         raise Failed("目标角色不存在")
-    if behavior(target_uid, by_uid[target_uid]) == BEHAVIOR_EXPEDITION:
+    if target_uid in AS.away(s):
         raise Failed("目标角色在遠征")
     if len(set(material_uids)) != len(material_uids) or target_uid in material_uids:
         raise Failed("素材重复或包含目标")
@@ -68,12 +70,12 @@ def advance(design, s, target_uid, material_uids, special, behavior, crafts, rng
     if len(materials) != plan["required"]:
         raise Failed("素材个数不对（要 %d 个）" % plan["required"])
     locked = set(s.get("role_locked") or [])
-    teamed = in_teams(s)
+    teamed = in_teams(s) | AS.behaviors(s).keys()
     for m in materials:
         mrow = design.row("role", m["id"])
         if m["uid"] in locked:
             raise Failed("素材 %s 上了锁" % m["uid"])
-        if m["uid"] in teamed or behavior(m["uid"], m["id"]):
+        if m["uid"] in teamed:
             raise Failed("素材 %s 在编成 / 船上 / 遠征" % m["uid"])
         if kizuna_blocked(s, m["uid"]):
             raise Failed("素材 %s 有羁绊关系" % m["uid"])

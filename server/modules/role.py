@@ -1,19 +1,6 @@
 """角色（PlayerRole）：角色同步、编成的保存和选套。
 
-手游有 TEAM_SETS 套编成（客户端 RoleDefine.MAX_TEAM_NUMBER = 5；SelectTeam 只接受下标 0–4），
-旧实现照 PC 版只存一套（deploy / team_sub / deploy_uids，战斗按它开）。这里存全部 5 套，
-并让旧实现那一套始终等于"最后一次成功交给它的那套"（pc）：
-  存档键 teams = {"select": 当前选中第几套, "pc": 旧实现存着第几套, "sets": [每套的 JSON 文本 × 5],
-                 "deploy": [每套的阵形 × 5]}
-  套号从 1 起算；一套的 JSON 是 [[先发 uid × 4], [替补 uid × 4]]，空位是 null。
-select 和 pc 平时相同；选了空套、或旧实现拒绝保存（队员正在遠征）时不同——这时旧实现那套只写回 pc 的位置。
-阵形：4 个先发各站一格，存成 [x1, y1, x2, y2, …]（7 列 × 6 行，客户端格号 = y × 7 + x）。手游每套编成各有一份
-（PlayerRole._deployment 是 List<List<int>>；522 应答整个替换当前选中那套，反汇编 HandleServerTeamDeployment）。
-旧实现只存一份（deploy_slots，战斗按它站位），跟着 pc 走：pc 那套的阵形改了、或 pc 换到别的套，就交给旧实现。
-
-每个角色的 RoleData 由 services/role_data 从手游表和存档拼（behavior 由旧实现补，飞行船模块没迁）；
-战技数据、栏位数、阵形暂时由旧实现提供（ctx.legacy 里的函数，legacy_bridge.LegacyConn.providers），以后逐个换掉。
-这个模块管同步的信封和编成。
+编成、阵形的规则和存档键见 services/team；整套角色同步 513 见 services/role_sync。这个模块管路由和应答。
 
 上行 PlayerRoleServerCmd(uint cmd, List<uint>, List<string>)；下行 Invoke(uint cmd, List<uint>, List<string>)：
   （客户端把 List<string> 用逗号拼成一个字符串发上来，uid 列表都要按逗号拆）
@@ -32,18 +19,16 @@ select 和 pc 平时相同；选了空套、或旧实现拒绝保存（队员正
   268 设羁绊成员 "主角色 uid,成员 uid,…" → 524 [1] + [KizunaModifyData JSON]（role_uid / old_members / new_members / score_list / group_id_list）；
       失败 524 [0]。成员战力分的能力值由桥 member_attrs 算，规则见 services/kizuna
   271 图鉴 → 529 ["[角色组, …]"]。规则见 services/role_manage
-  257 同步 → 513：先一条片数，再每片一条 [这一片, 编成]；编成（5 套拼成的 JSON 数组）只放在最后一片，其余给空串
-  258 保存当前套 [单套 JSON] → 514 [套号] + [存下的那套]（没存成就回原来那套，客户端按它显示）
+  257 同步 → 513
+  258 保存当前套 [单套 JSON] → 514 [套号] + [存下的那套]（没存成就回原来那套，客户端按它显示；不回保存按钮会一直转圈）
   263 选套 [套号] → 519 [套号]
-  266 阵形 [x, y, …]（当前选中的那套）→ 522 [整理后的阵形]。整理照旧实现：格子越界、重复的去掉，不足 4 格按默认位置
-      补齐（少于 4 人的队伍只发人数那么多对；两人同格时客户端找不到图标，保存会一直转圈）
+  266 阵形 [x, y, …]（当前选中的那套）→ 522 [整理后的阵形]
   260 锁定 [{同步键: 真假}] → 516 [] + [同样的 JSON，只含认得的角色]；存档 role_locked 存实例 uid（同步键里複製体的序号跨登录会变）
-  259 上下船 [{同步键: RoleBehavior}] → 515：编成时把飞行船船员拖进队伍，客户端先发这条让他下船（只发 0 = None）。
-      撤下船员是飞行船的事，还在旧实现（遠征中的不撤）
-  每条应答的 u32 都要有第二组（哪怕是空的）：客户端解析时固定取两组，少一组整条丢掉（旧实现的 516 就是这样）。
-RoleSyncData 的 team_select 从 1 起算（客户端 TeamSelect = team_select - 1，给 0 会越界）。
+  259 上下船 [{同步键: RoleBehavior}] → 515：编成时把飞行船船员拖进队伍，客户端先发这条让他下船（只发 0 = None）；遠征中的不撤。
+      258、263 编进队伍的船员也撤下，另推飞行船 17 [{"remove_crew_list": {uid: true}}]；做的事变了的角色都推 564
+  每条应答的 u32 都要有第二组（哪怕是空的）：客户端解析时固定取两组，少一组整条丢掉。
 
-角色实例的增减（发角色、加複製体、消耗一只）在 services/role_instances（规则写在那里），这里重新导出。
+角色实例的增减（发角色、加複製体、消耗一只）在 services/role_instances。
 推送 561 SyncRole：u32 [561, 来源]（RoleCreateType：1 普通、2 礼物盒、3 掉落——不是 1 的客户端会弹「获得角色」），
   strs [RoleSyncData JSON，只带变化的实例]，客户端合并进角色表并刷新面板（513 只发「同步完成」事件，面板不刷新）。
 562 RemoveRole、563 LvChange、565 SyncCraft 旧实现从来不发（删角色后整表重发 513），用到时再查格式。
@@ -52,30 +37,29 @@ import json
 import logging
 import random
 
-from ..core.context import utf8_chunks
-from ..ids import C_BACKPACK, C_GENERAL, C_ORBMENT, C_ROLE, S_ROLE
+from ..ids import C_AIRSHIP, C_BACKPACK, C_ROLE, S_ROLE
+from ..proto import MODULES
 from ..services import achievement_count as AN
+from ..services import airship as AS
 from ..services import bag as B
 from ..services import currency as CUR
-from ..services.role_data import GIFT_BOX, ITEM_DROP, NORMAL, SYNC_ROLE, RoleData, instances, sync_role_message
+from ..services import team as TM
+from ..services.airship_session import commit, push_behavior, ship_of
+from ..services.craft import craft_data
+from ..services.role_data import instances
 from ..services.role_advancing import advance
 from ..services.kizuna import MODIFY_REPLY, RELATION_REPLY, modify_json, set_members
 from ..services.role_power import inherit, role_return
 from ..services.role_manage import DISBAND_MAX, book, change_avatar, disband, expand
 from ..services.role_training import Failed, train
-from ..services.role_instances import (full_message, BASE_MAX, EXTRA_MAX, FULL, NEW, OWNED, TEAM_SIZE, add_dupes, capacity, consume,  # noqa: F401
-                                       grant, slots_left)
+from ..services.role_instances import capacity
+from ..services.role_sync import ADDITIONAL, old_save_extra, push
 
 SYNC, EDIT_TEAM, SELECT_TEAM = 257, 258, 263
-SYNC_REPLY, EDIT_TEAM_REPLY, SELECT_TEAM_REPLY = 513, 514, 519
-ORBMENT_SYNC = 512
-TEAM_SETS = 5
-SHOW_MSG, ROLE_FULL_TEXT = 530, 83
-EMPTY_TEAM = "[[null,null,null,null],[null,null,null,null]]"
+EDIT_TEAM_REPLY, SELECT_TEAM_REPLY = 514, 519
+CREW_REMOVED = MODULES["airship"].down["OnCrewRemoved"]
 ON_OFF_SHIP, SET_LOCKED, DEPLOY = 259, 260, 266
 ON_OFF_SHIP_REPLY, SET_LOCKED_REPLY, DEPLOY_REPLY = 515, 516, 522
-COLUMNS, ROWS = 7, 6
-DEFAULT_DEPLOY = [0, 2, 1, 2, 2, 2, 3, 2]             # 先发第 i 个站中间一行第 i 格（旧实现的默认）
 TRAIN, TRAIN_REPLY = 261, 517
 ADVANCE, ADVANCE_REPLY = 262, 518
 EXPAND, EXPAND_REPLY = 264, 520
@@ -97,116 +81,9 @@ TRAIN_KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override"
 ADVANCE_KEYS = ("equip_lv", "equip_ovr", "avatar_unlock", "avatar_lv", "deploy", "team_sub")
 EXPAND_KEYS = ("currencies", "role_max_extra", "ship_bonus")
 POWER_KEYS = ("avatar_lv", "kizuna", "role_max_extra", "star_plates")
-KIZUNA_KEYS = ("kizuna",)
-ROLE_KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override")        # 只读：认实例                  # 返还 / 继承还动：装扮等级、羁绊成员（3d 的存档键）
+ALL_KEYS = (*TRAIN_KEYS, *ADVANCE_KEYS, *POWER_KEYS)
+SHIP_KEYS = (*TM.KEYS, *AS.KEYS)
 log = logging.getLogger(__name__)
-
-
-def is_empty(team):
-    """一套编成（JSON 文本）里一个人都没有。读不出来的也算空。"""
-    try:
-        rows = json.loads(team)
-    except ValueError:
-        return True
-    return not any(uid for row in rows if isinstance(row, list) for uid in row)
-
-
-def _same(a, b):
-    """两套编成（JSON 文本）内容相同，不看空白和写法。"""
-    try:
-        return json.loads(a) == json.loads(b)
-    except ValueError:
-        return a == b
-
-
-def normalize_deploy(slots):
-    """阵形整理成 4 个不重复、在格子里的位置（照旧实现）。"""
-    try:
-        vals = [int(v) for v in slots or []]
-    except (TypeError, ValueError):
-        vals = []
-    pairs = []
-    candidates = [(vals[i], vals[i + 1]) for i in range(0, len(vals) - 1, 2)]
-    fill = [(DEFAULT_DEPLOY[i], DEFAULT_DEPLOY[i + 1]) for i in range(0, len(DEFAULT_DEPLOY), 2)]
-    fill += [(x, y) for y in range(ROWS) for x in range(COLUMNS)]
-    for x, y in candidates:
-        if len(pairs) < TEAM_SIZE and 0 <= x < COLUMNS and 0 <= y < ROWS and (x, y) not in pairs:
-            pairs.append((x, y))
-    for cell in fill:
-        if len(pairs) >= TEAM_SIZE:
-            break
-        if cell not in pairs:
-            pairs.append(cell)
-    return [v for cell in pairs for v in cell]
-
-
-def load_teams(saved, legacy_team, legacy_deploy=DEFAULT_DEPLOY):
-    """存档里的 teams → 可用的 teams，并把旧实现存着的那套（和它的阵形）写回它所在的位置。
-
-    形状不对的当没有（第 1 套 = 旧实现那套，其余为空）。早期存档存了 8 套，只取前 5 套；
-    没有 pc 的更早的存档，旧实现存的就是选中那套。没有阵形的存档（3b 以前）各套都用旧实现那份。
-    """
-    sets = saved.get("sets") if isinstance(saved, dict) else None
-    if isinstance(sets, list) and len(sets) >= TEAM_SETS and all(isinstance(t, str) for t in sets):
-        no = lambda key, default: saved[key] if type(saved.get(key)) is int and 1 <= saved[key] <= TEAM_SETS else default
-        select = no("select", 1)
-        teams = {"select": select, "pc": no("pc", select), "sets": list(sets[:TEAM_SETS])}
-    else:
-        teams = {"select": 1, "pc": 1, "sets": [EMPTY_TEAM] * TEAM_SETS}
-    if not _same(teams["sets"][teams["pc"] - 1], legacy_team):
-        # 旧实现那套和记着的位置对不上。多半是"交给旧实现"和"记下 pc"两次落盘之间停了服：
-        # 它其实是另一套（先看选中的那套），那就只改 pc，不拿它去盖别的套
-        order = [teams["select"]] + list(range(1, TEAM_SETS + 1))
-        match = next((no for no in order if _same(teams["sets"][no - 1], legacy_team)), None)
-        if match and not is_empty(legacy_team):
-            teams["pc"] = match
-    teams["sets"][teams["pc"] - 1] = legacy_team
-    deploy = saved.get("deploy") if isinstance(saved, dict) else None
-    if not (isinstance(deploy, list) and len(deploy) >= TEAM_SETS and all(isinstance(d, list) for d in deploy)):
-        deploy = [legacy_deploy] * TEAM_SETS
-    teams["deploy"] = [normalize_deploy(d) for d in deploy[:TEAM_SETS]]
-    teams["deploy"][teams["pc"] - 1] = normalize_deploy(legacy_deploy)
-    return teams
-
-
-def save_team(teams, raw, legacy):
-    """保存当前选中的那套，返回应答里要发的那套。旧实现没收下（坏数据、空队、队员在遠征）就什么都不改。"""
-    no = teams["select"]
-    stored = legacy["save_team"](raw)
-    if stored is not None:
-        if teams["pc"] != no:                        # 旧实现换成了这一套：阵形也跟过去，否则下次读回会被旧的那份盖掉
-            legacy["save_deployment"](teams["deploy"][no - 1])
-        teams["sets"][no - 1], teams["pc"] = stored, no
-    return teams["sets"][no - 1]
-
-
-def select_team(teams, no, legacy):
-    """选第 no 套。这套有人、旧实现存的又不是它，就交给旧实现（战斗按旧实现那套开）；收下了才改 pc。"""
-    teams["select"] = no
-    team = teams["sets"][no - 1]
-    if teams["pc"] == no or is_empty(team):
-        return
-    stored = legacy["save_team"](team)
-    if stored is not None:                           # 旧实现会滤掉已经不在的角色，以它存下的为准
-        teams["sets"][no - 1], teams["pc"] = stored, no
-        legacy["save_deployment"](teams["deploy"][no - 1])
-
-
-def deploy(teams, slots, legacy):
-    """当前选中那套的阵形；那套正是旧实现存着的就一起交给它。返回这套现在的阵形。
-    空的、个数是单数的、不是整数的不收（照旧实现），回原来的。"""
-    no = teams["select"]
-    try:
-        ok = len(slots) >= 2 and len(slots) % 2 == 0 and all(int(v) == v for v in slots)
-    except (TypeError, ValueError):
-        ok = False
-    if not ok:
-        return teams["deploy"][no - 1]
-    slots = normalize_deploy(slots)
-    teams["deploy"][no - 1] = slots
-    if teams["pc"] == no:
-        legacy["save_deployment"](slots)
-    return slots
 
 
 def set_locked(state, raw):
@@ -238,98 +115,72 @@ def off_ship_uids(state, raw):
             if str(pid) in by_pid and not behavior]
 
 
-def _segment(index, cmd, payload, tail=None):
-    """DataSegment：片数，再各片。tail 给了就附在最后一片后面（其余片给空串）。"""
-    chunks = utf8_chunks(payload)
-    extra = lambda i: [] if tail is None else [tail if i == len(chunks) - 1 else ""]
-    return [(index, [[cmd], []], [[str(len(chunks))]])] + \
-        [(index, [[cmd], []], [[c] + extra(i)]) for i, c in enumerate(chunks)]
-
-
-def sync_messages(design, state, legacy, teams=None):
-    """整套角色同步 → (teams, [(模块哈希, u32, strs)])。state 是会话状态（除了给新角色装自带石英，只读）。
-    会话中途重推（发角色、觉醒之后）也用它。teams 给了就用它（调用方已经读过、要在同一个事务里存）。"""
-    teams = teams or load_teams(state.get("teams"), legacy["team"](), legacy["deployment"]())
-    legacy["fit_quartz"]()                           # 新角色自带的石英，要在算属性之前装好
-    max_number, additional = legacy["capacity"]()     # 旧实现会在这里做一次性的栏位迁移，所以先调它再读存档
-    roles = RoleData(design).payload(state, legacy["role_extra"])
-    data = {"roles_data": roles, "craft_data": legacy["craft_data"](),
-            "max_number": max_number, "additional_number": additional,
-            "deployment": teams["deploy"],
-            "team_select": teams["select"]}
-    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    msgs = _segment(C_ROLE, SYNC_REPLY, payload, tail="[" + ",".join(teams["sets"]) + "]")
-    orbments = legacy["orbment_resync"]()            # 角色有增减时旧实现要求紧跟着重发导力器（否则新角色没有导力器）
-    if orbments is not None:
-        msgs += _segment(C_ORBMENT, ORBMENT_SYNC, orbments)
-    return teams, msgs
-
-
-def update_message(design, s, uids, source=NORMAL, extra=None):
-    """561（拼法在 services/role_data.sync_role_message，背包模块穿脱装备也用）。"""
-    return sync_role_message(design, s, uids, source, extra)
-
-
-def _work_copy(ctx, keys):
-    """这次请求要改的存档键的副本（会话里有的才拷）。不走 ctx.state：它的工作副本出错时也会被提交，这里要成功了才 ctx.put。"""
-    return ctx.work(keys, read=("conquering", "arena"))
-
-
 def register(router):
-    def teams_of(ctx):
-        return load_teams(ctx.state("teams"), ctx.legacy["team"](), ctx.legacy["deployment"]())
+    def work_copy(ctx, keys):
+        return ctx.work(keys, read=(AS.KEY, *TM.READ))
+
+    def finish(ctx, work, result):
+        """写回会话，推背包和货币。"""
+        ctx.put_work(work)
+        if result.get("changes"):
+            u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
+            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
+        for update in result.get("updates", ()):
+            index, u32, s32, strs = CUR.update_rpc(update)
+            ctx.send(index, u32=u32, s32=s32, strs=strs)
+
+    def board(ctx, change):
+        """改编成（change(存档, 遠征中的 uid)），编进主编成的船员下船。返回 change 的结果。"""
+        work = ctx.work(SHIP_KEYS, read=AS.READ)
+        ship, before = ship_of(ctx, work), TM.positions(work)
+        result = change(work, AS.away(work))
+        now = TM.positions(work)
+        off_ship(ctx, work, ship, now, {**before, **now} if now != before else ())
+        return result
+
+    def off_ship(ctx, work, ship, uids, moved=()):
+        """uids 下船。moved：编成也变了的。"""
+        gone, touched = ship.leave(uids)
+        ctx.put_work(work)
+        commit(ctx, work, ship)
+        if gone:
+            ctx.send(C_AIRSHIP, u32=[[CREW_REMOVED], []], strs=[[json.dumps({"remove_crew_list": dict.fromkeys(gone, True)}, separators=(",", ":"))]])
+        push_behavior(ctx, ship, sorted({*moved, *touched}))
 
     @router.route(S_ROLE, SYNC)
     def sync(ctx, rpc):
-        teams, msgs = sync_messages(ctx.design, ctx.session, ctx.legacy)
-        ctx.put("teams", teams)
-        for index, u32, strs in msgs:
-            ctx.send(index, u32=u32, strs=strs)
+        if not ctx.session.get("role_fit_migrated"):               # 老存档一次性：栏位垫到装得下现有的角色
+            ctx.put("role_fit_migrated", 1)
+            ctx.put("role_max_extra", old_save_extra(ctx.session))
+        push(ctx, orbments=False, levels=False)
 
     @router.route(S_ROLE, EDIT_TEAM)
     def edit_team(ctx, rpc):
-        teams = teams_of(ctx)
         raw = rpc.strs[0][0] if rpc.strs and rpc.strs[0] else ""
-        team = save_team(teams, raw, ctx.legacy)
-        ctx.put("teams", teams)
-        ctx.send(C_ROLE, u32=[[EDIT_TEAM_REPLY], [teams["select"]]], strs=[[team]])
+        team = board(ctx, lambda s, away: TM.edit(s, raw, away))
+        ctx.send(C_ROLE, u32=[[EDIT_TEAM_REPLY], [ctx.state("teams")["select"]]], strs=[[team]])
 
     @router.route(S_ROLE, SELECT_TEAM)
     def select(ctx, rpc):
-        teams = teams_of(ctx)
-        no = rpc.u32[1][0] if len(rpc.u32) > 1 and rpc.u32[1] else 1
-        no = min(max(no, 1), TEAM_SETS)
-        select_team(teams, no, ctx.legacy)
-        ctx.put("teams", teams)
+        no = min(max(rpc.u32[1][0] if len(rpc.u32) > 1 and rpc.u32[1] else 1, 1), TM.SETS)
+        board(ctx, lambda s, away: TM.select(s, no, away))
         ctx.send(C_ROLE, u32=[[SELECT_TEAM_REPLY], [no]], strs=[[""]])
 
     @router.route(S_ROLE, TRAIN)
     def train_req(ctx, rpc):
         uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]   # 客户端把 uid 列表用逗号拼成一个字符串
-        work = _work_copy(ctx, TRAIN_KEYS)
+        work = work_copy(ctx, TRAIN_KEYS)
         try:
-            result = train(ctx.design, work, uids[0] if uids else "", uids[1:], ctx.legacy["behavior"], ctx.legacy["craft_data"](), random)
+            result = train(ctx.design, work, uids[0] if uids else "", uids[1:], craft_data(ctx.design, ctx.session), random)
         except Failed as e:
             log.info("训练失败：%s（请求 %r）", e, rpc.strs)
             return ctx.send(C_ROLE, u32=[[TRAIN_REPLY], [0]], strs=[[""]])
         except Exception:                                # 工作副本丢掉就行；不回 517 客户端的训练按钮会一直转圈
             log.exception("训练出错（请求 %r）", rpc.strs)
             return ctx.send(C_ROLE, u32=[[TRAIN_REPLY], [0]], strs=[[""]])
-        for key in TRAIN_KEYS:
-            if key in work:
-                ctx.put(key, work[key])
-        ctx.put("_orbment_dirty", True)
-        teams = teams_of(ctx)
-        ctx.put("teams", teams)
-        if result["changes"]:
-            u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
-            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
-        for update in result["updates"]:
-            index, u32, s32, strs = CUR.update_rpc(update)
-            ctx.send(index, u32=u32, s32=s32, strs=strs)
+        finish(ctx, work, result)
         ctx.send(C_ROLE, u32=[[TRAIN_REPLY], [1]], strs=[[""]])
-        ctx.defer(lambda: sync_messages(ctx.design, ctx.session, ctx.legacy, teams)[1])
-        ctx.defer(ctx.legacy["level_messages"])
+        push(ctx)
         ctx.emit("count", what={"train": 1, "level_up": result["level"] - result["old_level"],
                                 "train_mishi": int(any(rid in AN.mishi(ctx.design) for _, rid in result["consumed"]))})
 
@@ -340,37 +191,25 @@ def register(router):
             log.info("觉醒失败：参数不全 %r", rpc.u32)
             return ctx.send(C_ROLE, u32=[[ADVANCE_REPLY], [0]], strs=[[""]])
         uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]
-        work = _work_copy(ctx, TRAIN_KEYS + ADVANCE_KEYS)
+        work = work_copy(ctx, TRAIN_KEYS + ADVANCE_KEYS)
         try:
-            result = advance(ctx.design, work, uids[0] if uids else "", uids[1:], not flags[1], ctx.legacy["behavior"], ctx.legacy["craft_data"]())
+            result = advance(ctx.design, work, uids[0] if uids else "", uids[1:], not flags[1], craft_data(ctx.design, ctx.session))
         except Failed as e:
             log.info("觉醒失败：%s（请求 %r）", e, rpc.strs)
             return ctx.send(C_ROLE, u32=[[ADVANCE_REPLY], [0]], strs=[[""]])
         except Exception:
             log.exception("觉醒出错（请求 %r）", rpc.strs)
             return ctx.send(C_ROLE, u32=[[ADVANCE_REPLY], [0]], strs=[[""]])
-        for key in TRAIN_KEYS + ADVANCE_KEYS:
-            if key in work:
-                ctx.put(key, work[key])
-        ctx.put("_orbment_dirty", True)
-        teams = teams_of(ctx)
-        ctx.put("teams", teams)
-        if result["changes"]:
-            u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
-            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
-        for update in result["updates"]:
-            index, u32, s32, strs = CUR.update_rpc(update)
-            ctx.send(index, u32=u32, s32=s32, strs=strs)
+        finish(ctx, work, result)
         ctx.send(C_ROLE, u32=[[ADVANCE_REPLY], [1 if result["ok"] else 0]], strs=[[""]])
-        ctx.defer(lambda: sync_messages(ctx.design, ctx.session, ctx.legacy, teams)[1])
-        ctx.defer(ctx.legacy["level_messages"])
+        push(ctx)
         ctx.emit("count", what=AN.awakened(ctx.design, result))
 
     @router.route(S_ROLE, EXPAND)
     def expand_req(ctx, rpc):
         times = rpc.u32[1][0] if len(rpc.u32) > 1 and rpc.u32[1] else 1
-        max_number, _ = ctx.legacy["capacity"]()
-        work = _work_copy(ctx, EXPAND_KEYS)
+        max_number = capacity(ctx.session) - ADDITIONAL
+        work = work_copy(ctx, EXPAND_KEYS)
         try:
             result = expand(work, times)
         except Failed as e:
@@ -379,40 +218,23 @@ def register(router):
         except Exception:
             log.exception("扩充角色栏出错")
             return ctx.send(C_ROLE, u32=[[EXPAND_REPLY], [max_number]], strs=[[""]])
-        for key in EXPAND_KEYS:
-            if key in work:
-                ctx.put(key, work[key])
-        for update in result["updates"]:
-            index, u32, s32, strs = CUR.update_rpc(update)
-            ctx.send(index, u32=u32, s32=s32, strs=strs)
-        ctx.send(C_ROLE, u32=[[EXPAND_REPLY], [max_number + result["capacity"] - capacity(ctx.session)]], strs=[[""]])
+        finish(ctx, work, result)
+        ctx.send(C_ROLE, u32=[[EXPAND_REPLY], [result["capacity"] - ADDITIONAL]], strs=[[""]])
 
     def disband_req(ctx, rpc, limit):
         uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]
-        work = _work_copy(ctx, TRAIN_KEYS)
+        work = work_copy(ctx, TRAIN_KEYS)
         try:
-            result = disband(ctx.design, work, uids, ctx.legacy["behavior"], limit)
+            result = disband(ctx.design, work, uids, limit)
         except Failed as e:
             log.info("解雇失败：%s（请求 %r）", e, rpc.strs)
             return ctx.send(C_ROLE, u32=[[DISBAND_REPLY], [0, 0]], strs=[[""]])
         except Exception:
             log.exception("解雇出错（请求 %r）", rpc.strs)
             return ctx.send(C_ROLE, u32=[[DISBAND_REPLY], [0, 0]], strs=[[""]])
-        for key in TRAIN_KEYS:
-            if key in work:
-                ctx.put(key, work[key])
-        ctx.put("_orbment_dirty", True)
-        teams = teams_of(ctx)
-        ctx.put("teams", teams)
-        if result["changes"]:
-            u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
-            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
-        for update in result["updates"]:
-            index, u32, s32, strs = CUR.update_rpc(update)
-            ctx.send(index, u32=u32, s32=s32, strs=strs)
-        ctx.defer(lambda: sync_messages(ctx.design, ctx.session, ctx.legacy, teams)[1])
+        finish(ctx, work, result)
+        push(ctx)
         ctx.send(C_ROLE, u32=[[DISBAND_REPLY], [result["count"], result["mira"]]], strs=[[""]])
-        ctx.defer(ctx.legacy["level_messages"])
 
     router.route(S_ROLE, DISBAND)(lambda ctx, rpc: disband_req(ctx, rpc, DISBAND_MAX))
     router.route(S_ROLE, ALL_DISBAND)(lambda ctx, rpc: disband_req(ctx, rpc, None))
@@ -421,7 +243,7 @@ def register(router):
     def avatar_req(ctx, rpc):
         avatar = rpc.u32[1][0] if len(rpc.u32) > 1 and rpc.u32[1] else 0
         uid = rpc.strs[0][0].split(",")[0] if rpc.strs and rpc.strs[0] else ""
-        work = _work_copy(ctx, TRAIN_KEYS + ADVANCE_KEYS)
+        work = work_copy(ctx, TRAIN_KEYS + ADVANCE_KEYS)
         try:
             change_avatar(ctx.design, work, uid, avatar)
         except Failed as e:
@@ -430,63 +252,40 @@ def register(router):
         except Exception:
             log.exception("换装出错")
             return ctx.send(C_ROLE, u32=[[AVATAR_REPLY], []], strs=[[uid]])
-        for key in TRAIN_KEYS + ADVANCE_KEYS:
-            if key in work:
-                ctx.put(key, work[key])
-        ctx.put("_orbment_dirty", True)
-        teams = teams_of(ctx)
-        ctx.put("teams", teams)
-        ctx.defer(lambda: sync_messages(ctx.design, ctx.session, ctx.legacy, teams)[1])
-        ctx.defer(ctx.legacy["level_messages"])
+        ctx.put_work(work)
+        push(ctx)
         ctx.send(C_ROLE, u32=[[AVATAR_REPLY], []], strs=[[uid]])
-
-    def power_work(ctx):
-        return _work_copy(ctx, TRAIN_KEYS + ADVANCE_KEYS + POWER_KEYS)
-
-    def power_done(ctx, work, result, uids):
-        for key in TRAIN_KEYS + ADVANCE_KEYS + POWER_KEYS:
-            if key in work:
-                ctx.put(key, work[key])
-        ctx.put("_orbment_dirty", True)
-        teams = teams_of(ctx)
-        ctx.put("teams", teams)
-        if result.get("changes"):
-            u32, u64, strs = B.change_rpcs(work, result["changes"], B.equipped_slots(work.get("orbments")))
-            ctx.send(C_BACKPACK, u32=u32, u64=u64, strs=strs)
-        for update in result["updates"]:
-            index, u32, s32, strs = CUR.update_rpc(update)
-            ctx.send(index, u32=u32, s32=s32, strs=strs)
-        ctx.defer(lambda: sync_messages(ctx.design, ctx.session, ctx.legacy, teams)[1])
-        ctx.defer(ctx.legacy["level_messages"])
 
     @router.route(S_ROLE, RETURN)
     def return_req(ctx, rpc):
         uid = (rpc.strs[0][0] if rpc.strs and rpc.strs[0] else "").split(",")[0]
-        work = power_work(ctx)
+        work = work_copy(ctx, ALL_KEYS)
         try:
-            result = role_return(ctx.design, work, uid, ctx.legacy["behavior"], ctx.legacy["craft_data"]())
+            result = role_return(ctx.design, work, uid, craft_data(ctx.design, ctx.session))
         except Failed as e:
             log.info("强化返还失败：%s（请求 %r）", e, rpc.strs)
             return ctx.send(C_ROLE, u32=[[RETURN_REPLY], [0]], strs=[[""]])
         except Exception:
             log.exception("强化返还出错（请求 %r）", rpc.strs)
             return ctx.send(C_ROLE, u32=[[RETURN_REPLY], [0]], strs=[[""]])
-        power_done(ctx, work, result, [uid])
+        finish(ctx, work, result)
+        push(ctx)
         ctx.send(C_ROLE, u32=[[RETURN_REPLY], [1]], strs=[[""]])
 
     @router.route(S_ROLE, INHERIT)
     def inherit_req(ctx, rpc):
         uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]
-        work = power_work(ctx)
+        work = work_copy(ctx, ALL_KEYS)
         try:
-            result = inherit(ctx.design, work, uids[0] if uids else "", uids[1] if len(uids) > 1 else "", ctx.legacy["behavior"])
+            result = inherit(ctx.design, work, uids[0] if uids else "", uids[1] if len(uids) > 1 else "")
         except Failed as e:
             log.info("强化继承失败：%s（请求 %r）", e, rpc.strs)
             return ctx.send(C_ROLE, u32=[[ERROR], [1]], strs=[[""]])
         except Exception:
             log.exception("强化继承出错（请求 %r）", rpc.strs)
             return ctx.send(C_ROLE, u32=[[ERROR], [1]], strs=[[""]])
-        power_done(ctx, work, result, result["uids"])
+        finish(ctx, work, result)
+        push(ctx)
         ctx.send(C_ROLE, u32=[[INHERIT_REPLY], []], strs=[[""]])
 
     @router.route(S_ROLE, RELATION)
@@ -496,9 +295,9 @@ def register(router):
     @router.route(S_ROLE, MODIFY_KIZUNA)
     def kizuna_req(ctx, rpc):
         uids = [u for text in (rpc.strs[0] if rpc.strs and rpc.strs[0] else ()) for u in text.split(",") if u]
-        work = ctx.work(ROLE_KEYS + KIZUNA_KEYS, read=("deploy_uids", "team_sub_uids"))   # 编成名单只读来判断成员在不在队里
+        work = work_copy(ctx, ("kizuna",))
         try:
-            result = set_members(ctx.design, work, uids[0] if uids else "", uids[1:], ctx.legacy["behavior"], ctx.legacy["member_attrs"])
+            result = set_members(ctx.design, work, uids[0] if uids else "", uids[1:], ctx.legacy["member_attrs"])
         except Failed as e:
             log.info("设羁绊成员失败：%s（请求 %r）", e, rpc.strs)
             return ctx.send(C_ROLE, u32=[[MODIFY_REPLY], [0]], strs=[[""]])
@@ -517,9 +316,9 @@ def register(router):
 
     @router.route(S_ROLE, DEPLOY)
     def deploy_req(ctx, rpc):
-        teams = teams_of(ctx)
-        slots = deploy(teams, rpc.u32[1] if len(rpc.u32) > 1 else [], ctx.legacy)
-        ctx.put("teams", teams)
+        work = ctx.work(TM.KEYS, read=TM.ROLE_KEYS)
+        slots = TM.deploy(work, rpc.u32[1] if len(rpc.u32) > 1 else ())
+        ctx.put_work(work)
         ctx.send(C_ROLE, u32=[[DEPLOY_REPLY], slots], strs=[[""]])
 
     @router.route(S_ROLE, SET_LOCKED)
@@ -534,5 +333,6 @@ def register(router):
         raw = rpc.strs[0][0] if rpc.strs and rpc.strs[0] else ""
         uids = off_ship_uids(ctx.session, raw)
         if uids:
-            ctx.legacy["off_ship"](uids)
+            work = ctx.work(AS.KEYS, read=AS.READ)
+            off_ship(ctx, work, ship_of(ctx, work), uids)
         ctx.send(C_ROLE, u32=[[ON_OFF_SHIP_REPLY], []], strs=[[""]])

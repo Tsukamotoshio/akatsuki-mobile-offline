@@ -11,6 +11,7 @@
   _returnType 相同且不是负数（★8 / LE），对方对调后的形态在自己的角色组里要存在；两个都没上锁、不在遠征 / 船舱 / 生产。
   费用：基础角色 _returnType 0 → cost 40001（1000 BC），1 → cost 40002（3000 BC）。战技等级文本没列在互换项里，不动。
 """
+from . import airship as AS
 from . import bag as B
 from . import currency as CUR
 from . import kizuna
@@ -19,20 +20,17 @@ from .craft import Crafts
 from .equipment import ARMOR, WEAPON, Proficiency
 from .orbment import cost_parts
 from .rewards import Rewards
-from .role_data import RoleData, in_teams, instances
+from .role_data import RoleData, instances
 from .role_instances import add_dupes, carry_over, grant, slots_left, transform
 from .role_return import form_id, preview, returnable
 from .role_training import Failed, release_gear
+from .team import in_teams
 
 INHERIT_COST = {0: 40001, 1: 40002}
 
 
 def _kizuna_blocked(s, uid):
     return kizuna.blocked(s, uid)
-
-
-def _idle(s, uid, rid, behavior, locked, teamed):
-    return uid not in locked and uid not in teamed and not behavior(uid, rid) and not _kizuna_blocked(s, uid)
 
 
 def role_view(design, s, builder, uid, rid, crafts):
@@ -66,16 +64,14 @@ def give_back(design, s, result):
     return changes, updates, new_uids
 
 
-def role_return(design, s, uid, behavior, crafts, rewards=None):
+def role_return(design, s, uid, crafts, rewards=None):
     """强化返还 uid 这只。返回 {"uid", "old_id", "id", "giftboxes", "roles", "changes", "updates"}。"""
     by_uid = {u: rid for _, u, rid in instances(s)}
     rid = by_uid.get(uid)
     row = design.row("role", rid) if rid else None
     if not row or not returnable(row):
         raise Failed("这个角色不能返还")
-    locked = set(s.get("role_locked") or [])
-    teamed = in_teams(s)
-    if not _idle(s, uid, rid, behavior, locked, teamed):
+    if uid in (s.get("role_locked") or ()) or uid in in_teams(s) or uid in AS.behaviors(s) or _kizuna_blocked(s, uid):
         raise Failed("角色上锁 / 在编成、船上、遠征 / 有羁绊关系")
     builder = RoleData(design)
     view = role_view(design, s, builder, uid, rid, crafts)
@@ -124,7 +120,7 @@ def role_return(design, s, uid, behavior, crafts, rewards=None):
             "changes": changes + more_changes, "updates": updates + more_updates}
 
 
-def inherit(design, s, base_uid, other_uid, behavior):
+def inherit(design, s, base_uid, other_uid):
     """强化继承：两只互换稀有度、等级、熟練度、潜在力。返回 {"uids", "old_ids", "ids", "updates"}。"""
     by_uid = {u: rid for _, u, rid in instances(s)}
     if base_uid == other_uid or base_uid not in by_uid or other_uid not in by_uid:
@@ -138,9 +134,9 @@ def inherit(design, s, base_uid, other_uid, behavior):
     if not design.row("role", new_base) or not design.row("role", new_other) or new_base == by_uid[base_uid] and new_other == by_uid[other_uid]:
         raise Failed("对调后的形态不存在")
     locked = set(s.get("role_locked") or [])
-    teamed = set(s.get("deploy_uids") or []) | set(s.get("team_sub_uids") or [])
+    doing = AS.behaviors(s)
     for uid in (base_uid, other_uid):
-        if uid in locked or uid in teamed or behavior(uid, by_uid[uid]):
+        if uid in locked or uid in doing:
             raise Failed("角色 %s 上锁 / 在编成、船上、遠征" % uid)
     cost_currencies, _ = cost_parts(design.row("cost", INHERIT_COST[base["_returnType"]]))
     if not CUR.can_pay(s, cost_currencies):

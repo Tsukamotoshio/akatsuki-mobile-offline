@@ -18,7 +18,7 @@ from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import arena as AR                            # noqa: E402
 from server.services.battle import state as S                      # noqa: E402
 from server.services.mail import MAILBOX_CAP                       # noqa: E402
-from server.services.role_data import in_teams                     # noqa: E402
+from server.services.team import in_teams                          # noqa: E402
 
 NOW = datetime(2026, 12, 23, 12, 0, tzinfo=timezone(timedelta(hours=9)))              # 周三，这一周从 12-17 起
 DAY = date(2026, 12, 23)
@@ -61,7 +61,7 @@ def game(monkeypatch):
     N.register(router)
 
     def send(name, ints=(), texts=(), mode=0, at=NOW):
-        ctx = Ctx(FixedClock(at), s, design=Design(), legacy={"craft_data": dict, "kit_battle": lambda spec, side: opened.append((spec, side)) or AR.charge(Design(), s, state(s, spec["mode"]), spec) and []})
+        ctx = Ctx(FixedClock(at), s, design=Design(), legacy={"kit_battle": lambda spec, side: opened.append((spec, side)) or AR.charge(Design(), s, state(s, spec["mode"]), spec) and []})
         return router.dispatch(ctx, Rpc.make(S_ARENA, u32=[[N.M.up[name]], [mode]], s32=[list(ints)], strs=[list(texts)]))
     return send, s, opened
 
@@ -99,7 +99,7 @@ def test_sync_has_all_the_fields_the_client_reads_and_zero_score_before_joining(
     out = enter(send)
     assert names(out) == ["sync_reply", "sync_teams_reply", "sync_enemy_reply"]
     assert out[0].s32[0][1] == AR.BASE and len(out[2].strs[0]) == 5 and set(json.loads(out[1].strs[0][0])["ateams"]) == {"1", "2", "3", "4"}
-    assert refused(send("season_start")) and in_teams(s) == set(UIDS[:4])
+    assert refused(send("season_start")) and in_teams(s) >= set(UIDS[:4])
 
 
 def test_team_needs_different_allowed_roles(game):

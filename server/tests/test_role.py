@@ -1,313 +1,278 @@
-"""角色模块：角色同步的信封、5 套编成的保存 / 选套 / 重登（不依赖游戏数据，旧实现用假的函数表代替）。"""
+"""角色模块：角色同步的信封、5 套编成的保存 / 选套 / 重登、阵形、编进队伍的船员下船、锁定（不依赖游戏数据）。"""
 import json
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from server.core.clock import SystemClock                          # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_ORBMENT, C_ROLE, S_ROLE                   # noqa: E402
+from server.ids import C_AIRSHIP, C_BACKPACK, C_ORBMENT, C_ROLE, S_ROLE   # noqa: E402
 from server.modules import role as N                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
+from server.services import airship as AS                          # noqa: E402
+from server.services import role_sync as RSY                       # noqa: E402
+from server.services import team as TM                             # noqa: E402
 from server.tests.test_role_data import design                      # noqa: E402
 
-A = '[["role-local-201","role-local-302",null,null],[null,null,null,null]]'
-B = '[["r2",null,null,null],[null,null,null,null]]'
-C = '[["r3",null,null,null],["r4",null,null,null]]'
-D = '[["r7",null,null,null],[null,null,null,null]]'
-E = N.EMPTY_TEAM
+R1, R2, R3 = "role-local-201", "role-local-302", "role-local-201#1"
+
+
+def team(starters, subs=()):
+    return json.dumps([(list(row) + [None] * 4)[:4] for row in (starters, subs)], separators=(",", ":"))
+
+
+A, B, C, E = team([R1]), team([R2]), team([R2], [R1]), TM.EMPTY
+
+
+def main(starters, subs=()):
+    """主编成的明细。"""
+    rid = {R1: 201, R2: 302, R3: 201}
+    return {"deploy": [rid[u] for u in starters], "deploy_uids": list(starters), "team_sub": [rid[u] for u in subs], "team_sub_uids": list(subs)}
 
 
 def T(select, pc, sets, deploy=None):
-    """期望的 teams：阵形没动过就是各套都用旧实现那份（默认位置）。"""
-    return {"select": select, "pc": pc, "sets": sets, "deploy": deploy or [N.DEFAULT_DEPLOY] * N.TEAM_SETS}
-
-
-class Legacy:
-    """旧实现的替身：只存一套编成；busy 里的 uid 在队里就拒绝保存（遠征中的船员）。"""
-
-    def __init__(self, team=A):
-        self.team, self.busy, self.saves, self.orbments = team, set(), [], None
-        self.deploy, self.off = list(N.DEFAULT_DEPLOY), []
-
-    def save_team(self, raw):
-        try:
-            rows = json.loads(raw)
-        except ValueError:
-            return None
-        if not rows or not any(rows[0]) or self.busy & {u for row in rows for u in row}:
-            return None
-        self.saves.append(raw)
-        self.team = raw
-        return raw
-
-    def providers(self):
-        return {"role_extra": lambda rid, uid, data: None, "craft_data": lambda: {},
-                "fit_quartz": lambda: None, "capacity": lambda: (-750, 800), "deployment": lambda: self.deploy,
-                "save_deployment": lambda slots: setattr(self, "deploy", list(slots)), "off_ship": self.off.extend,
-                "team": lambda: self.team, "save_team": self.save_team,
-                "orbment_resync": lambda: self.orbments}
+    return {"select": select, "pc": pc, "sets": sets, "deploy": deploy or [TM.DEFAULT_DEPLOY] * TM.SETS}
 
 
 class Game:
-    """一个存档 + 一个旧实现；call 走真实的路由和提交。relog 换一条新连接（会话状态只留存档里的键）。"""
+    """一个存档；call 走真实的路由和提交。"""
 
-    def __init__(self, legacy=None, saved=None):
-        self.legacy = legacy or Legacy()
-        self.session = {} if saved is None else {"teams": saved}
+    def __init__(self, **saved):
+        self.session = {"roles_owned": [201, 302], "role_dupes": {"201": [R3]}, **saved}
         self.router = Router()
         N.register(self.router)
 
     def call(self, cmd, ints=(), texts=()):
-        ctx = Ctx(None, self.session, design=design(), legacy=self.legacy.providers())
+        ctx = Ctx(SystemClock(), self.session, design=design())
         return self.router.dispatch(ctx, Rpc.make(S_ROLE, u32=[[cmd], list(ints)], strs=[list(texts)]))
+
+    def edit(self, text):
+        """258 的应答（(套号, 编成)）和别的包。"""
+        *rest, reply = self.call(N.EDIT_TEAM, texts=[text])
+        assert reply.u32[0] == (N.EDIT_TEAM_REPLY,)
+        return (reply.u32[1][0], reply.strs[0][0]), rest
 
     def sync(self):
         out = self.call(N.SYNC)
         role = [r for r in out if r.index == C_ROLE]
-        assert role[0].u32 == ((N.SYNC_REPLY,), ()) and int(role[0].strs[0][0]) == len(role) - 1
+        assert role[0].u32 == ((RSY.SYNC_REPLY,), ()) and int(role[0].strs[0][0]) == len(role) - 1
         assert all(r.strs[0][1] == "" for r in role[1:-1])                 # 编成只在最后一片
         data = json.loads("".join(r.strs[0][0] for r in role[1:]))
         return data, json.loads(role[-1].strs[0][1]), out
 
-    def relog(self):
-        self.session = {"teams": json.loads(json.dumps(self.session["teams"]))}
-        return self.sync()
+    @property
+    def main(self):
+        return TM.main_uids(self.session)
 
     @property
     def teams(self):
         return self.session["teams"]
 
 
-def test_first_sync_builds_five_sets_from_the_legacy_team():
+def test_new_save_starts_with_the_starter_in_the_first_set():
     g = Game()
     data, sets, _ = g.sync()
-    assert len(sets) == N.TEAM_SETS == 5 and sets[0] == json.loads(A) and all(N.is_empty(json.dumps(t)) for t in sets[1:])
+    assert sets == [json.loads(t) for t in (A, E, E, E, E)]
     assert data["team_select"] == 1 and data["max_number"] == -750 and data["additional_number"] == 800
-    assert data["deployment"] == [[0, 2, 1, 2, 2, 2, 3, 2]] * 5 and data["roles_data"]["201"]["uid"] == "role-local-201"
-    assert g.teams == T(1, 1, [A, E, E, E, E])
+    assert data["deployment"] == [[0, 2, 1, 2, 2, 2, 3, 2]] * 5 and data["roles_data"]["201"]["uid"] == R1
+    assert data["roles_data"]["201"]["behavior"] == {"id": 2, "is_real": True} and "behavior" not in data["roles_data"]["302"]
+
+
+def test_an_old_save_with_too_many_roles_gets_room_once():
+    g = Game(role_dupes={"201": ["role-local-201#%d" % n for n in range(60)]}, role_max_extra=5)
+    assert g.sync()[0]["max_number"] == 65 - 800                             # 62 个角色
+    g.session["role_dupes"]["201"] += ["role-local-201#%d" % n for n in range(60, 70)]
+    assert g.sync()[0]["max_number"] == 65 - 800
+    g = Game(role_max_extra=20)
+    assert g.sync()[0]["max_number"] == 70 - 800
 
 
 def test_sync_splits_large_payload_and_keeps_teams_on_last_chunk():
-    legacy = Legacy()
-    prov = legacy.providers()
-    prov["role_extra"] = lambda rid, uid, data: data.update(pad="界" * 400)          # 多字节字符，超过一片
-    state = {"roles_owned": [201], "role_dupes": {"201": ["role-local-201#%d" % i for i in range(150)]}}
-    teams, msgs = N.sync_messages(design(), state, prov)
+    state = {"roles_owned": [201], "role_dupes": {"201": ["role-local-201#%d" % i for i in range(700)]}}
+    msgs = RSY.messages(design(), state)
     assert int(msgs[0][2][0][0]) == len(msgs) - 1 >= 3
     roles = json.loads("".join(m[2][0][0] for m in msgs[1:]))["roles_data"]
-    assert len(roles) == 151 and roles["1000000149"]["uid"] == "role-local-201#149" and roles["201"]["pad"] == "界" * 400
+    assert len(roles) == 701 and roles["1000000699"]["uid"] == "role-local-201#699"
     assert [m[2][0][1] != "" for m in msgs[1:]] == [False] * (len(msgs) - 2) + [True]
 
 
-def test_save_goes_to_selected_set_and_reply_carries_set_number():
+def test_save_goes_to_the_selected_set_and_becomes_the_main_team():
     g = Game()
-    g.sync()
-    [r] = g.call(N.EDIT_TEAM, texts=[B])
-    assert r.u32 == ((N.EDIT_TEAM_REPLY,), (1,)) and r.strs == ((B,),)
-    assert g.teams["sets"][0] == B and g.legacy.team == B
+    assert g.edit(B)[0] == (1, B) and g.main == [[R2], []]
     [r] = g.call(N.SELECT_TEAM, ints=[2])
-    assert r.u32 == ((N.SELECT_TEAM_REPLY,), (2,)) and g.teams["select"] == 2
-    [r] = g.call(N.EDIT_TEAM, texts=[C])
-    assert r.u32 == ((N.EDIT_TEAM_REPLY,), (2,)) and g.teams == T(2, 2, [B, C, E, E, E])
+    assert r.u32 == ((N.SELECT_TEAM_REPLY,), (2,)) and g.teams["select"] == 2 and g.main == [[R2], []]          # 空套：主编成不换
+    assert g.edit(C)[0] == (2, C) and g.teams == T(2, 2, [B, C, E, E, E])
+    assert {k: g.session[k] for k in main([])} == main([R2], [R1])
+    assert g.sync()[0]["team_select"] == 2
 
 
-def test_selecting_a_filled_set_hands_it_to_legacy_once():
-    g = Game(saved={"select": 1, "pc": 1, "sets": [A, B, E, E, E]})
-    g.sync()
+def test_a_dupe_in_the_team_is_told_apart_from_the_base():
+    g = Game()
+    _, rest = g.edit(team([R3], [R2]))
+    doing = {r.u32[1][0]: json.loads(r.strs[0][0])["id"] for r in rest if r.u32[0] == (564,)}
+    assert doing == {201: 0, 1000000000: 2, 302: 3}                          # 本体下来、複製体上去
+    assert g.main == [[R3], [R2]] and TM.in_teams(g.session) == {R3, R2}
+    assert g.edit(team([R3, R1]))[0] == (1, team([R3, R1])) and g.main == [[R3, R1], []]
+
+
+def test_selecting_another_set_switches_the_main_team_with_its_formation():
+    g = Game(teams=T(1, 1, [A, C, E, E, E], [[1, 1]] + [[4, 4]] * 4), deploy_slots=[1, 1])
     g.call(N.SELECT_TEAM, ints=[2])
-    assert g.legacy.team == B and g.teams["pc"] == 2 and g.legacy.saves == [B]
-    g.call(N.SELECT_TEAM, ints=[2])                                         # 再选同一套：旧实现已经是它，不重复交
-    assert g.legacy.saves == [B]
-
-
-def test_selecting_an_empty_set_keeps_legacy_team_and_survives_relog():
-    g = Game(saved={"select": 2, "pc": 2, "sets": [A, B, E, E, E]}, legacy=Legacy(B))
-    g.sync()
+    assert g.main == [[R2], [R1]] and g.teams["pc"] == 2 and TM.slots(g.session)[:2] == [4, 4]
     g.call(N.SELECT_TEAM, ints=[3])
-    assert g.teams["select"] == 3 and g.teams["pc"] == 2 and g.legacy.team == B
-    data, sets, _ = g.relog()
-    assert data["team_select"] == 3 and N.is_empty(json.dumps(sets[2])) and sets[1] == json.loads(B) and sets[0] == json.loads(A)
+    assert g.teams["select"] == 3 and g.teams["pc"] == 2 and g.main == [[R2], [R1]]
 
 
-def test_rejected_save_changes_nothing_and_replies_the_old_set():
-    g = Game(saved={"select": 1, "pc": 1, "sets": [A, B, E, E, E]})
-    g.sync()
-    g.legacy.busy = {"r9"}
-    bad = '[["r9",null,null,null],[null,null,null,null]]'
-    [r] = g.call(N.EDIT_TEAM, texts=[bad])
-    assert r.u32 == ((N.EDIT_TEAM_REPLY,), (1,)) and r.strs == ((A,),) and g.teams["sets"][0] == A and g.legacy.team == A
-    for junk in ("", "not json", E):                                        # 坏数据、空队也一样
-        [r] = g.call(N.EDIT_TEAM, texts=[junk])
-        assert r.strs == ((A,),) and g.teams == T(1, 1, [A, B, E, E, E])
+def test_bad_saves_change_nothing_and_reply_the_old_set():
+    g = Game(teams=T(1, 1, [A, B, E, E, E]))
+    for junk in ("", "not json", "5", "[5]", E, team([], [R2]), team(["nobody"])):
+        assert g.edit(junk)[0] == (1, A) and g.main == [[R1], []], junk
+    assert g.edit(team([R2, "nobody"]))[0] == (1, B)                         # 不认识的去掉
+    assert g.edit(team([R1, R1]))[0] == (1, A)                               # 重复的不换成另一只
 
 
-def test_rejected_select_keeps_pc_so_relog_does_not_overwrite_the_selected_set():
-    g = Game(saved={"select": 2, "pc": 2, "sets": [A, B, E, E, E]}, legacy=Legacy(B))
-    g.sync()
-    g.legacy.busy = {"role-local-201"}                                      # 第 1 套里有人在遠征：旧实现不收
-    g.call(N.SELECT_TEAM, ints=[1])
-    assert g.teams["select"] == 1 and g.teams["pc"] == 2 and g.legacy.team == B
-    data, sets, _ = g.relog()
-    assert data["team_select"] == 1 and sets[0] == json.loads(A) and sets[1] == json.loads(B)
-
-
-def test_legacy_team_changed_behind_our_back_lands_in_the_pc_slot():
-    g = Game(saved={"select": 3, "pc": 2, "sets": [A, B, C, E, E]}, legacy=Legacy(B))
-    g.legacy.team = D                                                       # 剧情入队等：旧实现自己改了它那套
-    _, sets, _ = g.sync()
-    assert sets[1] == json.loads(D) and sets[2] == json.loads(C) and sets[0] == json.loads(A)
-
-
-def test_crash_between_the_two_saves_does_not_overwrite_another_set():
-    """选第 2 套时旧实现先落盘（它那套 = B），teams 的 pc 还没来得及写成 2 就停服：重登不能把 B 盖到第 1 套上。"""
-    g = Game(saved={"select": 1, "pc": 1, "sets": [A, B, C, E, E]}, legacy=Legacy(B))
-    _, sets, _ = g.sync()
-    assert [json.dumps(t, separators=(",", ":")) for t in sets[:3]] == [A, B, C] and g.teams["pc"] == 2
-    spaced = json.dumps(json.loads(C), indent=1)                            # 写法不同也认得出是同一套
-    assert N.load_teams({"select": 1, "pc": 1, "sets": [A, B, C, E, E]}, spaced)["pc"] == 3
-
-
-def test_select_keeps_what_legacy_actually_stored():
-    g = Game(saved={"select": 1, "pc": 1, "sets": [A, C, E, E, E]})
-    g.sync()
-    g.legacy.save_team = lambda raw: B                                      # 旧实现滤掉了已经不在的角色
-    g.call(N.SELECT_TEAM, ints=[2])
-    assert g.teams == T(2, 2, [A, B, E, E, E])
+def test_roles_joining_later_land_in_the_main_set():
+    g = Game(teams=T(3, 2, [B, B, C, E, E]), deploy=[302, 201], deploy_uids=[R2])          # 剧情加入的只有角色 id
+    assert g.sync()[1][:3] == [json.loads(t) for t in (B, team([R2, R1]), C)]
 
 
 def test_old_saves_and_bad_shapes():
+    load = lambda teams, **more: TM.load({"roles_owned": [201, 302], "teams": teams, **more})
     eight = [A, B, C, E, E, E, E, E]
-    assert N.load_teams({"select": 2, "pc": 2, "sets": eight}, B) == T(2, 2, [A, B, C, E, E])
-    assert N.load_teams({"select": 2, "sets": eight}, B)["pc"] == 2         # 没有 pc 的早期存档：旧实现存的是选中那套
-    assert N.load_teams({"select": 7, "pc": 8, "sets": eight}, A) == T(1, 1, [A, B, C, E, E])
-    # 越界的套号按第 1 套算；旧实现那套和哪一套都对不上时写进 pc 的位置（客户端只发 1–5，正常存档到不了这里）
-    assert N.load_teams({"select": 7, "pc": 8, "sets": eight}, D) == T(1, 1, [D, B, C, E, E])
-    fresh = T(1, 1, [A, E, E, E, E])
-    for bad in (None, ["x"], {"sets": [A, B]}, {"sets": [1] * 5}, {"select": "x", "pc": True, "sets": [A] * 5}):
-        got = N.load_teams(bad, A)
-        assert got == fresh or (bad == {"select": "x", "pc": True, "sets": [A] * 5} and got["select"] == got["pc"] == 1), bad
+    assert load({"select": 2, "pc": 2, "sets": eight}, **main([R2])) == T(2, 2, [A, B, C, E, E])
+    assert load({"select": 2, "sets": eight}, **main([R2]))["pc"] == 2       # 没有 pc 的早期存档
+    assert load({"select": 7, "pc": 8, "sets": eight}) == T(1, 1, [A, B, C, E, E])
+    for bad in (None, ["x"], {"sets": [A, B]}, {"sets": [1] * 5}):
+        assert load(bad) == T(1, 1, [A, E, E, E, E]), bad
+    teams = {"select": 1, "pc": 2, "sets": [A, B, E, E, E]}
+    assert load(teams, deploy_slots=[5, 5])["deploy"] == [[5, 5, 0, 2, 1, 2, 2, 2]] * 5       # 没有阵形：各套都用主编成那份
+    assert load(dict(teams, deploy=[[0, 0]] * 5), deploy_slots=[1, 1])["deploy"][:2] == [[0, 0, 0, 2, 1, 2, 2, 2], [1, 1, 0, 2, 1, 2, 2, 2]]
 
 
 def test_select_out_of_range_is_clamped():
     g = Game()
-    g.sync()
     assert g.call(N.SELECT_TEAM, ints=[9])[0].u32 == ((N.SELECT_TEAM_REPLY,), (5,)) and g.teams["select"] == 5
     assert g.call(N.SELECT_TEAM, ints=[0])[0].u32 == ((N.SELECT_TEAM_REPLY,), (1,))
     assert g.call(N.SELECT_TEAM)[0].u32 == ((N.SELECT_TEAM_REPLY,), (1,))
 
 
-def test_orbment_resync_follows_the_role_sync():
-    g = Game()
-    g.legacy.orbments = '{"orbments":{}}'
-    _, _, out = g.sync()
-    tail = [r for r in out if r.index == C_ORBMENT]
-    assert out[-2:] == tail and tail[0].strs == (("1",),) and tail[1].strs == (('{"orbments":{}}',),)
-    assert tail[0].u32 == ((N.ORBMENT_SYNC,), ())
+def test_orbments_follow_the_role_sync_only_when_roles_changed():
+    g = Game(_orbment_dirty=True)                                            # 旧代码发的角色
+    out = g.sync()[2]
+    assert [r.u32 for r in out[-2:]] == [((RSY.ORBMENT_SYNC,), ())] * 2 and out[-1].index == C_ORBMENT
+    assert not [r for r in g.sync()[2] if r.index == C_ORBMENT]
 
 
-def test_unchanged_sync_does_not_dirty_the_save():
-    g = Game(saved=T(1, 1, [A, E, E, E, E]))
-    before = g.session["teams"]
-    g.sync()
-    assert g.session["teams"] is before                                     # 内容没变就不写回（也就不落盘）
-
-
-def test_bridge_push_sends_whole_sync_at_once():
-    """旧代码中途重推角色同步（handlers.push_role_sync）：整套同步一次发出、编成有变化就写回并落盘。"""
-    import pytest
+def test_bridge_push_sends_the_whole_sync_at_once():
+    """旧代码中途重推角色同步（handlers.push_role_sync）。"""
     try:
         from server import legacy_bridge as B
         import handlers as H
-        import quests as Q
     except Exception as e:                                                  # 旧实现要它自己的数据文件，CI 上没有
         pytest.skip("旧实现导入失败：%r" % e)
-    legacy = Legacy()
-    legacy.orbments = '{"orbments":{}}'
 
     class Conn:
         silent = False
 
         def __init__(self):
-            self.state, self.sent, self.saved = {"teams": None}, [], 0
+            self.state, self.sent = {"_orbment_dirty": True}, []
+            self.out = self.sent.append
 
-        def providers(self):
-            return legacy.providers()
-
-        def out(self, msgs):
-            self.sent.append(msgs)
-
-    old_push, old_persist = H.push_role_sync, Q.persist
+    old_push = H.push_role_sync
     try:
-        Q.persist = lambda conn: setattr(conn, "saved", conn.saved + 1)
         B.install_role(design())
         conn = Conn()
         H.push_role_sync(conn)
         assert len(conn.sent) == 1 and len(conn.sent[0]) == 4               # 片数、一片、导力器片数、一片：一次发出
-        assert conn.state["teams"] == T(1, 1, [A, E, E, E, E]) and conn.saved == 1
-        H.push_role_sync(conn)
-        assert conn.saved == 1                                              # 编成没变不落盘
     finally:
-        H.push_role_sync, Q.persist = old_push, old_persist
+        H.push_role_sync = old_push
 
 
-def test_deploy_is_per_set_and_follows_legacy_only_for_its_set():
-    g = Game()
-    g.sync()
+def test_formation_is_per_set_and_only_the_main_one_is_used():
+    g = Game(teams=T(1, 1, [A, E, E, E, E]))
     [r] = g.call(N.DEPLOY, ints=[3, 1, 4, 1])                               # 两人的队只发两对
-    assert r.u32 == ((N.DEPLOY_REPLY,), (3, 1, 4, 1, 0, 2, 1, 2)) and g.legacy.deploy == [3, 1, 4, 1, 0, 2, 1, 2]
-    g.call(N.SELECT_TEAM, ints=[2])                                         # 空套：旧实现不换
-    [r] = g.call(N.DEPLOY, ints=[6, 5, 6, 5, 9, 9, 0, 0, 1, 0])               # 重复、越界的去掉，多的照收到 4 个为止
-    assert r.u32[1] == (6, 5, 0, 0, 1, 0, 0, 2) and g.legacy.deploy == [3, 1, 4, 1, 0, 2, 1, 2]
-    data, _, _ = g.sync()
-    assert data["deployment"][:2] == [[3, 1, 4, 1, 0, 2, 1, 2], [6, 5, 0, 0, 1, 0, 0, 2]]
-    assert data["deployment"][2:] == [N.DEFAULT_DEPLOY] * 3
-    g.call(N.EDIT_TEAM, texts=[B])                                          # 第 2 套交给旧实现：这套的阵形一起交过去
-    assert g.legacy.deploy == [6, 5, 0, 0, 1, 0, 0, 2] and g.teams["pc"] == 2
-    g.call(N.SELECT_TEAM, ints=[1])                                         # 换回第 1 套：阵形一起交过去
-    assert g.legacy.deploy == [3, 1, 4, 1, 0, 2, 1, 2] and g.teams["pc"] == 1
+    assert r.u32 == ((N.DEPLOY_REPLY,), (3, 1, 4, 1, 0, 2, 1, 2)) and g.session["deploy_slots"] == [3, 1, 4, 1, 0, 2, 1, 2]
     g.call(N.SELECT_TEAM, ints=[2])
-    assert g.legacy.deploy == [6, 5, 0, 0, 1, 0, 0, 2] and g.teams["pc"] == 2
-    data, _, _ = g.relog()
-    assert data["deployment"][1] == [6, 5, 0, 0, 1, 0, 0, 2] and data["team_select"] == 2
+    [r] = g.call(N.DEPLOY, ints=[6, 5, 6, 5, 9, 9, 0, 0, 1, 0])              # 重复、越界的去掉
+    assert r.u32[1] == (6, 5, 0, 0, 1, 0, 0, 2) and g.session["deploy_slots"][:2] == [3, 1]
+    data, _, _ = g.sync()
+    assert data["deployment"] == [[3, 1, 4, 1, 0, 2, 1, 2], [6, 5, 0, 0, 1, 0, 0, 2]] + [TM.DEFAULT_DEPLOY] * 3
+    g.edit(B)
+    assert g.session["deploy_slots"][:2] == [6, 5] and g.teams["pc"] == 2
+    g.call(N.SELECT_TEAM, ints=[1])
+    assert g.session["deploy_slots"][:2] == [3, 1] and g.teams["pc"] == 1
 
 
-def test_bad_deploy_is_refused_and_replies_the_current_one():
+def test_bad_formation_is_refused_and_replies_the_current_one():
     g = Game()
-    g.sync()
     for bad in ([], [1], [1, 2, 3]):
         [r] = g.call(N.DEPLOY, ints=bad)
-        assert r.u32 == ((N.DEPLOY_REPLY,), tuple(N.DEFAULT_DEPLOY))
-    assert g.legacy.deploy == N.DEFAULT_DEPLOY
-
-
-def test_old_save_without_deploy_takes_the_legacy_one_for_every_set():
-    legacy = Legacy()
-    legacy.deploy = [5, 5, 4, 4, 3, 3, 2, 2]
-    teams = N.load_teams({"select": 1, "pc": 1, "sets": [A, E, E, E, E]}, A, legacy.deploy)
-    assert teams["deploy"] == [[5, 5, 4, 4, 3, 3, 2, 2]] * 5
-    teams = N.load_teams(dict(teams, pc=2, deploy=[[0, 0]] * 5), E, [1, 1])   # 旧实现那份写回 pc 那套；坏的整理好
-    assert teams["deploy"][1] == [1, 1, 0, 2, 1, 2, 2, 2] and teams["deploy"][0] == [0, 0, 0, 2, 1, 2, 2, 2]
+        assert r.u32 == ((N.DEPLOY_REPLY,), tuple(TM.DEFAULT_DEPLOY))
+    assert "deploy_slots" not in g.session
 
 
 def lock_game():
-    g = Game()
-    g.session.update(roles_owned=[201, 302], role_dupes={"201": ["role-local-201#1"]}, role_locked=["role-local-302"])
-    return g
+    return Game(role_locked=[R2])
 
 
 def test_lock_is_stored_per_instance_and_reply_has_both_u32_groups():
     g = lock_game()
     [r] = g.call(N.SET_LOCKED, texts=['{"201":true,"1000000000":true,"302":false,"999":true}'])
     assert r.u32 == ((N.SET_LOCKED_REPLY,), ()) and json.loads(r.strs[0][0]) == {"201": True, "1000000000": True, "302": False}
-    assert g.session["role_locked"] == ["role-local-201", "role-local-201#1"]
+    assert g.session["role_locked"] == [R1, R3]
     [r] = g.call(N.SET_LOCKED, texts=["not json"])
-    assert r.strs == (("{}",),) and g.session["role_locked"] == ["role-local-201", "role-local-201#1"]
+    assert r.strs == (("{}",),) and g.session["role_locked"] == [R1, R3]
 
 
-def test_on_off_ship_drops_only_behavior_none_and_always_replies():
-    g = lock_game()
-    [r] = g.call(N.ON_OFF_SHIP, texts=['{"302":0,"1000000000":11,"201":0,"77":0}'])
-    assert r.u32 == ((N.ON_OFF_SHIP_REPLY,), ()) and g.legacy.off == ["role-local-302", "role-local-201"]
-    [r] = g.call(N.ON_OFF_SHIP, texts=["[]"])
-    assert r.u32 == ((N.ON_OFF_SHIP_REPLY,), ()) and g.legacy.off == ["role-local-302", "role-local-201"]
+def cabin(crew, line=None):
+    return {"cabin_id": 1, "origin_id": 1, "slot_id": 1, "level": 1, "crew": list(crew), "tech": [], "produce_line": line or {}}
+
+
+@pytest.fixture
+def ship(monkeypatch):
+    """R2、R3 在生产的舱室里。上限加成不在这里测。"""
+    monkeypatch.setattr(AS.Ship, "limits", lambda self: {"crew": 0})
+    return Game(airship={**AS.new(), "cabins": {"1": cabin([R2, R3], {"1": {"recipe": 1}})}}, ship_bonus={"crew": 0})
+
+
+def pushes(out):
+    """飞行船 17 的名单，和 564 {同步键: 状态}。"""
+    gone = [json.loads(r.strs[0][0])["remove_crew_list"] for r in out if r.index == C_AIRSHIP]
+    return gone, {r.u32[1][0]: json.loads(r.strs[0][0])["id"] for r in out if r.u32[0] == (564,)}
+
+
+def test_crew_put_into_the_team_leave_the_ship(ship):
+    reply, rest = ship.edit(team([R1, R2]))
+    assert reply == (1, team([R1, R2])) and ship.session["airship"]["cabins"]["1"]["crew"] == [R3]
+    assert pushes(rest) == ([{R2: True}], {201: 2, 302: 2, 1000000000: AS.IDLE})            # 同舱剩下的人从生产变成待机
+    assert ship.session["airship"]["cabins"]["1"]["produce_line"] == {}
+
+
+def test_losing_a_crew_bonus_pushes_the_smaller_limits(ship, monkeypatch):
+    ship.session["ship_bonus"] = {"crew": 5}
+    monkeypatch.setattr(AS.Ship, "limits", lambda self: {"crew": len(self.st["cabins"]["1"]["crew"])})
+    _, rest = ship.edit(team([R1, R2]))
+    assert ship.session["ship_bonus"] == {"crew": 1} and [r for r in rest if r.index == C_BACKPACK]
+    data = json.loads([r for r in rest if r.u32[0] == (RSY.SYNC_REPLY,)][1].strs[0][0])
+    assert data["max_number"] == 51 - 800
+
+
+def test_roles_on_an_expedition_cannot_join_a_team_or_leave_the_ship(ship):
+    ship.session["airship"]["expeditions"] = {"1": {"members": [R2, R3]}}
+    ship.session["teams"] = T(1, 1, [A, B, E, E, E])
+    before = json.dumps(ship.session["airship"])
+    assert ship.edit(team([R1, R2]))[0] == (1, A)
+    ship.call(N.SELECT_TEAM, ints=[2])
+    assert ship.teams["select"] == 2 and ship.teams["pc"] == 1 and ship.main == [[R1], []]
+    [r] = ship.call(N.ON_OFF_SHIP, texts=['{"302":0}'])
+    assert r.u32 == ((N.ON_OFF_SHIP_REPLY,), ()) and json.dumps(ship.session["airship"]) == before
+
+
+def test_on_off_ship_drops_only_behavior_none_and_always_replies(ship):
+    *rest, r = ship.call(N.ON_OFF_SHIP, texts=['{"302":0,"1000000000":11,"201":0,"77":0}'])
+    assert r.u32 == ((N.ON_OFF_SHIP_REPLY,), ()) and pushes(rest) == ([{R2: True}], {302: 0, 1000000000: AS.IDLE})
+    [r] = ship.call(N.ON_OFF_SHIP, texts=["[]"])
+    assert r.u32 == ((N.ON_OFF_SHIP_REPLY,), ())

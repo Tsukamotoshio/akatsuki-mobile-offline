@@ -104,8 +104,8 @@ def save(**kw):
     return {**s, **kw}
 
 
-def ship(s, now=T0, in_team=lambda uid, rid: False, seed=1):
-    return A.Ship(Design(), s, lambda uid: CREW.get(uid, {}), now, in_team, random.Random(seed))
+def ship(s, now=T0, seed=1):
+    return A.Ship(Design(), s, lambda uid: CREW.get(uid, {}), now, random.Random(seed))
 
 
 def furnished(*uids):
@@ -219,18 +219,19 @@ def test_equipment_needs_the_group_and_the_cabin_rank():
 
 def test_crew_must_be_free_and_moves_between_cabins():
     s = furnished(AMY, BEN)
-    h = ship(s, in_team=lambda uid, rid: rid == 13)
+    s.update(deploy=[13], deploy_uids=["role-local-13"])
+    h = ship(s)
     h.buy(2, MONEY)
     h.produce(1, 1, 100, 1)
-    assert A.work_of(h.st, AMY) == A.PRODUCING and A.work_of(h.st, "role-local-13") == 0
+    assert A.behaviors(s) == {AMY: A.PRODUCING, BEN: A.PRODUCING, "role-local-13": 2}
     refused(h.set_crew, 2, ["role-local-13"])                      # 在编成里
     refused(h.set_crew, 2, ["nobody"])
     refused(h.set_crew, 2, ["role-local-14"])                      # 素材用的角色
     refused(h.set_crew, 2, [AMY, BEN, "role-local-13"])
     assert h.set_crew(2, [AMY]) == ([AMY, BEN], [1])               # 原来那舱的生产中止，剩下的人也变了
-    assert h.cabin(1)["crew"] == [BEN] and not h.cabin(1)["produce_line"] and A.work_of(h.st, BEN) == A.IDLE
+    assert h.cabin(1)["crew"] == [BEN] and not h.cabin(1)["produce_line"] and A.behaviors(s)[BEN] == A.IDLE
     h.st["expeditions"] = {"2": {"members": [AMY]}}
-    assert A.work_of(h.st, AMY) == A.EXPEDITION
+    assert A.behaviors(s)[AMY] == A.EXPEDITION and A.away(s) == {AMY}
     for call in ((h.set_crew, 1, [AMY]), (h.set_crew, 2, []), (h.clear_crew, 2), (h.to_storage, 2), (h.produce, 2, 1, 105, 1)):
         refused(*call)
     s["conquering"] = {"teams": {"1": [BEN]}}
@@ -348,8 +349,7 @@ def test_capacity_counts_the_ship():
 # ---- 路由 ----
 def call(s, cmd, *args, strs=(), at=T0):
     clock, counts = FixedClock(datetime.fromtimestamp(at, timezone.utc)), Counted()
-    ctx = Ctx(clock=clock, session=s, design=Design(), legacy={"behavior": lambda uid, rid: 2 if rid == 13 else 0,
-                                                                "roles_sync": lambda teams: [(C_ROLE, [[257]], [["{}"]])]}, events=counts)
+    ctx = Ctx(clock=clock, session=s, design=Design(), events=counts)
     router = Router()
     N.register(router)
     router.dispatch(ctx, Rpc.make(S_AIRSHIP, [[N.M.up[cmd]], list(args)], (), (), [list(strs)]))
@@ -364,6 +364,7 @@ def replies(out, index=C_AIRSHIP):
 @pytest.fixture(autouse=True)
 def crew(monkeypatch):
     monkeypatch.setattr(AX, "crew_of", lambda design, session: lambda uid: CREW.get(uid, {}))
+    monkeypatch.setattr(AX, "push", lambda ctx, **kw: ctx.send(C_ROLE, u32=[[257]], strs=[["{}"]]))
 
 
 def test_replies():
@@ -374,6 +375,7 @@ def test_replies():
     out, _ = call(s, "AddMultipleCrew", 1, strs=[AMY])
     assert replies(out) == [([[36], [1, 1]], [[AMY]])]
     assert replies(out, C_ROLE) == [([[564], [11]], [['{"id":11,"is_real":true}']])]
+    s.update(deploy=[13], deploy_uids=["role-local-13"])
     out, _ = call(s, "AddMultipleCrew", 1, strs=["role-local-13"])
     assert replies(out) == [([[36], [0, 1]], [[]])]                # 编成里的
     out, _ = call(s, "StartProduce", 1, 1, 51, 100, 2)

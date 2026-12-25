@@ -14,6 +14,7 @@ from server.net.rpc import Rpc                                      # noqa: E402
 from server.services import currency as CUR                         # noqa: E402
 from server.services import energy as EN                            # noqa: E402
 from server.services import quest as Q                              # noqa: E402
+from server.services import role_sync as RSY                       # noqa: E402
 from server.services import story as ST                             # noqa: E402
 from server.services import story_link as SL                        # noqa: E402
 from server.services import trigger as TR                           # noqa: E402
@@ -132,10 +133,13 @@ def test_client_triggers_are_checked_and_never_pull_a_quest_back():
     assert state(s, 1) == (3, 3, 0)
 
 
-def test_a_role_joining_in_the_story_is_synced_in_the_team():
+def test_a_role_joining_in_the_story_is_synced_in_the_team(monkeypatch):
     s, synced = {}, []
-    play(s, "client_trigger", 70, roles_sync=lambda teams: synced.append((teams, list(s["deploy"]))) or [], level_messages=lambda: [], roles_got=lambda new: [])
-    assert s["roles_owned"] == [201, 302, 67] and synced == [(None, [201, 302])]                                                          # 同步时读到的已经是编进新角色的队伍
+    monkeypatch.setattr(RSY, "fit", lambda design, now: None)
+    monkeypatch.setattr(RSY, "messages", lambda design, now, orbments: synced.append(list(now["deploy"])) or [])
+    monkeypatch.setattr(RSY.LV, "messages", lambda design, now: [])
+    play(s, "client_trigger", 70)
+    assert s["roles_owned"] == [201, 302, 67] and synced == [[201, 302]]                                                          # 同步时读到的已经是编进新角色的队伍
 
 
 def test_a_scene_waiting_for_its_condition_is_not_skipped():

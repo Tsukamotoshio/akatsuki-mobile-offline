@@ -14,7 +14,8 @@ from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import role_power as P                        # noqa: E402
 from server.services import role_training as T                     # noqa: E402
 from server.services.role_data import instances                    # noqa: E402
-from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, idle, role, state  # noqa: E402
+from server.tests.ship import aboard                               # noqa: E402
+from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
 
 ORE = 700
 TABLES = copy.deepcopy(BASE_TABLES)
@@ -54,7 +55,7 @@ def setup(**extra):
 
 def test_return_resets_the_role_and_pays_the_gifts():
     s = setup(role_attr_bonus={U107: {"2": 3}}, equip_lv={"107": [4, 4]}, role_dupes={})
-    r = P.role_return(Design(), s, U107, idle, {})
+    r = P.role_return(Design(), s, U107, {})
     assert (r["old_id"], r["id"]) == (107, 105) and s["role_lv"][U107] == {"lv": 1, "xp": 0} and (105, U107) in [(rid, u) for _, u, rid in instances(s)]
     assert s["currencies"]["1"] == [4200, 0] and s["currencies"]["16"] == [100, 0]                  # 800 BC 费用；觉醒退回的米拉礼物盒
     assert U107 not in s["role_attr_bonus"] and "107" not in s["equip_lv"]
@@ -63,22 +64,22 @@ def test_return_resets_the_role_and_pays_the_gifts():
 
 
 def test_return_refusals_change_nothing():
-    base = setup(role_locked=["role-local-207"], deploy_uids=["role-local-106"])
-    for uid, behavior in [("nobody", idle), ("role-local-406", idle), ("role-local-207", idle), ("role-local-106", idle), (U107, lambda u, r: 11)]:
+    base = setup(role_locked=["role-local-207"], deploy=[106], deploy_uids=["role-local-106"], airship=aboard(U107))
+    for uid in ("nobody", "role-local-406", "role-local-207", "role-local-106", U107):
         s = copy.deepcopy(base)
         with pytest.raises(T.Failed):
-            P.role_return(Design(), s, uid, behavior, {})
+            P.role_return(Design(), s, uid, {})
         assert s == base
     s = setup(currencies={"1": [799, 0]})
     with pytest.raises(T.Failed):
-        P.role_return(Design(), s, U107, idle, {})
+        P.role_return(Design(), s, U107, {})
     assert s["currencies"]["1"] == [799, 0]
 
 
 def test_inherit_swaps_forms_levels_proficiency_and_potential():
     s = setup(roles_owned=[106, 207], role_lv={"role-local-106": {"lv": 3, "xp": 1}, U207: {"lv": 35, "xp": 9}},
               role_attr_bonus={"role-local-106": {"2": 4}}, equip_lv={"106": [1, 1], "207": [8, 8]})
-    r = P.inherit(Design(), s, "role-local-106", U207, idle)
+    r = P.inherit(Design(), s, "role-local-106", U207)
     assert r["ids"] == [107, 206] and s["currencies"]["1"] == [2000, 0]                            # 返还类型 1：基础角色付 3000 BC（cost 40002）
     assert s["role_lv"]["role-local-106"] == {"lv": 35, "xp": 9} and s["role_lv"][U207] == {"lv": 3, "xp": 1}
     assert s["role_attr_bonus"] == {U207: {"2": 4}} and s["equip_lv"] == {"107": [8, 8], "206": [1, 1]}
@@ -87,19 +88,20 @@ def test_inherit_swaps_forms_levels_proficiency_and_potential():
 
 def test_inherit_clears_kizuna_and_refuses_bad_pairs():
     s = setup(roles_owned=[106, 207], kizuna={"role-local-106": {"members": ["x"], "scores": [1]}, "other": {"members": [U207, "y"], "scores": [2, 3]}})
-    P.inherit(Design(), s, "role-local-106", U207, idle)
+    P.inherit(Design(), s, "role-local-106", U207)
     assert s["kizuna"] == {"other": {"members": ["y"], "scores": [3]}}
     base = setup(roles_owned=[106, 207, 302, 406], role_locked=[U207])
-    for a, b, behavior in [("role-local-106", "role-local-106", idle), ("role-local-106", "nobody", idle), ("role-local-106", U207, idle),
-                           ("role-local-106", "role-local-302", idle), ("role-local-106", "role-local-406", idle),
-                           ("role-local-106", "role-local-207", lambda u, r: 15)]:
-        t = copy.deepcopy(base)
+    for a, b, ship in [("role-local-106", "role-local-106", None), ("role-local-106", "nobody", None), ("role-local-106", U207, None),
+                           ("role-local-106", "role-local-302", None), ("role-local-106", "role-local-406", None),
+                           ("role-local-106", "role-local-207", aboard("role-local-106", away=True))]:
+        t = copy.deepcopy({**base, "airship": ship})
+        before = copy.deepcopy(t)
         with pytest.raises(T.Failed):
-            P.inherit(Design(), t, a, b, behavior)
-        assert t == base
+            P.inherit(Design(), t, a, b)
+        assert t == before
     poor = setup(roles_owned=[106, 207], currencies={"1": [999, 0]})
     with pytest.raises(T.Failed):
-        P.inherit(Design(), poor, "role-local-106", U207, idle)
+        P.inherit(Design(), poor, "role-local-106", U207)
     assert poor["currencies"]["1"] == [999, 0]
 
 
@@ -125,7 +127,7 @@ def test_routes_reply_and_resync():
 
 def test_inherit_between_two_forms_of_the_same_role_group_keeps_both_instances():
     s = setup(roles_owned=[106, 107], role_lv={"role-local-106": {"lv": 3}, U107: {"lv": 30}}, equip_lv={"106": [1, 1], "107": [5, 5]})
-    r = P.inherit(Design(), s, "role-local-106", U107, idle)
+    r = P.inherit(Design(), s, "role-local-106", U107)
     assert r["ids"] == [107, 106]
     assert sorted((rid, u) for _, u, rid in instances(s)) == [(106, U107), (107, "role-local-106")]
     assert len({u for _, u, _ in instances(s)}) == 2 and s["role_lv"]["role-local-106"]["lv"] == 30 and s["role_lv"][U107]["lv"] == 3
@@ -134,7 +136,7 @@ def test_inherit_between_two_forms_of_the_same_role_group_keeps_both_instances()
 
 def test_return_when_the_basic_form_is_already_owned_makes_a_copy():
     s = setup(roles_owned=[105, 107], role_lv={"role-local-105": {"lv": 9}, U107: {"lv": 20}})
-    P.role_return(Design(), s, U107, idle, {})
+    P.role_return(Design(), s, U107, {})
     assert sorted((rid, u) for _, u, rid in instances(s)) == [(105, "role-local-105"), (105, U107)] and s["role_lv"][U107] == {"lv": 1, "xp": 0}
     assert s["role_lv"]["role-local-105"] == {"lv": 9}
 

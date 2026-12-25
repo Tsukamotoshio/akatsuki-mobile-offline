@@ -96,7 +96,7 @@ def drop(conn):
 
 def main_side(conn):
     run = conn.state.get(DG.RUN)
-    starters, bench = conn.team_members(run if RS.in_dungeon(run) else None)      # 通关了还没离开的不算
+    starters, bench = DG.members(conn.state, run if RS.in_dungeon(run) else None)      # 通关了还没离开的不算
     return {"starters": starters, "bench": bench, "slots": conn.state.get("deploy_slots")}
 
 

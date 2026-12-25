@@ -8,7 +8,7 @@ from server.services import role_data as R                         # noqa: E402
 
 def role(rid, group, avatar=0, orbment=7, level_group=1, weapon=500001, armor=400001):
     return {"_id": rid, "_roleGroup": group, "_avatarId": avatar, "_orbment": orbment, "_levelGroup": level_group,
-            "_weapon": weapon, "_armor": armor}
+            "_weapon": weapon, "_armor": armor, "_craftGroup": 0}
 
 
 class Design:
@@ -28,7 +28,7 @@ def design():
                                     role(62106, 621, avatar=62101), role(62112, 621, avatar=62112),
                                     role(70005, 700, avatar=70005, orbment=0, level_group=9), role(501, 501, level_group=2))},
         level={1: {"_lvMin": 1, "_lvMax": 80}, 2: {"_lvMin": 30, "_lvMax": 30}},
-        orbment={7: {"_defaultMasterQuartz": 0, "_slotDefaultRanks": [1, 0, 0, 0, 1, 1],
+        orbment={7: {"_id": 7, "_defaultMasterQuartz": 0, "_slotDefaultRanks": [1, 0, 0, 0, 1, 1],
                      "_slotDefaultQuartzs": [302001, 0, 0, 0, 0, 0],
                      "_slotCostsOnUpgrade": ["150011", "150013,150014", "150012", "", "150013", "150012"],
                      "_slotEpsOnUpgrade": ["37", "75,90", "50", "", "75", "50"]}},
@@ -42,8 +42,8 @@ def design():
 D = design()
 
 
-def payload(state, extra=None):
-    return R.RoleData(D).payload(state, extra)
+def payload(state, doing=()):
+    return R.RoleData(D).payload(state, doing)
 
 
 def test_instances_list_base_then_dupes_with_global_dupe_numbers():
@@ -127,10 +127,9 @@ def test_attr_bonus_and_lock_are_per_instance():
     assert "attr_bonus" not in base and dupe["attr_bonus"] == {"21": 3}
 
 
-def test_unknown_roles_are_left_out_and_extra_fills_fields():
-    seen = []
-    out = payload({"roles_owned": [201, 99999]}, lambda rid, uid, d: (seen.append((rid, uid)), d.update(behavior={"id": 2})))
-    assert list(out) == ["201"] and out["201"]["behavior"] == {"id": 2} and seen == [(201, "role-local-201")]
+def test_unknown_roles_are_left_out_and_only_busy_ones_carry_a_behavior():
+    out = payload({"roles_owned": [201, 302, 99999]}, {"role-local-201": 2})
+    assert list(out) == ["201", "302"] and out["201"]["behavior"] == {"id": 2, "is_real": True} and "behavior" not in out["302"]
 
 
 def test_payload_does_not_change_the_save():

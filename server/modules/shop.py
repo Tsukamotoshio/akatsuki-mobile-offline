@@ -23,6 +23,7 @@ from ..services import currency as CUR
 from ..services import energy as EN
 from ..services import shop as SH
 from ..services.role_instances import full_message
+from ..services.role_sync import push as push_roles
 from ..services.role_training import Failed
 
 M = MODULES["shop"]
@@ -95,11 +96,7 @@ def register(router):
             index, u32, s32, strs = CUR.update_rpc(update)
             ctx.send(index, u32=u32, s32=s32, strs=strs)
         if result["gave_roles"]:
-            teams = ctx.legacy["roles_teams"](ctx.state("teams"))
-            ctx.put("teams", teams)
-            ctx.put("_orbment_dirty", True)
-            ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
-            ctx.defer(ctx.legacy["level_messages"])
+            push_roles(ctx)
         return result
 
     @router.route(S_SHOP, BUY)

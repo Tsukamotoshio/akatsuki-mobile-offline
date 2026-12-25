@@ -91,7 +91,7 @@ def test_start_counts_power_and_luck_and_pays():
     s = save()
     task = E.start(ship(s), 1, 2, 1, 1)
     assert (task["level"], task["luck"], task["rate"], task["end"]) == (1050, 4 + 2 + 30 + 90, 52, T0 + 1800)
-    assert CUR.get(s, 16) == 1000 and B.count(s, TEAR, ()) == 0 and A.work_of(s["airship"], AMY) == A.EXPEDITION
+    assert CUR.get(s, 16) == 1000 and B.count(s, TEAR, ()) == 0 and A.behaviors(s)[AMY] == A.EXPEDITION
     refused(E.start, ship(s), 1, 1, 0, 0)                          # 已经在遠征
     assert E.start(ship(save(), design=Design([(E.POWER_DOWN, 10, 15), (E.LUCK, 5, 9)])), 1, 1, 0, 0)["rate"] == 58
     refused(E.start, ship({**save(), "currencies": {}}), 1, 1, 1, 0)
@@ -128,8 +128,7 @@ def test_full_bag_mails_the_goods(monkeypatch):
 # ---- 路由 ----
 def call(s, cmd, *args, at=T0):
     done = Counted()
-    legacy = {"behavior": lambda uid, rid: 0, "roles_sync": lambda teams: [(C_ROLE, [[257]], [["{}"]])], "level_messages": lambda: []}
-    ctx = Ctx(clock=FixedClock(datetime.fromtimestamp(at, timezone.utc)), session=s, design=Design(), legacy=legacy, events=done)
+    ctx = Ctx(clock=FixedClock(datetime.fromtimestamp(at, timezone.utc)), session=s, design=Design(), events=done)
     router = Router()
     N.register(router)
     router.dispatch(ctx, Rpc.make(S_EXPEDITION, [[N.M.up[cmd]], list(args)], (), (), [[]]))
@@ -144,6 +143,7 @@ def replies(out, index=C_EXPEDITION):
 @pytest.fixture(autouse=True)
 def fakes(monkeypatch):
     monkeypatch.setattr(AX, "crew_of", lambda design, session: lambda uid: CREW.get(uid, {}))
+    monkeypatch.setattr(N, "push_roles", lambda ctx, **kw: ctx.send(C_ROLE, u32=[[257]], strs=[["{}"]]))
     monkeypatch.setattr(N, "RoleData", lambda design: None)
     monkeypatch.setattr(N, "gain_xp", lambda design, builder, s, uid, rid, xp: s.setdefault("role_lv", {}).update({uid: {"lv": 2, "xp": xp}}) or (1, 2))
 

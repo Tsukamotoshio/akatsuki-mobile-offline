@@ -129,16 +129,10 @@ def groups(design):
             for cid, r in sorted(design.table("cron").items()) if r["_action"] == schedule.ACT_TOWER_OPEN}
 
 
-def default_team(team_json, deploy):
-    """玩家当前那套编成（[[先发×4], [替补×4]] 的 JSON，空位 null）→ (队员列表, 站位)。
-    塔的编成是扁平的：先发不满 4 人时没法把替补放在第 5 位以后，就只带先发。"""
-    try:
-        rows = json.loads(team_json)
-    except (TypeError, ValueError):
-        rows = []
-    starters = [u for u in (rows[0] if rows else []) if u]
-    bench = [u for u in (rows[1] if len(rows) > 1 else []) if u] if len(starters) == 4 else []
-    return starters + bench, list(deploy or [])
+def default_team(main, deploy):
+    """主编成 [[先发 uid…], [替补 uid…]] → (队员列表, 站位)。塔的编成是扁平的：先发不满 4 人时没法把替补放在第 5 位以后，就只带先发。"""
+    starters, bench = main
+    return starters + (bench if len(starters) == 4 else []), list(deploy)
 
 
 def team_of(saved, group, default, owned=None):

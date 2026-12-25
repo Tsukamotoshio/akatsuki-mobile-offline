@@ -25,7 +25,6 @@ from server.core.context import Ctx                              # noqa: E402
 from server.core.dispatch import Router                          # noqa: E402
 from server.data import Design                                   # noqa: E402
 from server.modules import register_all                          # noqa: E402
-from server.modules import role as R                             # noqa: E402
 from server.net.rpc import Rpc                                   # noqa: E402
 from server.proto import MODULES                                 # noqa: E402
 
@@ -103,10 +102,7 @@ class Providers(dict):
 
     def __init__(self):
         super().__init__(
-            capacity=lambda: (-750, 800), deployment=lambda: R.DEFAULT_DEPLOY, team=lambda: R.EMPTY_TEAM, craft_data=lambda: {},
-            roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY), behavior=lambda uid, rid: 0,
-            team_power=lambda: 0, recent_power=lambda: 0, event_shop=lambda event: 0, role_extra=lambda rid, uid, data: None, orbment_resync=lambda: None,
-            save_team=lambda raw: None, save_deployment=lambda slots: None)          # 旧实现收不下（真的会校验队员）
+            team_power=lambda: 0, recent_power=lambda: 0, event_shop=lambda event: 0)
 
     def __missing__(self, key):
         return lambda *a, **k: []

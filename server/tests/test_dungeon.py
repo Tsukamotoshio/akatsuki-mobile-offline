@@ -449,7 +449,7 @@ def test_enemies_do_not_stand_on_each_other(sizes):
 
 def test_route_team_order_only_changes_this_run():
     s, legacy = state(), Legacy()
-    legacy["team"] = lambda: json.dumps([["a", "b", None, None], ["c", None, None, None]])
+    s.update(roles_owned=[1, 2, 3], role_uid_override={"1": "a", "2": "b", "3": "c"}, deploy=[1, 2], team_sub=[3])
     call(s, 0, (101, 101), legacy)
     [reply] = call(s, 23, (2, 0, 1), legacy)
     assert reply.s32 == ((532,), (2, 0, 1)) and s["dungeon_run"]["team"] == ["c", "a", "b"]
@@ -481,7 +481,9 @@ def test_healing_between_battles_uses_what_the_last_battle_left(monkeypatch):
     skill["_costDungeon"] = 60
     assert cast("a", ["b"]) == ([], left)                                                        # EP 不够
     s, legacy = state(), Legacy()
-    legacy.update(team=lambda: "[[],[]]", team_members=lambda run: team, craft_data=dict, team_condition=lambda: left)
+    legacy.update(team_condition=lambda: left)
+    monkeypatch.setattr(N, "craft_data", lambda design, session: {})
+    s.update(roles_owned=[1, 2, 3], role_uid_override={"1": "a", "2": "b", "3": "c"}, deploy=[1], team_sub=[2, 3])
     call(s, 0, (101, 101), legacy)
     skill["_costDungeon"] = 20
     router = Router()

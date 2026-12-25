@@ -16,6 +16,7 @@ from ..services import achievement as AC
 from ..services import achievement_count as AN
 from ..services import bag as B
 from ..services import currency as CUR
+from ..services.role_sync import push as push_roles
 
 M = MODULES["achievement"]
 log = logging.getLogger(__name__)
@@ -86,11 +87,7 @@ def register(router):
                 ctx.send(index, u32=u32, s32=s32, strs=strs)
         AN.claimed(ctx, [r["aid"] for r in results])
         if any(r["gave_roles"] for r in results):
-            teams = ctx.legacy["roles_teams"](ctx.state("teams"))
-            ctx.put("teams", teams)
-            ctx.put("_orbment_dirty", True)
-            ctx.defer(lambda: ctx.legacy["roles_sync"](teams))
-            ctx.defer(ctx.legacy["level_messages"])
+            push_roles(ctx)
 
     @router.route(S_ACHIEVEMENT, REWARD)
     def reward(ctx, rpc):

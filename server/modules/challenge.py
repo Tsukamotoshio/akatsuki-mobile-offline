@@ -14,6 +14,7 @@ from ..services import bag as B
 from ..services import challenge as CH
 from ..services import currency as CUR
 from ..services import role_data as RD
+from ..services import team as TM
 
 M = MODULES["challenge"]
 D = M.down
@@ -32,16 +33,15 @@ def _send_sync(ctx, st):
 
 def _team(ctx):
     """总榜点开看的阵容：当前主编成 [[先发 RoleData…], [替补…]]。"""
-    state, builder, extra = ctx.session, RD.RoleData(ctx.design), ctx.legacy["role_extra"]
+    state, builder = ctx.session, RD.RoleData(ctx.design)
     owned = {uid: rid for _, uid, rid in RD.instances(state)}
-    rows = []
-    for row in json.loads(ctx.legacy["team"]()):
+    rows, doing = [], TM.positions(state)
+    for row in TM.members(state):
         members = []
-        for uid in row:
-            data = builder.build(state, owned[uid], uid, owned) if uid in owned else None
+        for rid, uid in row:
+            data = builder.build(state, rid, uid, owned)
             if data:
-                extra(owned[uid], uid, data)
-                members.append(data)
+                members.append({**data, "behavior": RD.behavior(doing[uid])})
         rows.append(members)
     return rows
 

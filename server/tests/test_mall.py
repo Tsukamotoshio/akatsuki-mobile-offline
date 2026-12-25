@@ -13,7 +13,6 @@ from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_BACKPACK, C_CURRENCY, C_MALL, S_MALL     # noqa: E402
 from server.modules import mall as N                               # noqa: E402
-from server.modules import role as R                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import bag as B                               # noqa: E402
 from server.services import mall as M                              # noqa: E402
@@ -165,8 +164,6 @@ def call(session, cmd, ints=()):
     router = Router()
     N.register(router)
     providers = Legacy().providers()
-    providers.update(roles_teams=lambda saved: R.load_teams(saved, R.EMPTY_TEAM, R.DEFAULT_DEPLOY),
-                     roles_sync=lambda teams: R.sync_messages(Design(), session, providers, teams)[1], roles_got=lambda rids: None)
     ctx = Ctx(FixedClock(NOW), session, design=Design(), legacy=providers)
     return router.dispatch(ctx, Rpc.make(S_MALL, s32=[[cmd], list(ints)], strs=[[]]))
 
@@ -209,7 +206,7 @@ def test_full_roster_refuses_a_bc_priced_role_pack_without_charging():
 def test_buying_a_role_pack_through_the_module_syncs_roles_after_the_changes():
     s = setup()
     out = call(s, N.BUY, [13, 0, 10, 1])
-    assert 66 in s["roles_owned"] and s["currencies"]["1"][0] == 490 and s["_orbment_dirty"] is True
+    assert 66 in s["roles_owned"] and s["currencies"]["1"][0] == 490
     assert [o.s32[0] for o in mall_out(out)] == [(259,), (257,)] and any(o.index == C_CURRENCY for o in out)
 
 

@@ -24,6 +24,7 @@ from . import trigger as TR
 from . import tutorial as TU
 from .mall import View as MallView
 from .rewards import Rewards
+from .role_sync import push as push_roles
 
 GIVEN = "granted_giftbox_triggers"                          # 旧存档键，旧实现记的是 "触发器:礼盒"，这里记触发器号
 KEYS = ("quests", GIVEN, *EN.KEYS, *RI.GRANT_KEYS)
@@ -378,9 +379,7 @@ def play(ctx, ask, *args, tell=True):
     moved = work.get("quests") != ctx.state("quests")
     ctx.put_work(work)
     if story.gave_roles:
-        ctx.put("_orbment_dirty", True)
-        ctx.defer(lambda: ctx.legacy["roles_sync"](None))       # 剧情加入的角色会编进队伍：提交之后才读得到新队伍
-        ctx.defer(ctx.legacy["level_messages"])
+        push_roles(ctx)
     for index, u32, u64, s32, strs in story.out:
         if tell or index not in (C_QUEST, C_TRIGGER):
             ctx.send(index, u32=u32, u64=u64, s32=s32, strs=strs)
