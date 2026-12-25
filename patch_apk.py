@@ -30,12 +30,13 @@
 - 游戏内的管理页入口（apk_inject/ 下手写的 smali）：画面上一个可拖动的小圆点，点一下弹出小窗（WebView）打开管理页
   http://<host>:<admin-port>/（server/admin.py；管理页要认这个地址，所以 config/server.json 的 game_host 要和 --host 一样）。
   放进新的 classesN.dex，在清单里登记成 ContentProvider（应用启动时系统先建它，它再挂 Activity 生命周期回调），游戏自己的代码不动。
-  --admin-port 0 不加。现在只在模拟器里能用：管理页只听电脑的 127.0.0.1，真机经局域网连不到（手机内运行 K7 时地址换成 127.0.0.1）。
+  --admin-port 0 不加。管理页只听 127.0.0.1：服务器装在应用里（--embed）时手机和模拟器都能用，服务器在电脑上时只有模拟器能用。
 
 包名不变，OBB 仍放在 Android/obb/com.userjoy.brcmjp/。签名换成调试密钥，装之前要先卸载原版。
 
 用法：
-  python tools/jp_mobile/patch_apk.py <原版 APK> -o <输出 APK> --host 10.0.2.2
+  python tools/jp_mobile/patch_apk.py <原版 APK> -o <输出 APK> --embed <下载缓存目录>    服务器装在应用里
+  python tools/jp_mobile/patch_apk.py <原版 APK> -o <输出 APK> --host 10.0.2.2           服务器在电脑上（开发用）
 
 需要 Java 17+（--java，或 PATH 里的 java）。apktool 和 uber-apk-signer 不在时会下载到 --tools-dir，
 版本固定、校验 sha256。
@@ -52,6 +53,7 @@ import urllib.request
 
 import UnityPy
 
+import embed
 from design import font_tc
 
 TOOLS = {
@@ -275,18 +277,31 @@ def patch_so(work, lib, patches):
         f.write(so)
 
 
-def inject_admin_dot(work, url):
-    """apk_inject/ 的 smali 放进下一个 smali_classesN（URL 填进去），清单里登记 provider。"""
-    manifest = os.path.join(work, "AndroidManifest.xml")
-    text = open(manifest, encoding="utf-8").read()
-    if "orpheus.AdminDot" in text:
-        raise SystemExit("清单里已经有 orpheus.AdminDot：这个 APK 改过了，请用原版")
-    if text.count("</application>") != 1:
-        raise SystemExit("AndroidManifest.xml 的格式和预期不符")
+def next_dex(work):
+    """下一个空着的 classesN.dex 的编号（已有的 dex 和 smali 目录都算）。"""
     names = os.listdir(work)
     taken = [int(n[len("classes"):-len(".dex")] or 1) for n in names if n.startswith("classes") and n.endswith(".dex")]
     taken += [int(n[len("smali_classes"):]) for n in names if n.startswith("smali_classes")] + [1] * ("smali" in names)
-    target = os.path.join(work, "smali_classes%d" % (max(taken, default=1) + 1))
+    return max(taken, default=1) + 1
+
+
+def add_components(work, xml):
+    """往清单的 <application> 末尾加组件。"""
+    manifest = os.path.join(work, "AndroidManifest.xml")
+    with open(manifest, encoding="utf-8") as f:
+        text = f.read()
+    if text.count("</application>") != 1:
+        raise SystemExit("AndroidManifest.xml 的格式和预期不符")
+    if xml in text:
+        raise SystemExit("清单里已经有我们加的组件：这个 APK 改过了，请用原版")
+    with open(manifest, "w", encoding="utf-8") as f:
+        f.write(text.replace("</application>", "    " + xml + "\n    </application>"))
+
+
+def inject_admin_dot(work, url):
+    """apk_inject/ 的 smali 放进下一个 smali_classesN（URL 填进去），清单里登记 provider。"""
+    add_components(work, PROVIDER)
+    target = os.path.join(work, "smali_classes%d" % next_dex(work))
     for root, _, files in os.walk(INJECT):
         for name in files:
             if name.endswith(".smali"):
@@ -297,8 +312,6 @@ def inject_admin_dot(work, url):
                     code = f.read().replace("@ADMIN_URL@", url)
                 with open(dst, "w", encoding="utf-8") as f:
                     f.write(code)
-    with open(manifest, "w", encoding="utf-8") as f:
-        f.write(text.replace("</application>", "    " + PROVIDER + "\n    </application>"))
     print("管理页小圆点：%s → %s，打开 %s" % (INJECT, os.path.basename(target), url))
 
 
@@ -306,23 +319,26 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("apk", help="原版 APK（com.userjoy.brcmjp-1.1.52.360.apk）")
     ap.add_argument("-o", "--out", required=True, help="输出 APK")
-    ap.add_argument("--host", required=True,
-                    help="服务器地址（从手机 / 模拟器看到的电脑地址，如 MuMu 里是 10.0.2.2）")
+    where = ap.add_mutually_exclusive_group(required=True)
+    where.add_argument("--host", help="服务器在电脑上：从手机 / 模拟器看到的电脑地址，如 MuMu 里是 10.0.2.2")
+    where.add_argument("--embed", metavar="CACHE", help="把服务器装进 APK（见 embed.py），连应用自己；值是客户端下载缓存的目录")
     ap.add_argument("--lang", choices=sorted(LANGS), default="jp", help="界面语言：jp 日文（默认）、zh 繁中")
     ap.add_argument("--web-port", type=int, default=8081, help="游戏 Web API 端口（默认 8081）")
     ap.add_argument("--patch-port", type=int, default=8082, help="补丁服端口（默认 8082）")
     ap.add_argument("--admin-port", type=int, default=22711,
-                    help="管理页端口（默认 22711，和 config/server.json 的 admin_port 一致）；0 = 不加游戏内的小圆点（只在模拟器里能用）")
+                    help="管理页端口（默认 22711，和 config/server.json 的 admin_port 一致）；0 = 不加游戏内的小圆点")
     ap.add_argument("--java", default=shutil.which("java") or "java", help="java 可执行文件")
     ap.add_argument("--tools-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".tools"),
                     help="apktool / uber-apk-signer 存放目录")
     ap.add_argument("--keep-work", action="store_true", help="保留解包目录（调试用）")
     a = ap.parse_args()
+    a.java = shutil.which(a.java) or a.java
     if os.path.exists(a.java):
         a.java = os.path.abspath(a.java)       # Windows 的 CreateProcess 不认带 / 的相对路径
 
     apktool = fetch_tool("apktool", a.tools_dir)
     signer = fetch_tool("signer", a.tools_dir)
+    a.host = a.host or "127.0.0.1"
     web_url = "http://%s:%d/" % (a.host, a.web_port)
     patch_url = "http://%s:%d/" % (a.host, a.patch_port)
 
@@ -336,6 +352,8 @@ def main():
         patch_so(work, UNITY, UNITY_PATCHES)
         if a.admin_port:
             inject_admin_dot(work, "http://%s:%d/" % (a.host, a.admin_port))
+        if a.embed:
+            add_components(work, embed.embed(work, os.path.abspath(a.embed), a.lang, a.java, a.tools_dir, tmp, run, next_dex(work)))
         unsigned = os.path.join(tmp, "unsigned.apk")
         run([a.java, "-jar", apktool, "b", "-o", unsigned, work])
         signed_dir = os.path.join(tmp, "signed")

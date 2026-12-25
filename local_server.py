@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import re
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,6 +35,17 @@ STAMP = re.compile(r"^(.*)_\d{9,10}(\.unity3d)$")
 
 def log(tag, text):
     print("%s [%s] %s" % (time.strftime("%H:%M:%S"), tag, text), flush=True)
+
+
+def wait_for_game(port, seconds=60):
+    """等同一台机器上的游戏服开始监听；到时间就不等了，由客户端报错。"""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        with socket.socket() as s:
+            s.settimeout(0.5)
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        time.sleep(0.2)
 
 
 class WebApi(BaseHTTPRequestHandler):
@@ -64,6 +76,8 @@ class WebApi(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             data = {}
         c = self.cfg
+        if c.wait_for_game:
+            wait_for_game(c.game_port)
         if q.get("id") == "101":
             # GetVersion：点「ログイン」时发，data 是空的
             out = {"versionCheck": False, "version": CLIENT_VERSION, "compatibility": COMPATIBILITY,
@@ -131,7 +145,8 @@ class Patch(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
 
-def main():
+def start(argv=None):
+    """在后台线程里起两个服务，马上返回。手机里（app_boot.py）和游戏服在同一个进程，直接调用这个。"""
     ap = argparse.ArgumentParser(description="日服手游的本地 Web API + 补丁服")
     ap.add_argument("--cache", required=True, help="下载缓存目录（Android/data/.../files/ 解出来的）")
     ap.add_argument("--overlay", action="append", default=[], help="覆盖目录（先于 --cache 找），可重复")
@@ -141,7 +156,8 @@ def main():
     ap.add_argument("--patch-port", type=int, default=8082)
     ap.add_argument("--server-name", default="brcm_jp_beta", help="服务器名（和 ConfigLogin 默认名一致）")
     ap.add_argument("--bind", default="127.0.0.1", help="监听地址；真机连局域网时用 0.0.0.0")
-    c = ap.parse_args()
+    ap.add_argument("--wait-for-game", action="store_true", help="应答前等本机的游戏服就绪（装在应用里时用：两边同时启动，客户端可能先到）")
+    c = ap.parse_args(argv)
     c.cache = os.path.abspath(c.cache)
     c.overlay = [os.path.abspath(d) for d in c.overlay]
     c.web_url = "http://%s:%d/" % (c.game_host, c.web_port)
@@ -151,6 +167,10 @@ def main():
         srv = ThreadingHTTPServer((c.bind, port), handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         log("start", "%s 监听 %s:%d" % (handler.__name__, c.bind, port))
+
+
+def main():
+    start()
     threading.Event().wait()
 
 

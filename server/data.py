@@ -6,6 +6,8 @@
 import json
 import os
 
+from .rowfile import EXT, Layers, RowFile
+
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "design")
 OVERLAYS = ("_jp", "_JAPAN")
 
@@ -20,19 +22,24 @@ class Design:
     def table(self, name):
         """{_id: 行}。返回的是缓存本身，只读（改了会影响之后所有请求）。"""
         if name not in self._tables:
-            rows = self._read(name)
-            for suffix in OVERLAYS:
-                if os.path.exists(self._path(name + suffix)):
-                    rows.update(self._read(name + suffix))
-            self._tables[name] = rows
+            layers = [self._read(name), *(self._read(name + s) for s in OVERLAYS if self._exists(name + s))]
+            if any(isinstance(rows, RowFile) for rows in layers):
+                self._tables[name] = Layers(layers) if len(layers) > 1 else layers[0]
+            else:
+                self._tables[name] = {rid: row for rows in layers for rid, row in rows.items()}
         return self._tables[name]
 
     def row(self, name, rid):
         return self.table(name).get(rid)
 
-    def _path(self, name):
-        return os.path.join(self._dir, name + ".json")
+    def _path(self, name, ext=".json"):
+        return os.path.join(self._dir, name + ext)
+
+    def _exists(self, name):
+        return os.path.exists(self._path(name)) or os.path.exists(self._path(name, EXT))
 
     def _read(self, name):
+        if os.path.exists(self._path(name, EXT)):          # 手机应用里的大表，见 rowfile.py
+            return RowFile(self._path(name, EXT))
         with open(self._path(name), encoding="utf-8") as f:
             return {r["_id"]: r for r in json.load(f)}
