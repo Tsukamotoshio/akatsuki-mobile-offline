@@ -13,13 +13,19 @@
   字库里没有的假名和汉字用 design/font_tc.py 从日文、简中字库搬过来。版本（E_Edition）仍是日服，内容不变
 - res/xml/dmm_olgid_network_security_config.xml：加 base-config 放行明文 HTTP
   （原文件只放行 dmm.com / dmm.co.jp，有它在时 usesCleartextTraffic 不起作用）
-- lib/arm64-v8a/libil2cpp.so 四处指令（本地充值页要用，见 design/mall_charge.py；改前先核对原来的字节，版本不对就停）：
+- lib/arm64-v8a/libil2cpp.so 的指令（1–3 是本地充值页要用的，见 design/mall_charge.py；改前先核对原来的字节，版本不对就停）：
   1. UIMallItem.OnBuyClick：现金标价的商品点击后原本要先走年龄 / 充值额度确认面板。把「版本号不是 3 就直接付款」的条件跳转改成无条件跳转，
      并把它直接付款的调用（RunPay）换成点图标的处理（OnItemClick，弹带「購入 / キャンセル」的确认窗口），点价格按钮也先确认。
   2. PlayerMall.RequestBuy：发购买请求前，现金标价的商品要求开启 Bili 或 Mars SDK（这个包的 SDK 是「无」，所以请求发不出去、只在日志里写
      「開啟Bili或MarsSDK選項才能購買」）。把「货币种类不是 0 就发」的条件跳转改成无条件跳转。
   3. UIMallItem.SetPrice：现金标价的价格按钮原本是「货币符号 + 数字」，把拼接那一步去掉，只剩货币符号文本（设计表把它改成「無料」）。
+  4. DistrictObjInfo.OnClick：街区里没有事件的地点图标不显示、但点得到，点了之后整个界面点不动，只能重新登录。
+     改成事件列表是空的就直接返回（占用函数里「已锁住」分支写开发日志的位置）。
   只改 arm64-v8a；armeabi-v7a 的包没有改（32 位手机上现金标价的商品照旧点不了）。
+
+- lib/arm64-v8a/libunity.so 21 处立即数（修「连续玩一两个小时后加载时崩溃」）：引擎的分配器用一张 5 格的表登记自己分配的地址，每格管高 32 位相同的
+  4GB；地址散到第 6 个 4GB 就报 Using memoryadresses from more that 16GB of memory，再用下标 -1 读表，崩在 UnityPreload 线程。
+  每格的两级索引从各 7 位扩到各 10 位，一格管 256GB（高 26 位相同）。登记、查询、注销三个函数一起改，计数从 +0x400 挪到 +0x2000。表仍是 5 格，地址散到第 6 个 256GB 才会再崩。
 
 - 游戏内的管理页入口（apk_inject/ 下手写的 smali）：画面上一个可拖动的小圆点，点一下弹出小窗（WebView）打开管理页
   http://<host>:<admin-port>/（server/admin.py；管理页要认这个地址，所以 config/server.json 的 game_host 要和 --host 一样）。
@@ -65,6 +71,7 @@ JAPAN = 3                                  # E_Edition.JAPAN
 SDK_NONE = 0x40000000
 SDK_UJMARS = 0x10
 IL2CPP = os.path.join("lib", "arm64-v8a", "libil2cpp.so")
+UNITY = os.path.join("lib", "arm64-v8a", "libunity.so")
 INJECT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "apk_inject")
 PROVIDER = '<provider android:authorities="com.userjoy.brcmjp.orpheus.admindot" android:exported="false" android:name="orpheus.AdminDot"/>'
 # (说明, 文件偏移（和虚拟地址相同）, 原来的 4 字节, 改成的 4 字节)：b.ne 0x12c3d14 → b 0x12c3d14；cbnz w20 → b；bl String.Concat → nop
@@ -73,6 +80,37 @@ IL2CPP_PATCHES = (
     ("PlayerMall.RequestBuy：现金商品不再要求开启 Bili / Mars SDK 才发购买请求", 0x15163A8, bytes.fromhex("f4000035"), bytes.fromhex("07000014")),
     ("UIMallItem.OnBuyClick：现金商品点价格按钮也先弹确认窗口（和点图标一样）", 0x12C3D18, bytes.fromhex("5efbff97"), bytes.fromhex("0dfeff97")),
     ("UIMallItem.SetPrice：现金价格只显示货币符号文本", 0x12C2644, bytes.fromhex("31fd2594"), bytes.fromhex("1f2003d5")),
+    ("DistrictObjInfo.OnClick：没有事件的地点点了不处理", 0x1758EE0, bytes.fromhex("a8040034"), bytes.fromhex("48000034")),   # cbz w8, 0x1758ee8：没锁住
+    ("DistrictObjInfo.OnClick：没有事件的地点点了不处理", 0x1758EE4, bytes.fromhex("e8190190"), bytes.fromhex("ff000014")),   # b 0x17592e0：锁住就返回
+    ("DistrictObjInfo.OnClick：没有事件的地点点了不处理", 0x1758EE8, bytes.fromhex("08e142f9"), bytes.fromhex("681240f9")),   # ldr x8, [x19, #0x20]：_eventList
+    ("DistrictObjInfo.OnClick：没有事件的地点点了不处理", 0x1758EEC, bytes.fromhex("000140f9"), bytes.fromhex("a81f00b4")),   # cbz x8, 0x17592e0
+    ("DistrictObjInfo.OnClick：没有事件的地点点了不处理", 0x1758EF0, bytes.fromhex("089c4439"), bytes.fromhex("081940b9")),   # ldr w8, [x8, #0x18]：个数
+    ("DistrictObjInfo.OnClick：没有事件的地点点了不处理", 0x1758EF4, bytes.fromhex("88000836"), bytes.fromhex("681f0034")),   # cbz w8, 0x17592e0
+    ("DistrictObjInfo.OnClick：没有事件的地点点了不处理", 0x1758EF8, bytes.fromhex("08d840b9"), bytes.fromhex("1f000014")),   # b 0x1758f74：照原来的走
+)
+# 分配器的地址表：(函数, 文件偏移, 原来的 4 字节, 改成的 4 字节)
+UNITY_PATCHES = (
+    ("查询", 0xA0E834, bytes.fromhex("28fc60d3"), bytes.fromhex("28fc66d3")),   # lsr x8, x1, #0x26
+    ("查询", 0xA0E89C, bytes.fromhex("297c59d3"), bytes.fromhex("29945cd3")),   # ubfx x9, x1, #0x1c, #0xa
+    ("查询", 0xA0E8A8, bytes.fromhex("296052d3"), bytes.fromhex("296c52d3")),   # ubfx x9, x1, #0x12, #0xa
+    ("登记", 0xA0E918, bytes.fromhex("89fe60d3"), bytes.fromhex("89fe66d3")),   # lsr x9, x20, #0x26
+    ("登记", 0xA0E9E0, bytes.fromhex("20108052"), bytes.fromhex("20808052")),   # mov w0, #0x401
+    ("登记", 0xA0EA00, bytes.fromhex("1f0102f9"), bytes.fromhex("1f0110f9")),   # str xzr, [x8, #0x2000]
+    ("登记", 0xA0EA08, bytes.fromhex("957e59d3"), bytes.fromhex("95965cd3")),   # ubfx x21, x20, #0x1c, #0xa
+    ("登记", 0xA0EA10, bytes.fromhex("966252d3"), bytes.fromhex("966e52d3")),   # ubfx x22, x20, #0x12, #0xa
+    ("登记", 0xA0EA18, bytes.fromhex("20108052"), bytes.fromhex("20808052")),   # mov w0, #0x401
+    ("登记", 0xA0EA40, bytes.fromhex("1f0102f9"), bytes.fromhex("1f0110f9")),   # str xzr, [x8, #0x2000]
+    ("登记", 0xA0EB08, bytes.fromhex("2a0144b9"), bytes.fromhex("2a0160b9")),   # ldr w10, [x9, #0x2000]
+    ("登记", 0xA0EB10, bytes.fromhex("2a0104b9"), bytes.fromhex("2a0120b9")),   # str w10, [x9, #0x2000]
+    ("登记", 0xA0EB14, bytes.fromhex("090144b9"), bytes.fromhex("090160b9")),   # ldr w9, [x8, #0x2000]
+    ("登记", 0xA0EB24, bytes.fromhex("090104b9"), bytes.fromhex("090120b9")),   # str w9, [x8, #0x2000]
+    ("注销", 0xA0EB70, bytes.fromhex("89fe60d3"), bytes.fromhex("89fe66d3")),   # lsr x9, x20, #0x26
+    ("注销", 0xA0EC34, bytes.fromhex("967e59d3"), bytes.fromhex("96965cd3")),   # ubfx x22, x20, #0x1c, #0xa
+    ("注销", 0xA0EC38, bytes.fromhex("976252d3"), bytes.fromhex("976e52d3")),   # ubfx x23, x20, #0x12, #0xa
+    ("注销", 0xA0ECFC, bytes.fromhex("2a0144b9"), bytes.fromhex("2a0160b9")),   # ldr w10, [x9, #0x2000]
+    ("注销", 0xA0ED04, bytes.fromhex("2a0104b9"), bytes.fromhex("2a0120b9")),   # str w10, [x9, #0x2000]
+    ("注销", 0xA0ED34, bytes.fromhex("090144b9"), bytes.fromhex("090160b9")),   # ldr w9, [x8, #0x2000]
+    ("注销", 0xA0ED3C, bytes.fromhex("090104b9"), bytes.fromhex("090120b9")),   # str w9, [x8, #0x2000]
 )
 
 
@@ -221,18 +259,18 @@ def patch_nsc(work):
     print("network_security_config：加 base-config 放行明文")
 
 
-def patch_il2cpp(work):
-    path = os.path.join(work, IL2CPP)
+def patch_so(work, lib, patches):
+    path, name = os.path.join(work, lib), os.path.basename(lib)
     with open(path, "rb") as f:
         so = bytearray(f.read())
-    for what, off, old, new in IL2CPP_PATCHES:
+    for what, off, old, new in patches:
         if bytes(so[off:off + 4]) == new:
-            print("libil2cpp.so：%s（已经改过）" % what)
+            print("%s 0x%x：%s（已经改过）" % (name, off, what))
             continue
         if bytes(so[off:off + 4]) != old:
-            raise SystemExit("libil2cpp.so 0x%x 处是 %s，不是预期的 %s：版本不对，不改" % (off, so[off:off + 4].hex(), old.hex()))
+            raise SystemExit("%s 0x%x 处是 %s，不是预期的 %s：版本不对，不改" % (name, off, so[off:off + 4].hex(), old.hex()))
         so[off:off + 4] = new
-        print("libil2cpp.so：%s" % what)
+        print("%s 0x%x：%s" % (name, off, what))
     with open(path, "wb") as f:
         f.write(so)
 
@@ -294,7 +332,8 @@ def main():
         run([a.java, "-jar", apktool, "d", "-s", "-f", "-o", work, a.apk])
         patch_nsc(work)
         patch_shared(os.path.join(work, DATA_DIR), web_url, patch_url, a.lang)
-        patch_il2cpp(work)
+        patch_so(work, IL2CPP, IL2CPP_PATCHES)
+        patch_so(work, UNITY, UNITY_PATCHES)
         if a.admin_port:
             inject_admin_dot(work, "http://%s:%d/" % (a.host, a.admin_port))
         unsigned = os.path.join(tmp, "unsigned.apk")
