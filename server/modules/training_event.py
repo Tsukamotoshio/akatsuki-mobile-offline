@@ -8,13 +8,14 @@ _bcPurchaseGroup 这一列客户端一次都没读过，所以不会收到；旧
 Execute：按客户端的规则校验（services/training_event.startable），再扣 AP / 入场道具、记进入次数，应答 18 [0, 关卡, 今天的进入次数, 通关标记]
 （反汇编 HandleExecuteReplyCmd：第三个整数直接写进客户端的 entrance，第四个不为 0 就把这一关记进 reward；旧实现只回两个，客户端读第三个时越界报「event execution error」。
 战斗关打赢才算通关，通关标记给 0；没有任务的宝箱关（_type 2，540 关里 516 关）不战斗，Execute 就开：给 _rushGift（第一次再给 _clearGift），通关标记给 1；
+没有任务的剧情关（_type 0，140 个活动剧情）也一样：客户端收到应答自己放剧情（PanelQuickBattle.Executed 读 _action 当剧情号），放完按通关标记弹首通奖励，服务器不推剧情；
 有任务的宝箱关（24 关，任务靠 _trigger 完成，没有礼盒）和战斗关一样走旧代码）；然后由旧代码接任务、开战
 （provider training_prepare 在拼完应答之后、training_run 在应答之后；这两个都是旧代码直接改状态，所以排在所有可能出错的步骤后面；开战失败只记日志，这时 AP 已经扣了，和旧实现一样没法回退）。失败应答 18 [18]。
 Rush [关卡, 回数]：扫荡，规则和应答见 services/training_event.rush；应答 20 [错误码, 关卡, 总分队经验, 现在的进入次数, 购买次数]，strs[0] 是 GiftBoxResultInfo 的 JSON
 {"currency": {...}, "item": {...}, "role": {...}}（反汇编 HandleRushReplyCmd：整数读到下标 4，写进 entrance 和 purchase；三个键都要有，缺了客户端报告界面空引用）；
 分队经验、成就计数（戦闘訓練 3471 系 / 週間 9212）在旧代码里（provider training_rushed，应答之后 ctx.defer）。
 Sync：进面板要先做旧实现一直在这里做的几件事：结算上一场战斗挂起的奖励、每日次数复位（provider training_enter，应答要看到它们改完的状态）。
-training_cleared：战斗关由桥记（legacy_bridge.install_training，胜利收尾时），宝箱关由 Execute 里的 TE.open_chest 记。
+training_cleared：战斗关由桥记（legacy_bridge.install_training，胜利收尾时），宝箱关和没有任务的剧情关由 Execute 里的 TE.open_chest 记。
 """
 import json
 import logging
@@ -28,7 +29,7 @@ from ..services.rewards import Rewards
 from ..services import training_event as TE
 
 M = MODULES["training_event"]
-REWARD_STAGE = 2                                                          # TrainingEventStageType.Reward：宝箱
+AVG_STAGE, REWARD_STAGE = 0, 2                                            # TrainingEventStageType：剧情、宝箱
 SAVE_KEYS = TE.SAVE_KEYS
 SENT_KEY = "_te_hidden"                                                   # 只在会话里（不落盘）：这个会话告诉过客户端的 hidden 关卡号
 log = logging.getLogger(__name__)
@@ -111,7 +112,7 @@ def register(router):
         try:
             row = TE.startable(ctx.design, work, te, now)
             result = TE.enter(ctx.design, work, EN.Rules(ctx.design), row, te, now)
-            if row["_type"] == REWARD_STAGE and not row["_quest"]:
+            if row["_type"] in (AVG_STAGE, REWARD_STAGE) and not row["_quest"]:
                 chest = TE.open_chest(ctx.design, work, te, Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop")))
         except TE.Refused as e:
             log.info("训练关 %s 进不去：%s", te, e)
@@ -128,7 +129,7 @@ def register(router):
             ctx.send(C_ENERGY, u32=[[EN.UPDATE], []], strs=[[update]])
         ctx.send(C_TRAINING_EVENT, u32=[[M.down["Execute"]], [0, te, work["qb_entrance"][str(te)], 1 if chest else 0]], u64=[[rid]], strs=[[]])
         if chest:
-            return                                                          # 没有任务的宝箱关不战斗：到这里就完了
+            return                                                          # 没有任务的宝箱关、剧情关不战斗：到这里就完了
         ctx.legacy["training_prepare"](te)                                  # 旧代码直接改会话状态、立刻推包：放在所有可能出错的步骤之后，前面出错就什么都没发生
 
         def run():

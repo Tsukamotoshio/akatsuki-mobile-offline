@@ -346,6 +346,20 @@ def test_execute_on_a_chest_stage_replies_cleared_and_never_starts_the_old_battl
     assert calls == ["enter"] and s["training_cleared"] == {"25": 1} and s["currencies"]["16"] == [50, 0]
 
 
+def test_execute_on_a_story_stage_without_a_quest_clears_it_and_opens_the_next_stage():
+    TABLES["giftbox"] = {5004: {"_typeData": [1], "_pidData": [16], "_amountData": [30], "_id": 5004}}
+    TABLES["itemdrop"] = {}
+    TABLES["training_event"].update({27: row(27, _type=0, _ap=0, _action=1031, _clearGift=5004), 28: row(28, _cStage=27)})
+    s = stage_state()
+    with pytest.raises(TE.Refused):
+        TE.startable(D, s, 28, NOW_TS)
+    calls = []
+    assert execute(s, 27, calls)[-1].u32 == ((18,), (0, 27, 1, 1))                           # 剧情由客户端自己放
+    assert calls == ["enter"] and s["training_cleared"] == {"27": 1} and s["currencies"]["16"] == [30, 0]
+    TE.startable(D, s, 28, NOW_TS)
+    assert execute(s, 27, calls)[-1].u32 == ((18,), (0, 27, 2, 1)) and s["currencies"]["16"] == [30, 0]      # 重看不再给
+
+
 RUSH_GIFT = 5100
 
 

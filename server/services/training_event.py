@@ -9,7 +9,7 @@
             现在 ≤ 这个时刻就不显示）；reset 同理看 _extraResetType（全表为 0，空）。
             客户端的 _closeType 现有表里全是 0，设计包补丁（design/training_event_open.py）把日期窗已过的历史关卡（historic）改成 1、_closeParam 0，值给 HIDDEN_AT（一个早已过去的时刻），
             开不开由排期定：大乱闘当周、管理页选中的活动（见 open_rows）。Sync 发全量，换日时推 Activate 22 / Inactivate 23（modules/training_event.new_day）。
-存档键 training_cleared：{关卡号字符串: 1}，战斗训练胜利时由桥记下（旧实现 training.after_battle 是胜利的收尾钩子），宝箱关开箱时由 open_chest 记。
+存档键 training_cleared：{关卡号字符串: 1}，战斗训练胜利时由桥记下（旧实现 training.after_battle 是胜利的收尾钩子），宝箱关和没有任务的剧情关由 open_chest 记。
 entrance（qb_entrance）、purchase（qb_purchase）沿用旧实现的键，Execute 由这里记账，每天复位还在旧代码（training._rollover_daily）。
 
 客户端的「现在」（反汇编 PlayerTrainingEvent）：Sync 应答的第二个整数是服务器时间（秒），客户端用 1970-01-01 加它再加上本机经过的时间；
@@ -274,7 +274,7 @@ def rush(design, s, rules, rewards, te, times, now_ts):
 
 
 def open_chest(design, s, te, rewards):
-    """宝箱关（_type 2）：不战斗，Execute 就开。每次给 _rushGift，第一次再给 _clearGift（和战斗关一样：_rushGift 是每次通关的奖励，_clearGift 是第一次通关的奖励）；
+    """宝箱关（_type 2）和剧情关（_type 0）里没有任务的：不战斗，Execute 就算通关。每次给 _rushGift，第一次再给 _clearGift（和战斗关一样：_rushGift 是每次通关的奖励，_clearGift 是第一次通关的奖励）；
     放不下就不开（抛 Refused，s 没动）。开了就记通关。返回 {"changes": 背包变化, "updates": 货币更新, "got": 得到的东西}。
     宝箱的礼盒里只有货币和物品（全表核对过：没有角色）。"""
     row = stage(design, te)
