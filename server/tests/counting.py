@@ -13,3 +13,6 @@ class Counted(list):
         if name == "count":
             self.append({event: n for event, n in data["what"].items() if n})
             self.best = data.get("best")
+
+    def subscribers(self, name):
+        return ()

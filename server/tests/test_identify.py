@@ -1,8 +1,17 @@
-"""鉴定（桥层）：一叠每个各抽一次；解析不了、角色栏不够的保留不扣；再点一次什么也没有。"""
+"""鉴定：一叠每个各抽一次；解析不了、角色栏不够的保留不扣；再点一次什么也没有。"""
+import copy
+import json
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from server.core.context import Ctx                                # noqa: E402
+from server.core.dispatch import Router                            # noqa: E402
+from server.ids import S_BACKPACK                                  # noqa: E402
+from server.modules import equipment as N                          # noqa: E402
+from server.net.rpc import Rpc                                     # noqa: E402
 
 
 class Design:
@@ -21,73 +30,45 @@ class Design:
                          52: {"_type": [3], "_item": [9998], "_amount": [1]}},
         }.get(name, {})
 
-
-class Conn:
-    def __init__(self, items):
-        self.state, self.pushed = {"items": items, "item_slot_next": 10}, []
-
-    def push(self, index, **kw):
-        self.pushed.append(kw)
+    def row(self, name, i):
+        return self.table(name).get(i)
 
 
-def test_identify_all():
-    try:
-        from server import legacy_bridge as B
-        import items as IT
-        import player_data as PD
-        import quests as Q
-        import rewards as RW
-    except Exception as e:                                         # CI 没有旧实现的运行数据
-        import pytest
-        pytest.skip("旧实现导入失败：%r" % e)
-    keep = {(m, n): getattr(m, n) for m, n in ((RW, "identify_all"), (RW, "identify_container"), (RW, "grant_result"), (Q, "persist"),
-                                             (PD, "role_slots_left"), (IT, "grant"), (IT, "take_slot"),
-                                             (IT, "take"), (IT, "remove"), (IT, "count"), (IT, "bag_for_item"),
-                                             (IT, "push_types"), (IT, "sync_json"), (IT, "move_rucksack_to_storage"))}
-    try:
-        Q.persist = lambda conn: None
-        PD.role_slots_left = lambda conn: 0                         # 角色栏满
-        B.install_backpack(Design())
-        B.install_identify(Design())
-        c = Conn({"700": {"a": 3, "slot": 1, "bp": 6}, "701": {"a": 1, "slot": 2, "bp": 6},
-                  "702": {"a": 1, "slot": 3, "bp": 6}})
-        payload, _ = RW.identify_all(c)
-        assert payload["identify"]["item"] == {"800": 6}                # 3 个各抽一次 × 2
-        assert set(c.state["items"]) == {"701", "702", "800"}            # 池不存在的、出角色但栏满的都留着
-        assert RW.identify_all(c) == (None, None)                       # 再点一次：没有能鉴定的
-        PD.role_slots_left, given = (lambda conn: 5), []
-        RW.grant_result = lambda conn, result, tag=None: given.append(result["roles"])
-        c = Conn({"702": {"a": 1, "slot": 3, "bp": 6}, "703": {"a": 1, "slot": 4, "bp": 6}})
-        RW.identify_all(c)
-        assert given == [{9998: 1}] and set(c.state["items"]) == {"702"}   # 栏够了：角色表里有的能出，没有的（9999）留着
-    finally:
-        for (m, n), f in keep.items():
-            setattr(m, n, f)
+@pytest.fixture
+def identify(monkeypatch):
+    """鉴定一次：(结算画面的内容, 发的消息)。"""
+    monkeypatch.setattr(N.gifts, "push_roles", lambda ctx: None)
+    router = Router()
+    N.register(router)
+
+    def identify(s):
+        out = router.dispatch(Ctx(None, s, design=Design()), Rpc.make(S_BACKPACK, u32=[[27], []], u64=[[7]], strs=[[]]))
+        assert out[-1].u32 == ((28,), (0, 0)) and out[-1].u64 == ((7,),)
+        return json.loads(out[-1].strs[0][0])["identify"], out
+    return identify
 
 
-def test_role_grant_is_saved():
-    """grant_result 发角色只改内存；桥包了一层，发完要落盘（实机丢过鉴定出的 5 只みっしぃ）。"""
-    try:
-        from server import legacy_bridge as B
-        import design as D
-        import quests as Q
-        import rewards as RW
-        import training as T
-        D.table("giftbox")
-    except Exception as e:                                         # CI 没有旧实现的运行数据
-        import pytest
-        pytest.skip("没有旧实现的运行数据：%r" % e)
-    keep = {(m, n): getattr(m, n) for m, n in ((RW, "grant_result"), (RW, "roll_itemdrop_into"), (RW, "open_giftbox_into"),
-                                             (RW, "resolve_group"), (Q, "persist"), (T, "backfill_stage_drops"))}
-    saved = []
-    try:
-        B.install_rewards()
-        Q.persist = lambda conn: saved.append(dict(conn.state))
-        keep_inner = keep[(RW, "grant_result")]
-        c = Conn({})
-        RW.grant_result(c, {"currency": {}, "items": {}, "roles": {}})
-        assert saved, "发奖后没有落盘"
-        assert keep_inner is not RW.grant_result
-    finally:
-        for (m, n), f in keep.items():
-            setattr(m, n, f)
+def pile(slot, n=1):
+    return {"a": n, "slot": slot, "bp": 6}
+
+
+def test_each_one_of_a_pile_is_identified_and_the_unknown_stay(identify):
+    s = {"items": {"700": pile(1, 3), "701": pile(2), "702": pile(3), "800": {"a": 1, "slot": 4, "bp": N.B.STORAGE_MAT}}, "item_slot_next": 10}
+    shown, out = identify(s)
+    assert shown == {"item": {"800": 6}, "currency": {}, "role": {}} and len(out) == 3
+    assert set(s["items"]) == {"701", "702", "800"} and s["items"]["800"]["a"] == 7      # 池不存在的、出表里没有的角色的都留着
+    assert identify(s)[0] == {"item": {}, "currency": {}, "role": {}}
+
+
+def test_what_comes_out_while_exploring_goes_to_the_rucksack(identify):
+    s = {"items": {"700": pile(1)}, "item_slot_next": 10, "dungeon_run": {"instance": 101, "floors": ["a"], "floor": 0}}
+    identify(s)
+    assert s["items"]["800"]["bp"] == N.B.DUNGEON
+
+
+def test_roles_need_room(identify):
+    s = {"items": {"703": pile(1, 2)}, "roles_owned": [9998], "role_max_extra": -48}      # 角色栏剩 1，这一叠要出 2 个
+    before = copy.deepcopy(s)
+    assert identify(s)[0]["role"] == {} and s == before
+    s["role_max_extra"] = -47
+    assert identify(s)[0]["role"] == {"9998": 2} and not s["items"] and len(s["role_dupes"]["9998"]) == 2

@@ -9,10 +9,12 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
+from server.core.events import Events                              # noqa: E402
 from server.ids import C_BACKPACK, C_STAR_PLATE, C_STAR_STONE, S_STAR_PLATE, S_STAR_STONE  # noqa: E402
 from server.modules import star_plate as PL                        # noqa: E402
 from server.modules import star_stone as SS                        # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
+from server.services import gifts                                  # noqa: E402
 from server.services import star_stone as S                        # noqa: E402
 from server.services.role_training import Failed                   # noqa: E402
 from server.tests.test_role_training import Design as Base, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
@@ -53,6 +55,26 @@ def setup(*stones, **extra):
     s = state(roles_owned=[201], items=dict(stones), item_slot_next=100, currencies={"16": [5000, 0]})
     s.update(extra)
     return s
+
+
+def test_a_new_stone_carries_its_data_and_the_client_hears_of_it():
+    s, router, events = setup(), Router(), Events()
+    SS.subscribe(events)
+    router.route(S_STAR_STONE, 99)(lambda ctx, rpc: gifts.give(ctx, {"items": {STONE_A: 2, 3067: 1}}))
+    out = router.dispatch(Ctx(None, s, design=Design(), events=events), Rpc.make(S_STAR_STONE, u32=[[99]]))
+    stones = [rec for key, rec in s["items"].items() if key.startswith(str(STONE_A))]
+    assert [rec["attr"]["star_stone"]["star_stone_uid"] for rec in stones] == ["item-%d" % rec["slot"] for rec in stones] and len(stones) == 2
+    assert [m.index for m in out] == [C_BACKPACK, C_STAR_STONE, C_STAR_STONE] and '"star_stone"' in out[0].strs[0][0]
+    assert [m.strs[0][0] for m in out[1:]] == ["item-%d" % rec["slot"] for rec in stones]
+
+
+def test_stones_without_data_get_it_at_login():
+    s, events = setup(("%d" % STONE_A, {"a": 1, "slot": 5, "bp": 16}), ("3067", {"a": 1, "slot": 6, "bp": 5})), Events()
+    SS.subscribe(events)
+    ctx = Ctx(None, s, design=Design(), events=events)
+    ctx.emit("login")
+    ctx.commit()
+    assert s["items"][str(STONE_A)]["attr"]["star_stone"]["item_id"] == STONE_A and "attr" not in s["items"]["3067"] and not ctx.out
 
 
 A_, B_, C_, D_ = stone(10, STONE_A), stone(11, STONE_B), stone(12, STONE_C), stone(13, STONE_A)

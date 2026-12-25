@@ -152,6 +152,13 @@ class Stones:
         return {str(i): {"id": st, "value_type": 1, "value": val} for i, (st, val) in enumerate(stats)}
 
     # ---- 背包里找星石 ----
+    def data(self, rec, iid):
+        """背包记录的 StarStoneData，没有就补一份。"""
+        attr = rec.setdefault("attr", {})
+        if not isinstance(attr.get("star_stone"), dict):
+            attr["star_stone"] = self.new_stone(iid, rec["slot"])
+        return attr["star_stone"]
+
     def find(self, s, uid):
         """(背包槽, 物品 id, 记录, StarStoneData)；没有给 None。没有星石数据的记录当场补一份。"""
         slot = slot_of_uid(uid)
@@ -159,10 +166,7 @@ class Stones:
         if not rec or not self.is_stone(B.key_iid(key)):
             return None
         iid = B.key_iid(key)
-        ss = (rec.get("attr") or {}).get("star_stone")
-        if not isinstance(ss, dict):
-            ss = rec.setdefault("attr", {})["star_stone"] = self.new_stone(iid, slot)
-        return slot, iid, rec, ss
+        return slot, iid, rec, self.data(rec, iid)
 
     # ---- 星盘 ----
     def plate(self, s, uid, group):

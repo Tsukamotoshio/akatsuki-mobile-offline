@@ -7,7 +7,7 @@ feed(消息类型, 包体) 返回要发出去的 [(消息类型, 包体)]：可�
 一条消息里有多个 RPC 时拆成每条一个 RPC 逐个处理（客户端、服务器都按 RPC 逐个处理，拆开不影响语义）。
 
 已处理的差异（依据见 docs/findings/06-jp-mobile.md 和 docs/MVP开发计划.md 的 J4b 记录）：
-  - 手游独有、PC 服务器不认识的请求由桥代答（Shared.replies）：S_BACKPACK 115 EnchantTimesReq → 116
+  - 现在没有（最后一条附魔次数 115 由 modules/equipment 接管了）
 """
 import os
 import sys
@@ -97,15 +97,4 @@ class Upstream(Rewriter):
     """手游 → 服。"""
 
     def one(self, mtype, head, raw):
-        rpc = T.parse_rpc(raw)
-        u32, u64, s32, strs = T.rpc_buckets(rpc)
-        cmd = cmd_of(u32, s32)
-        index = rpc["index"]
-        keep = [(mtype, rpc_body(head, raw))]
-        if index == R.S_BACKPACK and cmd == 115:
-            # EnchantTimesReq（手游独有的附魔次数）：PC 不认识，代答 116（intargs = [错误码 0, 次数 0]）
-            rid = u64[0][0] if u64 and u64[0] else 0
-            self.shared.replies.append((MSG_RPC, encode(R.C_BACKPACK, [[116], [0, 0]], [[rid]], None, [[""]])))
-            self.log("代答 S_BACKPACK 115 → 116")
-            return []
-        return keep
+        return [(mtype, rpc_body(head, raw))]

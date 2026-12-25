@@ -6,14 +6,14 @@ from . import role_instances as RI
 from .role_sync import push as push_roles
 
 
-def give(ctx, got):
-    """got：{"currency": {种类: 数}, "items": {物品: 数}, "roles": {角色: 数}}，都可以没有。"""
+def give(ctx, got, in_dungeon=False):
+    """got：{"currency": {种类: 数}, "items": {物品: 数}, "roles": {角色: 数}}，都可以没有。in_dungeon：探索中得到的，进リュック。"""
     work, updates, changes = ctx.work(RI.GRANT_KEYS), [], []
     rules, equipped = B.Rules(ctx.design), B.equipped_slots(work.get("orbments"))
     for kind, n in (got.get("currency") or {}).items():
         updates += CUR.grant(work, kind, n)[1]
     for iid, n in (got.get("items") or {}).items():
-        changes += B.grant(work, rules, iid, n, False, None, equipped)
+        changes += B.grant(work, rules, iid, n, in_dungeon, None, equipped)
     roles = [rid for rid, n in (got.get("roles") or {}).items() for _ in range(n)]
     results = [RI.grant(work, rid) if rid not in (work.get("roles_owned") or ()) else RI.add_dupes(work, rid) or RI.FULL for rid in roles]
     if changes:

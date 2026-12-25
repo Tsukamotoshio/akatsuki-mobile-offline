@@ -1,4 +1,4 @@
-"""每个 RPC 模块的每条上行命令现在由谁处理：新模块、桥的代答、旧实现，还是没人管。
+"""每个 RPC 模块的每条上行命令现在由谁处理：新模块、旧实现，还是没人管。
 
 用法（在 tools/jp_mobile 下）：python rpc_coverage.py [--all]
 默认只列还没由新模块处理的命令；--all 全部列出。命令表来自 server/proto.py（客户端枚举生成）。
@@ -14,18 +14,13 @@ from server import modules                                         # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
 from server.proto import MODULES                                   # noqa: E402
 
-NEW, STUB, LEGACY, NONE = "新", "代答", "旧", "—"
+NEW, LEGACY, NONE = "新", "旧", "—"
 
 
 def new_routes():
     router = Router()
     modules.register_all(router)
     return set(router.routes())
-
-
-def stub_routes():
-    from server import rewrite
-    return {(rewrite.R.S_BACKPACK, 115)}
 
 
 def legacy_modules():
@@ -36,14 +31,14 @@ def legacy_modules():
     return set(handlers.HANDLERS)
 
 
-def status(new, stubs, legacy):
+def status(new, legacy):
     """{模块名: [(命令名, 命令号, 谁处理)]}，只含有上行命令的模块。"""
     out = {}
     for name, m in sorted(MODULES.items()):
         rows = []
         for cmd_name, cmd in sorted(m.up.items(), key=lambda kv: kv[1]):
             key = (m.up_index, cmd)
-            who = NEW if key in new else STUB if key in stubs else LEGACY if m.up_index in legacy else NONE
+            who = NEW if key in new else LEGACY if m.up_index in legacy else NONE
             rows.append((cmd_name, cmd, who))
         if rows:
             out[name] = rows
@@ -52,7 +47,7 @@ def status(new, stubs, legacy):
 
 def main():
     show_all = "--all" in sys.argv
-    table = status(new_routes(), stub_routes(), legacy_modules())
+    table = status(new_routes(), legacy_modules())
     total = done = 0
     for name, rows in table.items():
         total += len(rows)

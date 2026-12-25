@@ -3,20 +3,40 @@
 上行 PlayerStarStoneServerCmd(uint cmd, List<uint>, List<string>)（命令号在 u32 桶，没有 256 偏移）：
   1 镶嵌 [角色组, 孔] + ["角色 uid,星石 uid"]；2 取下 [孔] + ["星石 uid"]；3 强化 ["素材 uid,…,目标 uid"]
 客户端不等专用应答：改完推星石 1 更新 / 2 移除，再推星盘 1 全量。失败（找不到、孔元素不对、同组星石、费用不够）也推一次现状，
-客户端的面板按它回到原样。强化改背包（吃掉的星石、费用物品），所以先推 145、货币更新。
+客户端的面板按它回到原样。新得到的星石也要推更新（背包变更 145 不登记星石）。强化改背包（吃掉的星石、费用物品），所以先推 145、货币更新。
 """
 import logging
 
 from ..ids import C_BACKPACK, S_STAR_STONE
 from ..services import bag as B
 from ..services import currency as CUR
-from ..services.star_stone import Stones
+from ..services.star_stone import Stones, uid_of_slot
 from ..services.role_training import Failed
 
 log = logging.getLogger(__name__)
 INSERT, TAKE_OUT, STRENGTHEN = 1, 2, 3
 SAVE_KEYS = ("star_plates",)
 KEYS = (*B.STORE, "backpack_buys", "ship_bonus", "star_plates", "currencies", "orbments", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override")
+
+
+def subscribe(events):
+    events.on("items_changed", show_new)
+    events.on("login", fill_data)
+
+
+def show_new(ctx, before):
+    had, stones = {rec["slot"] for rec in (before or {}).values()}, Stones(ctx.design)
+    new = [uid_of_slot(rec["slot"]) for rec in (ctx.state("items") or {}).values() if rec["slot"] not in had]
+    for index, u32, strs in stones.messages({"items": ctx.state("items")}, {"stones": new}):                    # 不是星石的它会跳过
+        ctx.send(index, u32=u32, strs=strs)
+
+
+def fill_data(ctx):
+    """以前发的星石有的没带星石数据，登录时补上。"""
+    stones = Stones(ctx.design)
+    for key, rec in (ctx.state("items") or {}).items():
+        if stones.is_stone(B.key_iid(key)):
+            stones.data(rec, B.key_iid(key))
 
 
 def register(router):

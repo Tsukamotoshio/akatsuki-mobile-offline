@@ -7,12 +7,12 @@
 哪些命令已经接管，运行 tools/jp_mobile/rpc_coverage.py 看。
 """
 from . import (achievement, airship, arena, backpack, battle, beginner_carnival, challenge, chatroom, conquering, currency,
-               dungeon, endless_tower, energy, event_dungeon, expedition, exploration, friend, gacha, general, guild,
+               dungeon, endless_tower, energy, equipment, event_dungeon, expedition, exploration, friend, gacha, general, guild,
                level, limited_reward, login, login_bonus, mail, mall, market, monster_book, notification,
                offline_reward, orbment, progressive_data, quest, raid, ranking, referee, role, role_shop, session,
                shop, star_plate, star_stone, status, training_event, trigger)
 
-ALL = (session, general, status, energy, currency, notification, monster_book, backpack, role, beginner_carnival,
+ALL = (session, general, status, energy, currency, notification, monster_book, backpack, equipment, role, beginner_carnival,
        # 以下是骨架，按手册的步骤顺序
        orbment, star_stone, star_plate, role_shop, level, mail, login_bonus, achievement, shop, gacha, mall,
        quest, trigger, exploration, event_dungeon, dungeon, battle, endless_tower, challenge,

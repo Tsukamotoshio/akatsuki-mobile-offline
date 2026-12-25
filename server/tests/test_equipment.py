@@ -1,8 +1,19 @@
 """装备养成规则：熟練度訓練（一次升 N 级、+9 升阶、稀有度门槛、成本累加）。"""
+import copy
+import json
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from server.core.context import Ctx                                # noqa: E402
+from server.core.dispatch import Router                            # noqa: E402
+from server.core.events import Events                              # noqa: E402
+from server.ids import C_BACKPACK, C_CURRENCY, C_ROLE, S_BACKPACK   # noqa: E402
+from server.modules import equipment as N                          # noqa: E402
+from server.net.rpc import Rpc                                     # noqa: E402
+from server.services import currency as CUR                        # noqa: E402
 from server.services import equipment as E                         # noqa: E402
 
 W1, W2 = 400001, 400002
@@ -113,65 +124,6 @@ def test_enhance_rejects_bad_input():
     assert X.plan(JUNK, 0, 0, [(M, 0)])[0] == E.FAIL                          # 目标不能强化
 
 
-class EnhConn:
-    def count(self, what):
-        """成就的计数在 test_achievement_count。"""
-
-    def __init__(self, mira, items, extra=None):
-        self.state, self.pushed = {"currencies": {"16": mira}, "items": items, "item_slot_next": 20}, []
-        self.state.update(extra or {})
-
-    def push(self, index, **kw):
-        self.pushed.append((index, kw.get("uint32")))
-
-
-def test_enhance_bridge_all_or_nothing():
-    """桥层：校验不过什么也不扣；过了一次扣齐货币、费用物品、素材，写目标等级，回 98 [0, 0, 升级]。"""
-    try:
-        from server import legacy_bridge as B
-        import equip as EQ
-        import quests as Q
-    except Exception as e:                                         # CI 没有旧实现的运行数据
-        import pytest
-        pytest.skip("旧实现导入失败：%r" % e)
-    keep = (EQ._enhance, EQ._recreate, EQ._level_group, EQ._lv_limits, Q.persist)
-    try:
-        saved = []
-        Q.persist = lambda conn: saved.append(1)
-        B.install_transmute(EnhDesign())
-        items = lambda: {str(T): {"a": 1, "slot": 1, "bp": 2}, str(M): {"a": 1, "slot": 2, "bp": 2},
-                         "75201": {"a": 2, "slot": 3, "bp": 2}}
-        req = lambda c, *uids: EQ._enhance(c, [[97], [0, 1]], [[7]], [], [["", *uids]])
-        c = EnhConn(5000, items())                                 # 费用物品要 3 个，只有 2 个
-        req(c, "item-1", "item-2")
-        assert c.state["items"] == items() and c.state["currencies"]["16"] == 5000 and not saved
-        assert c.pushed[-1][1] == [[98], [0, E.NO_ITEMS, 0]]
-        c = EnhConn(5000, items())
-        for bad in (("item-1", "item-1"), ("item-1", "item-2", "item-2"), ("item-1", "item-9"), ("item-9", "item-2")):
-            req(c, *bad)                                           # 素材是目标自己 / 重复 / 不存在；目标不存在
-            assert c.pushed[-1][1] == [[98], [0, E.FAIL, 0]]
-        c.state["items"]["75201"]["a"] = 3
-        c.state["currencies"]["16"] = 1499
-        req(c, "item-1", "item-2")
-        assert c.pushed[-1][1] == [[98], [0, E.NO_CURRENCY, 0]] and not saved
-        c.state["currencies"]["16"] = 1500
-        req(c, "item-1", "item-2")
-        assert c.pushed[-1][1] == [[98], [0, E.OK, 1]] and saved == [1]
-        assert set(c.state["items"]) == {str(T)} and c.state["currencies"]["16"][0] == 0
-        assert c.state["items"][str(T)]["attr"]["enhancement"]["level"] == {"id": 1001, "lv": 1, "xp": 50}
-        req(c, "item-1", "item-2")                                 # 连点：素材已经没了
-        assert c.pushed[-1][1] == [[98], [0, E.FAIL, 0]] and saved == [1]
-        # 旧代码任务同步时按等级表"规范化"强化等级：要读手游表，不能把强化结果按 PC 上限改掉（审查发现）
-        assert EQ._lv_limits(T) == (3, {"0": 100, "1": 200, "2": 300, "3": 0}) and EQ._level_group(T) == 1001
-        assert EQ._normalize_level_pair(T, 1, 50) == (1, 50) and EQ._normalize_level_pair(T, 0, 250) == (1, 150)
-        assert EQ._lv_limits(JUNK) == (0, {}) and EQ._normalize_level_pair(JUNK, 2, 7) == (2, 7)
-        c.state["items"][str(M)] = {"a": 1, "slot": 5, "bp": 2}
-        EQ._enhance(c, [[97], [1, 1]], [[7]], [], [["", "item-1", "item-5"]])   # 石英强化（transmuteType 1）还没接
-        assert c.pushed[-1][1] == [[98], [0, E.FAIL, 0]] and str(M) in c.state["items"]
-    finally:
-        EQ._enhance, EQ._recreate, EQ._level_group, EQ._lv_limits, Q.persist = keep
-
-
 # ---- 装備錬成 ----
 R = E.Recreate(EnhDesign(), __import__("server.services.rewards", fromlist=["Rewards"]).Rewards(
     ENH_TABLES["giftbox"], ENH_TABLES["itemdrop"]))
@@ -187,54 +139,106 @@ def test_recreate_needs_max_level_and_exact_materials():
     assert R.plan(M, 3, [T, T2], False)[0] == E.FAIL                                # 没有錬成池的装备
 
 
-def test_recreate_bridge():
-    """桥层：背包里的目标和素材扣掉、产出进背包；保留属性带走 eq_extra_attr；穿着的产出还穿着；「改造」不收。"""
-    try:
-        from server import legacy_bridge as B
-        import equip as EQ
-        import quests as Q
-    except Exception as e:                                         # CI 没有旧实现的运行数据
-        import pytest
-        pytest.skip("旧实现导入失败：%r" % e)
-    keep = (EQ._enhance, EQ._recreate, EQ._level_group, EQ._lv_limits, Q.persist)
-    try:
-        saved = []
-        Q.persist = lambda conn: saved.append(1)
-        B.install_transmute(EnhDesign())
-        lv3 = {"enhancement": {"level": {"id": 1001, "lv": 3, "xp": 0}}, "eq_extra_attr": {"eqExtraAttrData": {"1": {}}}}
-        items = lambda: {str(T): {"a": 1, "slot": 1, "bp": 2, "attr": lv3}, str(M): {"a": 1, "slot": 2, "bp": 2},
-                         str(M2): {"a": 1, "slot": 3, "bp": 2}, "75101": {"a": 100, "slot": 4, "bp": 3}}
-        req = lambda c, keep_attr, *uids: EQ._recreate(c, [[99], [0, 1, keep_attr]], [[7]], [], [["", *uids]])
-        c = EnhConn(6000, items())
-        req(c, 1, "item-1", "item-2", "item-3")                    # 要保留属性但没有安定剤
-        assert c.pushed[-1][1] == [[100], [0, E.NO_ITEMS]] and c.state["items"] == items() and not saved
-        req(c, 21, "item-1", "item-2", "item-3")                   # 旧实现自创的「改造」
-        assert c.pushed[-1][1] == [[100], [0, E.FAIL]] and not saved
-        c.state["items"]["96"] = {"a": 1, "slot": 5, "bp": 3}
-        req(c, 1, "item-1", "item-2", "item-3")
-        assert c.pushed[-1][1] == [[100], [0, E.OK, T2]] and saved == [1]
-        assert set(c.state["items"]) == {str(T2)} and c.state["currencies"]["16"][0] == 0
-        attr = c.state["items"][str(T2)]["attr"]
-        assert attr["eq_extra_attr"] == lv3["eq_extra_attr"] and attr["enhancement"]["level"]["lv"] == 0
-        req(c, 1, "item-1", "item-2", "item-3")                    # 连点：目标已经没了
-        assert c.pushed[-1][1] == [[100], [0, E.FAIL]] and saved == [1]
-        from server.services import currency as CN                 # 校验过了却扣不成（bug）：全部还原，回失败
-        spend, CN.spend = CN.spend, lambda s, costs: (False, [])
-        try:
-            c = EnhConn(6000, {**items(), "96": {"a": 1, "slot": 5, "bp": 3}})
-            before = repr(c.state)
-            req(c, 1, "item-1", "item-2", "item-3")
-        finally:
-            CN.spend = spend
-        assert repr(c.state) == before
-        assert c.pushed[-1][1] == [[100], [0, E.FAIL]] and saved == [1]
+# ---- 请求 ----
+ROLE_ROWS = {rid: {"_id": rid, "_weapon": W1, "_armor": 500001, "_rarity": 2, "_roleGroup": rid, "_avatarId": 0, "_orbment": 0, "_levelGroup": 0} for rid in (201, 202)}
+UID = "role-local-201"
 
-        worn = {"role-1": {"1": {"iid": T, "slot": 9, "attr": lv3}}}
-        c = EnhConn(6000, {k: v for k, v in items().items() if k != str(T)}, {"equip_items": worn})
-        req(c, 0, "item-9", "item-2", "item-3")                    # 不保留属性
-        rec = c.state["equip_items"]["role-1"]["1"]
-        assert c.pushed[-1][1] == [[100], [0, E.OK, T2]]
-        assert rec["iid"] == T2 and rec["slot"] == 9 and "eq_extra_attr" not in rec["attr"]
-        assert set(c.state["items"]) == set()                      # 素材、费用物品都扣了，产出不进背包
-    finally:
-        EQ._enhance, EQ._recreate, EQ._level_group, EQ._lv_limits, Q.persist = keep
+
+class AllDesign:
+    def table(self, name):
+        return ROLE_ROWS if name == "role" else {**Design().table(name), **ENH_TABLES.get(name, {})} if name in ("equipment", "cost", "upgrade") else ENH_TABLES.get(name, {})
+
+    def row(self, name, i):
+        row = self.table(name).get(i)
+        return row and {"_rarity": 1, **row}
+
+
+@pytest.fixture
+def ask():
+    """发一个请求：(应答的整数, 全部消息, 计了哪些事)。失败的必须什么都没改。"""
+    router = Router()
+    N.register(router)
+
+    def ask(s, cmd, args, strs, ok=E.OK):
+        counted, events, before = [], Events(), copy.deepcopy(s)
+        events.on("count", lambda ctx, what: counted.extend(what))
+        out = router.dispatch(Ctx(None, s, design=AllDesign(), events=events), Rpc.make(S_BACKPACK, u32=[[cmd], args], u64=[[7]], strs=[strs]))
+        [reply] = [m for m in out if m.index == C_BACKPACK and m.u32[0] == (cmd + 1,)]
+        assert reply.u64 == ((7,),) and reply.u32[1][:2] == (0, ok)
+        if ok != E.OK:
+            assert s == before and out == [reply] and not counted
+        return reply.u32[1], out, counted
+    return ask
+
+
+def bag(*recs):
+    return {str(iid): {"a": n, "slot": slot, "bp": 4 if iid >= 400000 else 3, **({"attr": attr} if attr else {})} for iid, slot, n, attr in recs}
+
+
+def test_enhance_takes_everything_or_nothing(ask):
+    s = {"currencies": {"16": 1500}, "items": bag((T, 1, 1, None), (M, 2, 1, None), (75201, 3, 2, None))}
+    ask(s, 97, [0, 1], ["", "item-1", "item-2"], E.NO_ITEMS)                          # 费用物品要 3 个，只有 2 个
+    for bad in (["item-1", "item-1"], ["item-1", "item-2", "item-2"], ["item-1", "item-9"], ["item-9", "item-2"], ["item-1"], ["item-1", "?"]):
+        ask(s, 97, [0, 1], ["", *bad], E.FAIL)
+    ask(s, 97, [1, 1], ["", "item-1", "item-2"], E.FAIL)                              # 石英
+    ask(s, 97, [], [], E.FAIL)
+    s["orbments"] = {UID: {"slots": {"1": 2}}}
+    ask(s, 97, [0, 1], ["", "item-1", "item-2"], E.FAIL)                              # 素材装在导力器上
+    s["orbments"], s["items"]["75201"]["a"], s["currencies"]["16"] = {}, 3, 1499
+    ask(s, 97, [0, 1], ["", "item-1", "item-2"], E.NO_CURRENCY)
+    s["currencies"]["16"] = 1500
+    reply, out, counted = ask(s, 97, [0, 1], ["", "item-1", "item-2"])
+    assert reply == (0, 0, 1) and set(s["items"]) == {str(T)} and CUR.get(s, 16) == 0 and counted == ["enhance", "enhance_weapon"]
+    assert s["items"][str(T)]["attr"]["enhancement"]["level"] == {"id": 1001, "lv": 1, "xp": 50}
+    assert out[-1].u32[0] == (98,) and [m.index for m in out] == [C_CURRENCY, C_BACKPACK, C_BACKPACK]
+    ask(s, 97, [0, 1], ["", "item-1", "item-2"], E.FAIL)                              # 连点：素材已经没了
+
+
+def test_enhancing_worn_gear_refreshes_its_real_wearer(ask):
+    s = {"currencies": {"16": 1500}, "items": bag((M, 2, 1, None), (75201, 3, 3, None)), "roles_owned": [201, 202],
+         "equip_items": {UID: {"1": {"iid": T, "slot": 9}}}}
+    _, out, _ = ask(s, 97, [0, 1], ["role-local-202", "item-9", "item-2"])              # 客户端给的角色不对也按槽找
+    assert s["equip_items"][UID]["1"]["attr"]["enhancement"]["level"]["lv"] == 1 and not s["items"]
+    [role] = [m for m in out if m.index == C_ROLE]
+    data = json.loads(role.strs[0][0])["roles_data"]
+    assert list(data) == ["201"] and data["201"]["equipment_item"]["1"]["attrs"]["enhancement"]["level"]["lv"] == 1
+
+
+def test_recreate_replaces_the_target(ask):
+    full = {"enhancement": {"level": {"id": 1001, "lv": 3, "xp": 0}}, "eq_extra_attr": {"eqExtraAttrData": {"1": {}}}}
+    start = lambda *more: {"currencies": {"16": 6000}, "items": bag((M, 2, 1, None), (M2, 3, 1, None), (75101, 4, 100, None), *more), "item_slot_next": 20}
+    uids = ["", "item-1", "item-2", "item-3"]
+    s = start((T, 1, 1, full))
+    ask(s, 99, [0, 1, 1], uids, E.NO_ITEMS)                                           # 要保留属性但没有安定剤
+    ask(s, 99, [0, 1, 21], uids, E.FAIL)
+    ask(s, 99, [0, 1], uids, E.FAIL)
+    s["items"].update(bag((96, 5, 1, None)))
+    reply, _, counted = ask(s, 99, [0, 1, 1], uids)
+    [(key, made)] = s["items"].items()
+    assert reply == (0, 0, T2) and key == str(T2) and CUR.get(s, 16) == 0 and counted == ["remake", "remake_weapon"]
+    assert made["attr"]["eq_extra_attr"] == full["eq_extra_attr"] and made["attr"]["enhancement"]["level"]["lv"] == 0
+    ask(s, 99, [0, 1, 1], uids, E.FAIL)                                               # 连点：目标已经没了
+    s = {**start(), "roles_owned": [201], "equip_items": {UID: {"1": {"iid": T, "slot": 9, "attr": full}}}}
+    ask(s, 99, [0, 1, 0], [UID, "item-9", "item-2", "item-3"])                        # 穿着的，不保留属性
+    worn = s["equip_items"][UID]["1"]
+    assert not s["items"] and worn["iid"] == T2 and worn["slot"] == 9 and "eq_extra_attr" not in worn["attr"]
+
+
+def test_proficiency_training_is_shared_by_all_copies_of_the_role(ask):
+    s = {"currencies": {"16": 250, "36": 20}, "items": bag((3001, 1, 2, None)), "roles_owned": [201], "role_dupes": {"201": [UID + "#5"]},
+         "equip_lv": {"201": [0, 4]}}
+    ask(s, 35, [1, 3], [UID], E.NO_CURRENCY)
+    ask(s, 35, [1, 0], [UID], E.FAIL)
+    ask(s, 35, [3, 1], [UID], E.FAIL)
+    ask(s, 35, [1, 1], ["nobody"], E.FAIL)
+    s["items"]["3001"]["a"] = 1
+    ask(s, 35, [1, 2], [UID], E.NO_ITEMS)
+    s["items"]["3001"]["a"] = 2
+    _, out, counted = ask(s, 35, [1, 2], [UID + "#5"])
+    assert s["equip_lv"]["201"] == [2, 4] and s["equip_ovr"]["201"] == [W1, 500001] and not s["items"] and CUR.get(s, 16) == 49 and counted == ["proficiency"]
+    [role] = [m for m in out if m.index == C_ROLE]
+    assert len(json.loads(role.strs[0][0])["roles_data"]) == 2
+
+
+def test_enchanting_has_no_uses(ask):
+    assert ask({}, 115, [], ["item-1"])[0] == (0, 0)

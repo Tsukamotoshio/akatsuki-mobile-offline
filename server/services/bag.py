@@ -34,6 +34,11 @@ class Rules:
     def wear(self):
         return Wear(self._design)
 
+    @cached_property
+    def stones(self):
+        from .star_stone import Stones                       # star_stone 也用这个文件
+        return Stones(self._design)
+
     def row(self, iid):
         return self._items.get(iid) or {}
 
@@ -115,7 +120,7 @@ def gained(s, key, n=1):
 
 
 def grant(s, rules, iid, amount, in_dungeon, attr=None, equipped=(), back=False):
-    """发放：先补满同页签已有的叠层，再开新格。给了 attr = 按实例发放，每件一格不合并；装备都是，attr 里装備回数那一块没有的补上。
+    """发放：先补满同页签已有的叠层，再开新格。给了 attr = 按实例发放，每件一格不合并；装备都是，attr 里装備回数那一块没有的补上。星石补星石数据。
     back：脱下的装备放回来，不算获得。返回 [变化]。"""
     if iid in COUNTED:
         gained(s, str(iid), amount)
@@ -143,6 +148,8 @@ def grant(s, rules, iid, amount, in_dungeon, attr=None, equipped=(), back=False)
     while left > 0:
         add = min(left, limit)
         rec = _new_rec(s, iid, {"a": add, **fields, **({"attr": dict(attr)} if attr else {})})
+        if page == STAR:                                     # 没有星石数据的，客户端不认
+            rules.stones.data(rec, iid)
         left -= add
         changes.append(change(rec, iid, equipped))
     return changes

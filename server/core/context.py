@@ -179,6 +179,9 @@ class Ctx:
 
     def commit(self):
         """只写回内容真的变了的键；没变就不落盘。落盘出错只记日志（应答照发，下一次落盘会补上）。"""
+        before = self.session.get("items")
+        if self._work.get("items", before) != before:
+            self.emit_each("items_changed", before=before)
         changed = {k: v for k, v in self._work.items() if self.session.get(k) != v}
         if changed:
             self.session.update(changed)

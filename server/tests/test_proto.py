@@ -33,8 +33,8 @@ def test_coverage_status():
     spec.loader.exec_module(cov)
     energy, mall, raid = MODULES["energy"], MODULES["mall"], MODULES["raid"]
     cmd = min(energy.up.values())
-    table = cov.status({(energy.up_index, cmd)}, {(mall.up_index, 1)}, {mall.up_index})
-    assert (next(r for r in table["energy"] if r[1] == cmd)[2], table["mall"][0][2], table["mall"][1][2]) == ("新", "代答", "旧")
+    table = cov.status({(energy.up_index, cmd)}, {mall.up_index})
+    assert (next(r for r in table["energy"] if r[1] == cmd)[2], table["mall"][0][2]) == ("新", "旧")
     assert {r[2] for r in table["raid"]} == {"—"} and "apk_noti" not in table     # 只有下行的模块不列
     assert cov.new_routes() and raid.bucket == "s32"
 
@@ -46,4 +46,4 @@ def test_every_client_module_has_a_file_or_a_reason():
     assert uplink - have - set(modules.NOT_PLANNED) == set()
     for m in modules.ALL:                                          # 骨架里的 M 指向自己的协议表项
         if hasattr(m, "M"):
-            assert m.M is MODULES[m.__name__.rsplit(".", 1)[1]]
+            assert m.M is MODULES.get(m.__name__.rsplit(".", 1)[1], m.M) and m.M in MODULES.values()          # 一个协议模块可以拆成几个文件（backpack、equipment）
