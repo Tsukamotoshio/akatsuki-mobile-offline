@@ -22,11 +22,12 @@ from . import legacy_battle as FIN                                   # noqa: E40
 from . import legacy_resume as LR                                     # noqa: E402
 from . import rewrite as RW                                           # noqa: E402
 from .core.dispatch import command                                   # noqa: E402
-from .ids import C_ARENA, C_CONQUERING, C_EXPLORATION, C_NOTIFICATION, S_EXPLORATION   # noqa: E402
+from .ids import C_ARENA, C_CONQUERING, C_ENERGY, C_EXPLORATION, C_NOTIFICATION, S_EXPLORATION   # noqa: E402
 from .proto import MODULES                                           # noqa: E402
 from .core.clock import SystemClock                                    # noqa: E402
 from .services import achievement_count as AN                         # noqa: E402
 from .services import notification as NT                              # noqa: E402
+from .services import energy as EN                                    # noqa: E402
 from .services import level as LV                                      # noqa: E402
 from .services.craft import Crafts, craft_data                        # noqa: E402
 from .services import cities as CT                                    # noqa: E402
@@ -37,7 +38,7 @@ from .services import resume as RS                                    # noqa: E4
 from .services import role_instances as RI                            # noqa: E402
 from .services import role_sync as RSY                               # noqa: E402
 from .services.airship import behaviors                              # noqa: E402
-from .services.role_data import ITEM_DROP, NORMAL, RoleData, instances, sync_role_message   # noqa: E402
+from .services.role_data import ITEM_DROP, NORMAL, RoleData, sync_role_message   # noqa: E402
 from .services import tutorial as TU                                  # noqa: E402
 from .services.battle import start as BS                              # noqa: E402
 from .services.battle.hero import Heroes                              # noqa: E402
@@ -156,7 +157,6 @@ def install_energy(design):
     E.grant = lambda conn, t, n: apply(conn, N.grant(conn.state, rules, int(t), int(n or 0), time.time()))
     E.set_energy = lambda conn, t, v: apply(conn, N.set_energy(conn.state, rules, int(t), int(v), time.time()))
     E.fill_all = lambda conn, v=None: apply(conn, N.fill_all(conn.state, rules, v, time.time()))
-    E.raise_cap_and_fill = lambda conn, d: apply(conn, N.level_up(conn.state, rules, time.time()))   # 旧等级模块先写好 player_lv 再调
     E.get = lambda conn, t: N.get(conn.state, rules, int(t), time.time())
     # 旧商店（BC 买 AP、AP 药）按 min(当前 + 回复量, 上限) 写回，以前上限不会低于当前值；
     # 上限改按等级算以后，旧存档的 AP 可能高于上限，给旧代码的上限取两者较大的，免得回复反而变少
@@ -571,18 +571,14 @@ def install_gacha(design):
 
 
 def install_leveling(design):
-    """分队等级：每级要的经验用手游的表（旧实现带的是 PC 的，Lv3 起就不一样）；更新消息用手游的格式；GM 直接设等级时 AP 上限随等级变，推一条 AP 更新让 HUD 刷新（不回满）。"""
+    """分队等级：加经验用新实现（services/level.gain）；更新消息用手游的格式；GM 直接设等级时 AP 上限随等级变，推一条 AP 更新让 HUD 刷新（不回满）。"""
     import leveling as L
-    from .ids import C_ENERGY
-    from .services import energy as N
-    row = design.row("level", LV.PLAYER_ROW)
-    L._CURVE = {row["_lvMin"] + i: design.row("level_ival", row["_ivalIdStart"] + i)["_xpCap"] for i in range(row["_lvMax"] - row["_lvMin"] + 1)}
-    rules, set_level = N.Rules(design), L.set_level
+    rules, set_level = EN.Rules(design), L.set_level
 
     def wrapped(conn, lv, xp=0):
         lv = set_level(conn, lv, xp)
-        N.get(conn.state, rules, N.ACTION, time.time())
-        conn.push(C_ENERGY, uint32=[[N.UPDATE], []], strings=[[N._json(conn.state, rules, N.ACTION, time.time())]])
+        EN.get(conn.state, rules, EN.ACTION, time.time())
+        conn.push(C_ENERGY, uint32=[[EN.UPDATE], []], strings=[[EN._json(conn.state, rules, EN.ACTION, time.time())]])
         return lv
 
     def push_update(conn):
@@ -590,6 +586,7 @@ def install_leveling(design):
         conn.push(index, uint32=u32, strings=strs)
 
     L.set_level = wrapped
+    L.add_xp = lambda conn, exp: conn.gain_exp(int(exp or 0))
     L.push_update = push_update
 
 
@@ -880,7 +877,6 @@ class LegacyConn(GS.Conn):
 
         return {
             "gacha_drawn": self._gacha_drawn,
-            "achv_claimed": self._achv_claimed,
             "member_attrs": self._member_attrs,
             "team_roles": self._team_roles,
             "dungeon_mirror": self._dungeon_mirror,
@@ -893,12 +889,10 @@ class LegacyConn(GS.Conn):
             "tower_battle": self._tower_battle,
             "raid_battle": lambda spec: FIN.begin(self, spec),
             "kit_battle": self._kit_battle,
-            "dungeon_cleared": self._dungeon_cleared,
             "after_sync": self._push_star_plates,
             "training_enter": self._training_enter,
             "training_prepare": self._training_prepare,
             "training_run": self._training_run,
-            "training_rushed": self._training_rushed,
             "resume_load": self._resume_load,
             "resume_drop": self._resume_drop,
             "resume_battle": self._resume_battle,
@@ -907,7 +901,6 @@ class LegacyConn(GS.Conn):
             "skip_quests": lambda: self.skip_quests,
             "quests_finished": self._quests_finished,
             "story_battle": self._story_battle,
-            "player_exp": self._player_exp,
             "event_shop": self._event_shop,
             "team_power": self.team_power,
             "recent_power": self.recent_power,
@@ -985,11 +978,6 @@ class LegacyConn(GS.Conn):
         """剧情触发器开战：等客户端收到触发器应答、收掉剧情再开。"""
         threading.Timer(0.2, FIN.open_story, (self, tid)).start()
 
-    def _player_exp(self, amount):
-        import leveling
-        leveling.add_xp(self, amount)
-        leveling.push_update(self)
-
     def _event_shop(self, event):
         import shops
         return shops.event_shop_trigger(event)
@@ -1006,18 +994,6 @@ class LegacyConn(GS.Conn):
         T._flush_pending(self)
         if T._rollover_daily(self):
             Q.persist(self)
-
-    def _training_rushed(self, te, exp):
-        """扫荡（新模块已经发完奖励、扣完东西）之后旧实现要做的：分队经验和等级推送。出错只记日志。"""
-        import leveling
-        import quests as Q
-        try:
-            if exp:
-                leveling.add_xp(self, exp)
-                leveling.push_update(self)
-        except Exception:
-            log.exception("扫荡 %s 的分队经验发放失败", te)
-        Q.persist(self)
 
     def _training_prepare(self, te):
         """进训练关（Execute）之后旧实现要做的、必须赶在应答之前的：接这一关的任务（客户端要先认识它，之后的完成推送才不会被丢），记下进行中的是哪一关。"""
@@ -1191,41 +1167,12 @@ class LegacyConn(GS.Conn):
             for u32, s32, strs in MA.result_messages(*self.arena_done):
                 self.push(C_ARENA, uint32=u32, sint32=s32, strings=strs)
 
-    def _dungeon_cleared(self, exp):
-        """地城通关之后（新模块已经提交了评价、次数、首次 S 的奖励）旧实现管的：分队经验和等级推送、戦闘手帳的攻略回数。每项出错只记日志。"""
-        import battlestats
-        import leveling
-        import quests as Q
-        steps = [("分队经验", lambda: exp and (leveling.add_xp(self, exp), leveling.push_update(self))),
-                 ("戦闘手帳", lambda: battlestats.dungeon_clear(self))]
-        for name, step in steps:
-            try:
-                step()
-            except Exception:
-                log.exception("地城通关的%s失败", name)
-        Q.persist(self)
-
     def _gacha_drawn(self):
         """抽卡之后的剧情：抽卡教学看的是这里。"""
         self.story("happened", "event", "gacha")
         if self.gacha_timer:                         # 接着又抽了：从这一次重新算
             self.gacha_timer.cancel()
         self.gacha_timer = self.story_later(GACHA_DELAY)
-
-    def _achv_claimed(self, results):
-        """领奖之后旧实现管的连带：玩家经验、体力、存档。"""
-        import energy as E
-        import leveling as LV
-        import quests as Q
-        for r in results:
-            try:
-                if r["level"]:
-                    LV.grant(self, r["level"])
-                if r["energy"]:
-                    E.set_energy(self, r["energy"][0], E.get(self, r["energy"][0]) + r["energy"][1])
-            except Exception:
-                log.exception("成就领奖的连带失败：%s", r["aid"])
-        Q.persist(self)
 
     def _push_star_plates(self):
         """星盘（メディカルクォーツ）没有自己的同步请求，旧实现在导力器同步之后推。"""
@@ -1266,6 +1213,14 @@ class LegacyConn(GS.Conn):
         team = [self._member_attrs(uid, rid) for rid, uid in DG.members(self.state)[0]]
         scores = [(a["hp"] * 4 + (a["str"] + a["ats"]) * 10 + (a["def"] + a["adf"]) * 5) * a["spd"] // 200 for a in team if a]
         return max(scores) + (sum(scores) - max(scores)) // 10 if scores else 0
+
+    def gain_exp(self, exp):
+        """加分队经验，升级了推 AP；等级的更新由调用方推（无限之塔要等结算点完）。返回升了几级。"""
+        before = int(self.state.get("player_lv") or 1)
+        if exp > 0:
+            for update in LV.gain(self.design, self.state, exp, time.time()):
+                self.push(C_ENERGY, uint32=[[EN.UPDATE], []], strings=[[update]])
+        return int(self.state.get("player_lv") or 1) - before
 
     def mira_spent(self, amount):
         import quests as Q

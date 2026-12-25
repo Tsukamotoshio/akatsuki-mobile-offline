@@ -15,6 +15,7 @@ from server.modules import chatroom, friend, level, ranking, referee            
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import guild as G                             # noqa: E402
 from server.services import level as LV                            # noqa: E402
+from server.tests.squad import ENERGY, LEVEL                       # noqa: E402
 
 NOW = datetime(2026, 12, 23, 12, tzinfo=timezone(timedelta(hours=9)))
 ROLE = {"_levelGroup": 111, "_rarity": 3, "_avatarId": 0, "_roleGroup": 1}
@@ -62,6 +63,17 @@ def test_squad_level_update_carries_the_extra_number():
     index, u32, strs = LV.player_update({"player_lv": 6, "player_xp": 440})
     assert index == C_LEVEL and u32 == [[513], [0]]
     assert json.loads(strs[0][0]) == {"id": 1, "type": 1, "uid": LV.PLAYER_UID, "lv": 6, "xp": 440}
+
+
+def test_squad_exp_levels_up_fills_ap_and_stops_at_the_top(monkeypatch):
+    monkeypatch.setitem(TABLES, "energy", ENERGY)
+    monkeypatch.setitem(TABLES, "level", LEVEL["level"])
+    monkeypatch.setitem(TABLES, "level_ival", LEVEL["level_ival"])
+    s = {"player_xp": 150, "energies": {"1": 7}}
+    assert LV.gain(Design(), s, 49, 0) == [] and (s["player_lv"], s["player_xp"], s["energies"]["1"]) == (1, 199, 7)
+    assert len(LV.gain(Design(), s, 1, 0)) == 1 and (s["player_lv"], s["player_xp"], s["energies"]["1"]) == (2, 0, 46)
+    LV.gain(Design(), s, 5000, 0)
+    assert (s["player_lv"], s["player_xp"], s["energies"]["1"]) == (3, 4700, 49)                      # 到顶了不再升
 
 
 def test_friend_lists_are_empty_and_nobody_is_found(call):

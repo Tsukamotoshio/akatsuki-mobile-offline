@@ -10,12 +10,14 @@
 import json
 import logging
 
-from ..ids import C_ACHIEVEMENT, C_BACKPACK, S_ACHIEVEMENT
+from ..ids import C_ACHIEVEMENT, C_BACKPACK, C_ENERGY, S_ACHIEVEMENT
 from ..proto import MODULES
 from ..services import achievement as AC
 from ..services import achievement_count as AN
 from ..services import bag as B
 from ..services import currency as CUR
+from ..services import energy as EN
+from ..services import level as LV
 from ..services.role_sync import push as push_roles
 
 M = MODULES["achievement"]
@@ -88,6 +90,14 @@ def register(router):
         AN.claimed(ctx, [r["aid"] for r in results])
         if any(r["gave_roles"] for r in results):
             push_roles(ctx)
+        LV.push(ctx, sum(r["level"] for r in results))
+        got = [r["energy"] for r in results if r["energy"]]
+        if got:
+            work, rules, now = ctx.work(EN.KEYS, read=LV.KEYS), EN.Rules(ctx.design), ctx.clock.now().timestamp()
+            for kind, n in got:
+                for update in EN.grant(work, rules, kind, n, now)[1]:
+                    ctx.send(C_ENERGY, u32=[[EN.UPDATE], []], strs=[[update]])
+            ctx.put_work(work)
 
     @router.route(S_ACHIEVEMENT, REWARD)
     def reward(ctx, rpc):
@@ -104,7 +114,6 @@ def register(router):
             log.exception("领成就出错")
             return reply(ctx, rid_of(rpc), 36, AC.REWARD_ERROR, str(aid))
         finish(ctx, work, [result])
-        ctx.defer(lambda: ctx.legacy["achv_claimed"]([result]) or [])
         reply(ctx, rid_of(rpc), 36, 0, str(aid))
 
     @router.route(S_ACHIEVEMENT, REWARD_ALL)
@@ -116,7 +125,6 @@ def register(router):
             log.exception("一键领取成就出错")
             return reply(ctx, rid_of(rpc), 37, 4, "")
         finish(ctx, work, results)
-        ctx.defer(lambda: ctx.legacy["achv_claimed"](results) or [])
         reply(ctx, rid_of(rpc), 37, 0, json.dumps({"all_success": 0 if failed else 1, "list": done}, separators=(",", ":")))
 
     @router.route(S_ACHIEVEMENT, EXCHANGE)

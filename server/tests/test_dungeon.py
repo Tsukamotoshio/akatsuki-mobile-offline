@@ -21,12 +21,14 @@ from server.services import bag as B                               # noqa: E402
 from server.services import dungeon_loot as DL                     # noqa: E402
 from server.services import energy as EN                           # noqa: E402
 from server.services import schedule                               # noqa: E402
+from server.tests.squad import LEVEL                               # noqa: E402
 
 JST = timezone(timedelta(hours=9))
 NOW = datetime(2026, 11, 24, 21, 0, tzinfo=JST)                   # 周二，业务日 11-24
 NOW_TS = NOW.timestamp()
 
 TABLES = {
+    **LEVEL,
     "event_dungeon": {r["_id"]: r for r in ({"_id": 101, "_instanceId": 101, "_passLimit": "-1", "_bannerSortOrder": 1, "_banner2": 0},
                                              {"_id": 1001, "_instanceId": 1001, "_passLimit": "-1,-1,-1", "_bannerSortOrder": 1, "_banner2": 0})},
     "dgn_section_info": {101: {"_id": 101, "_ap_ticket": 5, "_resultId": 101, "_defalutCP": 50},
@@ -143,25 +145,21 @@ S_MAX_HP, S_MAX_EP = 2, 4
 class Legacy(dict):
     """桥的替身：记下同步给旧实现的一局和开的战斗。"""
     def __init__(self, busy=False):
-        super().__init__(team_roles=lambda run=None: [[{"id": 201, "uid": "role-local-201"}], []], dungeon_mirror=self.mirror, dungeon_battle=self.battle,
-                         dungeon_cleared=self.cleared)
-        self.mirrored, self.battles, self.busy, self.exp = [], [], busy, []
+        super().__init__(team_roles=lambda run=None: [[{"id": 201, "uid": "role-local-201"}], []], dungeon_mirror=self.mirror, dungeon_battle=self.battle)
+        self.mirrored, self.battles, self.busy = [], [], busy
 
     def mirror(self, run):
         self.mirrored.append(run and dict(run))
-
-    def cleared(self, exp):
-        self.exp.append(exp)
 
     def battle(self, uid, spec):
         self.battles.append((uid, spec))
         return not self.busy
 
 
-def call(session, cmd, args=(), legacy=None):
+def call(session, cmd, args=(), legacy=None, events=None):
     router = Router()
     N.register(router, rng=random.Random(1))
-    ctx = Ctx(FixedClock(NOW), session, design=D, legacy=legacy if legacy is not None else Legacy())
+    ctx = Ctx(FixedClock(NOW), session, design=D, legacy=legacy if legacy is not None else Legacy(), events=events)
     out = router.dispatch(ctx, Rpc.make(S_DUNGEON, s32=[[cmd], list(args)], strs=[[]]))
     return out
 

@@ -12,12 +12,12 @@ from server.ids import C_EXPLORATION, C_QUEST, C_TRIGGER, S_EXPLORATION, S_QUEST
 from server.modules import exploration, quest as quest_module, trigger as trigger_module              # noqa: E402
 from server.net.rpc import Rpc                                      # noqa: E402
 from server.services import currency as CUR                         # noqa: E402
-from server.services import energy as EN                            # noqa: E402
 from server.services import quest as Q                              # noqa: E402
 from server.services import role_sync as RSY                       # noqa: E402
 from server.services import story as ST                             # noqa: E402
 from server.services import story_link as SL                        # noqa: E402
 from server.services import trigger as TR                           # noqa: E402
+from server.tests.squad import ENERGY, LEVEL                      # noqa: E402
 from server.tests.test_trigger_service import BLANK                 # noqa: E402
 from datetime import datetime, timezone                             # noqa: E402
 
@@ -75,7 +75,7 @@ class Design:
             "district_event": {1000 + q: {"_quest_id": q, "_step_npc_enabled": 1, "_step_npc_closed": 9} for q in (1, 2, 3, 5, 41, 42)} | {7: {"_quest_id": 1, "_npc_icon": 515, "_map_id": 100, "_step_npc_enabled": 0, "_step_npc_closed": 0}},
             "world_event": {1: {"_questID": 1, "_stepNpcEnabled": 0, "_stepNpcClosed": 0, "_actionTime": 1},
                             2: {"_questID": 4, "_stepNpcEnabled": 1, "_stepNpcClosed": 2, "_actionTime": 2}}, "giftbox": {}, "itemdrop": {}, "role": {r: {"_modelInfo": m, "_element": e} for r, (m, e) in ROLES.items()},
-            "energy": {t: {"_id": t, "_energyAutoFillType": 0} for t in EN.TYPES}}
+            "energy": ENERGY, **LEVEL}
         self.story_links = SL.Links(self, {"after": {}, "scenes": {}})
 
     def table(self, name):
@@ -150,11 +150,11 @@ def test_a_scene_waiting_for_its_condition_is_not_skipped():
 
 
 def test_engine_twice_in_one_request_settles_once():
-    s, exp = {}, []
+    s = {}
     play(s, "server_trigger", 900)
     s["quests"] = {"5": {"id": 5, "status": 3, "completed_step": 0, "pending_step": 1, "pending_step_data": {}}}
-    out = call(s, S_EXPLORATION, 32, 5555, event_shop=lambda e: 50, player_exp=lambda n: exp.append(n) or [])
-    assert exp == [100] and out.count((C_QUEST, [530], [5, 1])) == 1
+    out = call(s, S_EXPLORATION, 32, 5555, event_shop=lambda e: 50)
+    assert (s["player_lv"], s["player_xp"]) == (1, 100) and out.count((C_QUEST, [530], [5, 1])) == 1
 
 
 def test_old_saves():
@@ -162,7 +162,7 @@ def test_old_saves():
     assert play(s, "refresh") == [(530, 5, 2)] and state(s, 5) == (3, 2, 0)                      # 旧实现停在没有检查触发器的步骤上
     assert play(s, "client_trigger", 50) == [(512, 1, 50)] and CUR.get(s, GOLD) == 0             # 旧格式的「给过了」
     s = {"quests": {"5": {"id": 5, "status": 3, "completed_step": 0, "pending_step": 1, "pending_step_data": {}}}}
-    play(s, "server_trigger", 900, player_exp=lambda n: [])
+    play(s, "server_trigger", 900)
     call(s, S_QUEST, 256, 0)
     assert "42999" in s["quests"]
 

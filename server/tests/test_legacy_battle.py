@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server import legacy_battle as FIN                            # noqa: E402
-from server.ids import C_BATTLE, C_CHALLENGE, C_DUNGEON, C_EXPLORATION              # noqa: E402
+from server.ids import C_BATTLE, C_CHALLENGE, C_DUNGEON, C_EXPLORATION, C_LEVEL              # noqa: E402
 from server.services import challenge as CH                        # noqa: E402
 from server.services.battle import start as BS                     # noqa: E402
 from server.services.battle import state as S                      # noqa: E402
@@ -43,6 +43,9 @@ class Conn:
     def achieve(self, ids, silent=False):
         self.told.append(("stars", ids))
 
+    def gain_exp(self, exp):
+        self.told.append(("exp", exp))
+
     def team_power(self):
         return 9
 
@@ -68,7 +71,6 @@ def old(monkeypatch):
     fakes = {"battlestats": dict(battle_start=note("start"), battle_win=note("win")),
              "quests": dict(persist=note("persist"), done=lambda conn, q: q in done, start=note("accept"), complete=lambda conn, q, run_reward: (done.add(q), log.append(("complete", q, run_reward)))),
              "handlers": dict(push_role_sync=note("roles"), push_level_sync=note("levels")),
-             "leveling": dict(push_update=note("level"), add_xp=note("xp")),
              "rewards": dict(grant_result=lambda conn, res, tag="": log.append(("gift", res["currency"]))),
              "items": dict(grant=note("item")), "currency": dict(grant=note("money")),
              "training": dict(extend_reward_json=lambda conn, out: out["items"].update({7: 1}), after_battle=note("training"))}
@@ -139,12 +141,12 @@ def test_a_dungeon_win_keeps_the_condition_and_removes_the_enemy(old):
     assert conn.state["dungeon_ko"] == 1 and conn.state["dungeon_mob_done"] == {"f1": ["5"]} and "in_battle" not in conn.state and not conn.pushed
     conn.state["player_level_push_pending"] = True
     FIN.closed(conn)
-    assert [p[:2] for p in conn.pushed] == [(C_BATTLE, 209)] and not {"battle_mobs", FIN.RESULT} & set(conn.state) and conn.told[-1] == "later"
+    assert [p[:2] for p in conn.pushed] == [(C_BATTLE, 209), (C_LEVEL, 513)] and not {"battle_mobs", FIN.RESULT} & set(conn.state) and conn.told[-1] == "later"
     assert [t[0] for t in old.timers] == [FIN.BACK, FIN.LEVELS]
     old.run()
-    assert conn.pushed[1:] == [(C_DUNGEON, 514, [], ["[[5,1,1,0]]"])] and names(old)[2:] == ["level", "roles", "levels"]
+    assert conn.pushed[2:] == [(C_DUNGEON, 514, [], ["[[5,1,1,0]]"])] and names(old)[2:] == ["roles", "levels"]
     FIN.closed(conn)                                               # 重复的只应答
-    assert len(conn.pushed) == 3 and len(old.timers) == 2
+    assert len(conn.pushed) == 4 and len(old.timers) == 2
 
 
 def test_losing_heals_the_team_and_a_retreat_does_not(old):
@@ -204,7 +206,7 @@ def test_a_tower_floor_gives_its_first_clear_gift_once(old, monkeypatch):
         conn.state["battle_mobs"] = {"source": "tower", "trigger_id": 2001}
         assert json.loads(FIN.over(conn, fight())[1])["items"] == {"300011": 1} and conn.state["player_level_push_pending"]
         first = [] if again else [("accept", 601), ("complete", 601, False), ("gift", {16: 150})]
-        assert [e for e in old.log if e[0] not in ("win", "persist")] == [("gift", {16: 1100}), ("xp", 50), *first] and ("stars", [71, 72]) in conn.told
+        assert [e for e in old.log if e[0] not in ("win", "persist")] == [("gift", {16: 1100}), *first] and ("exp", 50) in conn.told and ("stars", [71, 72]) in conn.told
     old.log.clear()
     FIN.over(conn, fight((0, 0), (5,)))
     assert names(old) == ["persist"]

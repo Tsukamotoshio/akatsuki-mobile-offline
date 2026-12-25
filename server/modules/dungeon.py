@@ -25,6 +25,7 @@ from ..services import dungeon_loot as DL
 from ..services import dungeon_result as DR
 from ..services.rewards import Rewards
 from ..services import energy as EN
+from ..services import level as LV
 from ..services import event_dungeon as ED
 from ..services import resume as RS
 from ..services import team as TM
@@ -265,7 +266,7 @@ def register(router, rng=None):
 
     def clear(ctx, uid, kind, data):
         """通关：评价、记录（通关过、最好评价、今天的次数）、首次 S 的奖励和翻牌礼盒入账，然后 258（出口的动画）、货币变化、
-        259 Success、新的选关列表；提交之后经桥做旧实现管的分队经验、战绩。规则见 services/dungeon_result。"""
+        259 Success、新的选关列表、分队经验、戦闘手帳。规则见 services/dungeon_result。"""
         day = business_day(ctx.clock.now()).isoformat()
         work = ctx.work((DG.RUN, *DR.KEYS, "currencies"))
         run = work[DG.RUN]
@@ -313,8 +314,8 @@ def register(router, rng=None):
                  strs=[[ED.instance_list_json(run["instance"], work[DR.CLEARED], work[DR.RANKS])]])
         ctx.emit("count", what={"event_explore" if run["instance"] >= ED.TRAINING else "explore": 1, "s_rank": int(letter == "S"),
                                 "material": AN.materials(ctx.design, loot["items"])})
-        # 旧实现管的：分队经验、战绩。放到提交之后：通关记录先落盘，重复结算已被 cleared 拦住
-        ctx.defer(lambda: ctx.legacy["dungeon_cleared"](exp) or [])
+        LV.push(ctx, exp)
+        ctx.emit("combat", what={"dungeon": 1})
 
     @router.route(S_DUNGEON, M.up["RETREAT"])
     def retreat(ctx, rpc):

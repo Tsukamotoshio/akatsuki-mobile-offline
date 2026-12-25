@@ -11,11 +11,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from server.core.clock import FixedClock                           # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_ACHIEVEMENT, C_BACKPACK, C_CURRENCY, C_ROLE, S_ACHIEVEMENT  # noqa: E402
+from server.ids import C_ACHIEVEMENT, C_BACKPACK, C_CURRENCY, C_ENERGY, C_LEVEL, C_ROLE, S_ACHIEVEMENT  # noqa: E402
 from server.modules import achievement as N                        # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import achievement as A                       # noqa: E402
 from server.services import bag as B                               # noqa: E402
+from server.tests.squad import ENERGY, LEVEL                    # noqa: E402
 from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
 
 TABLES = copy.deepcopy(BASE_TABLES)
@@ -33,6 +34,7 @@ TABLES["achievement"] = {r["_id"]: r for r in (row(1, 1, 16, 500, 10), row(2, 2,
                                                dict(row(12, 1, 16, 7), _achvType=6))}
 TABLES["giftbox"] = {777: {"_id": 777, "_typeData": [1, 2], "_pidData": [16, POTION], "_amountData": [40, 2]}, 778: {"_id": 778, "_typeData": [0], "_pidData": [0], "_amountData": [0]}}
 TABLES["itemdrop"] = {}
+TABLES.update(LEVEL, energy=ENERGY)
 
 
 class Design(Base):
@@ -119,12 +121,8 @@ def test_poll_returns_the_queue_once():
 
 
 class AchLegacy(Legacy):
-    def __init__(self):
-        super().__init__()
-        self.claimed = []
-
     def providers(self):
-        return dict(super().providers(), recent_power=lambda: 0, achv_claimed=self.claimed.append)
+        return dict(super().providers(), recent_power=lambda: 0)
 
 
 def call(session, cmd, ints=(), legacy=None):
@@ -146,11 +144,12 @@ def test_routes_echo_the_id_and_reply_in_the_client_shapes():
     assert cmds(out) == [(C_CURRENCY, 513), (C_ACHIEVEMENT, 36)] and out[-1].u32 == ((36,), (0,)) and out[-1].strs == (("1",),)
     before = copy.deepcopy(s)
     assert call(s, N.REWARD, [1])[0].u32 == ((36,), (0,)) and call(s, N.REWARD, [99])[0].u32 == ((36,), (3,)) and s == before   # 已领过：成功；没达成：错误
-    legacy = AchLegacy()
-    out = call(s, N.REWARD_ALL, legacy=legacy)
+    out = call(s, N.REWARD_ALL)
     order = cmds(out)
     assert order.index((C_ROLE, 513)) < order.index((C_ACHIEVEMENT, 37)) and (C_BACKPACK, 145) in order
-    assert json.loads(out[-1].strs[0][0]) == {"all_success": 1, "list": [2, 3, 6, 7]} and len(legacy.claimed) == 1
+    assert json.loads(out[-1].strs[0][0]) == {"all_success": 1, "list": [2, 3, 6, 7]}
+    assert s["player_lv"] == 3 and s["energies"]["1"] == 40 + 6 + 3 + 9                     # 升级回满以后再加的 AP
+    assert order[-4:] == [(C_ENERGY, 513), (C_LEVEL, 513), (C_ENERGY, 513), (C_ACHIEVEMENT, 37)]
     assert call(s, N.EXCHANGE)[0].u32 == ((38,), (0,)) and call(s, N.SHARING)[0].u32 == ((39,), (0,))
 
 

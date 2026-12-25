@@ -10,12 +10,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from server.core.clock import FixedClock                          # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_BACKPACK, C_ENERGY, C_TRAINING_EVENT, S_TRAINING_EVENT  # noqa: E402
+from server.ids import C_BACKPACK, C_ENERGY, C_LEVEL, C_TRAINING_EVENT, S_TRAINING_EVENT  # noqa: E402
 from server.modules import training_event as N                    # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import energy as EN                           # noqa: E402
 from server.services import training_event as TE                  # noqa: E402
 from server.tests.counting import Counted  # noqa: E402
+from server.tests.squad import LEVEL  # noqa: E402
 
 JST = timezone(timedelta(hours=9))
 NOW = datetime(2026, 11, 20, 12, 0, tzinfo=JST)                     # 周五（日曜 = 1 → 金曜 = 6）
@@ -32,6 +33,7 @@ def row(te, **kw):
 
 ITEMS_OFF = {"_cItem%d%s" % (n, k): 0 for n in (1, 2, 3) for k in ("Id", "Cmp", "Val", "Backpack")}
 TABLES = {
+    **LEVEL,
     "training_event": {r["_id"]: r for r in (
         row(1), row(2, _cStage=1), row(3, _weekday="6"), row(4, _weekday="2,3"), row(5, _dailyTimes=2),
         row(6, _dateStart="202611200000", _dateEnd="202611201159"), row(7, _dateStart="202611201200", _dateEnd="202611210600"),
@@ -428,20 +430,20 @@ def rush_route(session, te, times, calls=None):
     router = Router()
     N.register(router)
     calls = calls if calls is not None else []
-    legacy = {"training_enter": lambda: calls.append("enter"), "training_rushed": lambda *a: calls.append(("rushed",) + a)}
+    legacy = {"training_enter": lambda: calls.append("enter")}
     counted = Counted()
     ctx = Ctx(FixedClock(NOW), session, design=D, legacy=legacy, events=counted)
     ctx.defer(lambda: calls.extend(counted) or [])
     return router.dispatch(ctx, Rpc.make(S_TRAINING_EVENT, u32=[[4], [te, times]], u64=[[9]]))
 
 
-def test_rush_route_replies_the_five_ints_and_the_gift_json_then_asks_the_old_code_for_exp_and_counters():
+def test_rush_route_replies_the_five_ints_and_the_gift_json_adds_the_exp():
     s = rush_setup()
     calls = []
     out = rush_route(s, 40, 2, calls)
-    assert [o.index for o in out][-1] == C_TRAINING_EVENT and out[-1].u32 == ((20,), (0, 40, 100, 3, 0)) and out[-1].u64 == ((9,),)
-    assert json.loads(out[-1].strs[0][0]) == {"currency": {"16": 200}, "item": {}, "role": {}}      # 三个键都要有，客户端的报告界面不认缺键
-    assert calls == ["enter", {"rush": 2, "explore": 2}, ("rushed", 40, 100)] and s["qb_entrance"] == {"40": 3}
+    assert [o.index for o in out][-2:] == [C_TRAINING_EVENT, C_LEVEL] and out[-2].u32 == ((20,), (0, 40, 100, 3, 0)) and out[-2].u64 == ((9,),)
+    assert json.loads(out[-2].strs[0][0]) == {"currency": {"16": 200}, "item": {}, "role": {}}      # 三个键都要有，客户端的报告界面不认缺键
+    assert calls == ["enter", {"rush": 2, "explore": 2}] and s["player_xp"] == 100 and s["qb_entrance"] == {"40": 3}
 
 
 def test_rush_route_replies_the_error_and_changes_nothing_when_refused():

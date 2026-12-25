@@ -2,11 +2,12 @@
 import json
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from server.ids import C_DUNGEON                                   # noqa: E402
+from server.ids import C_DUNGEON, C_ENERGY, C_LEVEL                                   # noqa: E402
 from server.services import currency as CUR                        # noqa: E402
 from server.services import dungeon as DG                          # noqa: E402
 from server.services import dungeon_result as DR                   # noqa: E402
@@ -95,22 +96,24 @@ def test_result_data_has_the_counts_and_the_dictionaries():
     assert data["91"] == {"32": 4} and data["92"] == {"30002": 2} and data["93"] == {}
 
 
-def clear_run(s, legacy):
+def clear_run(s, legacy, events=None):
     call(s, 0, (101, 101), legacy)
     call(s, 22, (), legacy)
     call(s, 2, (10400155, 4, 51, 41), legacy)                        # 去最后一层
-    return call(s, 2, (10400195, 4, 0, 0), legacy)                    # 最后一层的出口
+    return call(s, 2, (10400195, 4, 0, 0), legacy, events)                    # 最后一层的出口
 
 
 def test_clearing_records_the_pass_grants_exp_and_sends_success(monkeypatch):
     monkeypatch.setitem(T.TABLES["dgn_section_info"], 101, dict(T.TABLES["dgn_section_info"][101], _expValue=200))
     s, legacy = state(), Legacy()
-    out = clear_run(s, legacy)
-    assert out[0].s32 == ((258,), (10400195, 4, 0, 1)) and out[-1].s32 == ((262,), (101,))
-    assert json.loads(out[-1].strs[0][0])[0]["9"] is True                              # 通关后主动推新的选关列表
-    ints, strs = out[-2].s32[1], out[-2].strs[0]
-    assert out[-2].s32[0] == (259,) and ints[:3] == (101, 101, DR.SUCCESS) and ints[6] == 200 and strs[0] in "ABC"
-    assert json.loads(strs[1])["50"] == [2, 0] and legacy.exp == [200]   # 提交之后经桥给经验
+    emitted = []
+    out = clear_run(s, legacy, SimpleNamespace(emit=lambda name, ctx, **data: emitted.append((name, data.get("what")))))
+    assert ("combat", {"dungeon": 1}) in emitted and out[0].s32 == ((258,), (10400195, 4, 0, 1)) and [o.index for o in out[-2:]] == [C_ENERGY, C_LEVEL]
+    assert out[-3].s32 == ((262,), (101,))
+    assert json.loads(out[-3].strs[0][0])[0]["9"] is True                              # 通关后主动推新的选关列表
+    ints, strs = out[-4].s32[1], out[-4].strs[0]
+    assert out[-4].s32[0] == (259,) and ints[:3] == (101, 101, DR.SUCCESS) and ints[6] == 200 and strs[0] in "ABC"
+    assert json.loads(strs[1])["50"] == [2, 0] and (s["player_lv"], s["player_xp"]) == (2, 0)
     assert s[DR.CLEARED] == [101] and s[DR.PASSES]["count"] == {"101": 1} and s["dungeon_run"]["cleared"] is True
     assert call(s, 2, (10400195, 4, 0, 0), legacy)[0].s32[0] == (2457,)  # 结算过了，再碰出口不再结算
     assert s[DR.PASSES]["count"] == {"101": 1}

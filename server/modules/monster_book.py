@@ -92,6 +92,16 @@ def watch(book, rid):
     return [([[WATCH_CHANGED], [rid]], [[]])]
 
 
+def subscribe(events):
+    events.on("combat", combat)
+
+
+def combat(ctx, what):
+    stats = ctx.state("combat_stats", {})
+    for u32, strs in count(stats, what):
+        ctx.send(C_MONSTER_BOOK, u32=u32, strs=strs)
+
+
 def register(router):
     def send_list(ctx, cmd, data):
         chunks = utf8_chunks(_dumps({"data": data}))

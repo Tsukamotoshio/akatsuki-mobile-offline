@@ -114,7 +114,7 @@ def poll(s):
 
 
 def claim(design, s, aid, rewards=None):
-    """领一个。返回 {"aid", "changes", "updates", "gave_roles", "new_roles", "level", "energy"}（level / energy 是要旧实现去加的）；不行抛 Refused。
+    """领一个。返回 {"aid", "changes", "updates", "gave_roles", "new_roles", "level", "energy"}（level 分队经验、energy (类型, 数量) 由调用方加）；不行抛 Refused。
     已经领过的抛 Already（客户端显示可领而服务器已记已领时，回成功让它刷新，同邮件）。"""
     if aid in {int(x) for x in s.get("achv_rewarded") or []}:
         raise Already("已经领过")

@@ -28,6 +28,7 @@ from .services import dungeon as DG
 from .services import dungeon_battle as DB
 from .services import endless_tower as ET
 from .services import guild as G
+from .services import level as LV
 from .services import resume as RS
 from .services.airship_session import battle_bonus
 from .services.battle import damage
@@ -192,7 +193,6 @@ def _training_won(conn, booked, reward):
 
 def _tower_won(conn, booked, reward):
     """每次通关的奖励（掉落并进「獲得物一覧」）、三颗评价星、「無限の塔攻略」成就；第一次打过，这一层的任务完成，发初回奖励。规则见 services/endless_tower。"""
-    import leveling
     import quests as Q
     import rewards as RW
     design, row = conn.design, ET.by_trigger(conn.design, booked["trigger_id"])
@@ -202,7 +202,7 @@ def _tower_won(conn, booked, reward):
     for iid, n in got["items"].items():
         reward["items"][str(iid)] = reward["items"].get(str(iid), 0) + n
     if exp:
-        leveling.add_xp(conn, exp)
+        conn.gain_exp(exp)
         conn.state["player_level_push_pending"] = True                 # 结算时就推的话，击杀动画里会弹升级横幅
     if not Q.done(conn, row["_quest"]):
         Q.start(conn, row["_quest"])
@@ -225,8 +225,8 @@ def closed(conn):
     state.pop(BS.FIGHT, None)                        # 留着等续战的，不要了
     source = booked.get("source")
     if state.pop("player_level_push_pending", False):
-        import leveling
-        _safely("分隊レベル", leveling.push_update, conn)
+        index, u32, strs = LV.player_update(state)
+        conn.push(index, uint32=u32, strings=strs)
     if source == "raid":
         _safely("レイドバトル", _raid_end, conn, result["damage"])
     elif source in KITS:

@@ -4,14 +4,16 @@
 import json
 
 from ..core.context import utf8_chunks
-from ..ids import C_LEVEL
+from ..ids import C_ENERGY, C_LEVEL
 from ..proto import MODULES
+from . import energy as EN
 from .role_data import RoleData, instances
 
 SYNC, UPDATE = (MODULES["level"].down[n] for n in ("Sync", "Update"))
 PLAYER, BRACER, ROLE = 1, 16, 32                       # LevelType
 PLAYER_UID, BRACER_UID = "d1e613d6-ae76-4002-8429-f3c188a936a8", "7a7bad35-be9d-4980-b98b-77779d83cd94"
 PLAYER_ROW, BRACER_ROW = 1, 3                          # level 表的行
+KEYS = ("player_lv", "player_xp")
 
 
 def entry(row, kind, uid, lv, xp):
@@ -25,6 +27,29 @@ def player(state):
 def player_update(state):
     """分队等级 / 经验变了：Update 513。手游比 PC 多读 u32[1][0]（角色升了几级，分队用不到，给 0），缺了客户端抛越界、顶栏不刷新。"""
     return C_LEVEL, [[UPDATE], [0]], [[json.dumps(player(state), separators=(",", ":"))]]
+
+
+def gain(design, s, exp, now):
+    """加分队经验（level_ival 是每级要的，升到表里的最高级为止）。升级了 AP 回满，返回 AP 的更新；分队等级自己的更新是 player_update。"""
+    row, old, xp = design.row("level", PLAYER_ROW), int(s.get("player_lv") or 1), int(s.get("player_xp") or 0) + exp
+    lv = old
+    while lv < row["_lvMax"] and xp >= (need := design.row("level_ival", row["_ivalIdStart"] + lv - row["_lvMin"])["_xpCap"]):
+        lv, xp = lv + 1, xp - need
+    s["player_lv"], s["player_xp"] = lv, xp
+    return EN.level_up(s, EN.Rules(design), now)[1] if lv > old else []
+
+
+def push(ctx, exp):
+    """在请求 ctx 里加分队经验，消息接在已经排好的后面。"""
+    if exp <= 0:
+        return
+    work = ctx.work((*KEYS, *EN.KEYS))
+    updates = gain(ctx.design, work, exp, ctx.clock.now().timestamp())
+    ctx.put_work(work)
+    for update in updates:
+        ctx.send(C_ENERGY, u32=[[EN.UPDATE], []], strs=[[update]])
+    index, u32, strs = player_update(work)
+    ctx.send(index, u32=u32, strs=strs)
 
 
 def levels(design, state):

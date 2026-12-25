@@ -17,6 +17,7 @@ from ..proto import MODULES
 from . import bag as B
 from . import currency as CUR
 from . import energy as EN
+from . import level as LV
 from . import quest as Q
 from . import role_instances as RI
 from . import story_link as SL
@@ -383,8 +384,7 @@ def play(ctx, ask, *args, tell=True):
     for index, u32, u64, s32, strs in story.out:
         if tell or index not in (C_QUEST, C_TRIGGER):
             ctx.send(index, u32=u32, u64=u64, s32=s32, strs=strs)
-    if story.exp:
-        ctx.after_send(lambda: ctx.legacy["player_exp"](story.exp))
+    LV.push(ctx, story.exp)
     if story.finished:
         ctx.after_send(lambda: ctx.legacy["quests_finished"](story.finished))
     if moved or story.exp:                                  # 任务走到新的地方、升级后能接的任务变了：能去的城市重发一次

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.clock import FixedClock                           # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
+from server.core.events import Events                              # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_MONSTER_BOOK, S_MONSTER_BOOK              # noqa: E402
 from server.modules import monster_book as N                       # noqa: E402
@@ -49,6 +50,15 @@ def test_battle_registration():
     assert N.record(stats)[:2] == [1, 1]
     assert N.best_rank(stats, 5) == [([[517], []], [["[0,0,0,0,0,0,0,0,0,0,0,0,0,0,5]"]])]
     assert N.best_rank(stats, 8) == [] and N.best_rank(stats, 3) and stats["arena_rank"] == 3
+
+
+def test_other_modules_report_what_to_count():
+    s = {"combat_stats": {"dungeon": 4}}
+    ctx, events = Ctx(FixedClock(datetime(2026, 11, 7, tzinfo=timezone.utc)), s), Events()
+    N.subscribe(events)
+    events.emit("combat", ctx, what={"dungeon": 1})
+    ctx.commit()
+    assert s["combat_stats"] == {"dungeon": 5} and [o.u32 for o in ctx.out] == [((517,), ())] and json.loads(ctx.out[0].strs[0][0])[4] == 1
 
 
 def test_how_a_battle_opened_decides_what_is_counted():

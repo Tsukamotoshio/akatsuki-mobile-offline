@@ -13,7 +13,7 @@ Execute：按客户端的规则校验（services/training_event.startable），�
 （provider training_prepare 在拼完应答之后、training_run 在应答之后；这两个都是旧代码直接改状态，所以排在所有可能出错的步骤后面；开战失败只记日志，这时 AP 已经扣了，和旧实现一样没法回退）。失败应答 18 [18]。
 Rush [关卡, 回数]：扫荡，规则和应答见 services/training_event.rush；应答 20 [错误码, 关卡, 总分队经验, 现在的进入次数, 购买次数]，strs[0] 是 GiftBoxResultInfo 的 JSON
 {"currency": {...}, "item": {...}, "role": {...}}（反汇编 HandleRushReplyCmd：整数读到下标 4，写进 entrance 和 purchase；三个键都要有，缺了客户端报告界面空引用）；
-分队经验在旧代码里（provider training_rushed，应答之后 ctx.defer）。
+分队经验见 services/level.push。
 Sync：进面板要先做旧实现一直在这里做的几件事：结算上一场战斗挂起的奖励、每日次数复位（provider training_enter，应答要看到它们改完的状态）。
 training_cleared：战斗关由桥记（legacy_bridge.install_training，胜利收尾时），宝箱关和没有任务的剧情关由 Execute 里的 TE.open_chest 记。
 """
@@ -26,6 +26,7 @@ from ..services import achievement_count as AN
 from ..services import bag as B
 from ..services import currency as CUR
 from ..services import energy as EN
+from ..services import level as LV
 from ..services.rewards import Rewards
 from ..services import training_event as TE
 
@@ -99,7 +100,7 @@ def register(router):
 
         row = TE.stage(ctx.design, te)
         ctx.emit("count", what={"rush": times, **AN.stage_cleared(ctx.design, row, result["got"]["items"], times)})
-        ctx.defer(lambda: ctx.legacy["training_rushed"](te, result["exp"]) or [])
+        LV.push(ctx, result["exp"])
 
     @router.route(S_TRAINING_EVENT, M.up["Execute"])
     def execute(ctx, rpc):

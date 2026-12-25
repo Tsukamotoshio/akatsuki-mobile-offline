@@ -8,7 +8,7 @@
   - 奖品类型 1 = 翻牌（dgn_result._giftString 的礼盒，卡面 _giftCardName，内容在礼盒那一项），0 = 没有。
     活动副本只有教学用的ジオフロント 2（section 4–6，礼盒 10901–10903）有，都是七曜石；只发货币，
     礼盒里有物品、角色的 data_check 会报（到时再做：物品要查放不放得下、角色要发）。
-  - 分队经验 = dgn_section_info._expValue（wiki：LE 秘境一律 200，和表一致），真的加（经桥 dungeon_cleared）。
+  - 分队经验 = dgn_section_info._expValue（wiki：LE 秘境一律 200，和表一致），真的加。
   - ResultData：手游同名类的字段 Mob / Salvage / Quest / Boss / Continue / Perfect / TrapInteract / ItemLost / Currencies / Items / Roles，
     键 "50" – "56"、"60"、"91" – "93"（和 PC 一样）。统计是 [要求, 实际]（UICompleteRecord.SetRecordPartInt / Text 直接取 [0]、[1]）：
     没有的那一行**整个不给键**（null 客户端隐藏那一行）；给空列表会越界，整个面板初始化中断，评价印章停在预制件默认的 B、

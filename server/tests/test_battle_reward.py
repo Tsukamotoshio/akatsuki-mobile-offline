@@ -7,9 +7,11 @@ import types
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from server.ids import C_ENERGY                                    # noqa: E402
 from server.services import battle_reward as BR                    # noqa: E402
 from server.services.battle import state as S                      # noqa: E402
 from server.services.rewards import Rewards                        # noqa: E402
+from server.tests.squad import ENERGY, LEVEL                       # noqa: E402
 from server.tests.test_battle_skill import battle, unit            # noqa: E402
 
 TABLES = {
@@ -87,6 +89,15 @@ def conn(monkeypatch):
     monkeypatch.setattr("server.legacy_battle.battle_bonus", lambda design, session: (0, 100))
     monkeypatch.setattr("server.services.battle.damage.load", lambda: {"gift_chance": 100})
     return c
+
+
+def test_squad_exp_from_a_battle_reports_the_levels_and_pushes_ap_only_on_a_level_up(conn, monkeypatch):
+    for name, table in {**LEVEL, "energy": ENERGY}.items():
+        monkeypatch.setitem(TABLES, name, table)
+    pushed = []
+    conn.push = lambda index, **rpc: pushed.append((index, rpc["uint32"]))
+    assert conn.gain_exp(0) == conn.gain_exp(199) == 0 and not pushed
+    assert conn.gain_exp(301) == 2 and conn.state["player_lv"] == 3 and pushed == [(C_ENERGY, [[513], []])]
 
 
 def test_guild_and_ship_bonuses_apply_but_not_to_mira(conn):
