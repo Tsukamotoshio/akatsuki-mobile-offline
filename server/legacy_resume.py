@@ -70,12 +70,13 @@ def condition(conn):
 
 def units(conn, fight):
     """全部战斗单位。能力值客户端按表算，这里只给现值和被状态改了的。"""
-    import player_data as PD
     given = {**fight.get("roles", {}), **{data["uid"]: data for data in fight["info"]["enemy_roles"] or ()}}
+    lost = [(u["role"], u["uid"]) for u in BS.members(fight).values() if u["side"] == ST.PLAYER and not given.get(u["uid"])]
+    given.update((data["uid"], data) for data in conn.battle_roles(lost))
     out, there = [], {u["order"] for u in ST.on_field(fight)}               # 倒下的敌人给了上场就又站在原地
     for order, u in sorted(BS.members(fight).items()):
         ours = u["side"] == ST.PLAYER
-        base = given.get(u["uid"]) or (PD.battle_role_def(conn, u["role"], u["uid"]) if ours else {"id": u["role"], "uid": u["uid"], "level": u["lv"]})
+        base = given.get(u["uid"]) or {"id": u["role"], "uid": u["uid"], "level": u["lv"]}
         base = base if ours else {**base, "attribute": RS.MOB_DEFAULTS}
         changed = {str(a): v for a, v in u["attrs"].items() if v != u.get("table", u["raw"]).get(a)}
         base = {**base, "attribute": {**(base.get("attribute") or {}), **changed}, "item_range": u["traits"].get(M.ITEM_RANGE, 0), "retreat_rate": M.retreat(u)}

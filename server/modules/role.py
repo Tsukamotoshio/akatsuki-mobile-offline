@@ -30,7 +30,7 @@ select 和 pc 平时相同；选了空套、或旧实现拒绝保存（队员正
   274 强化返还 "uid" → 566 [1 成功 / 0 失败]；成功后退回的角色、物品、货币和整套角色同步一起发（规则见 services/role_power）
   267 升级羁绊关系（friendship_unlock 表是空的，没有可解锁的内容，不开放）→ 523 [0]
   268 设羁绊成员 "主角色 uid,成员 uid,…" → 524 [1] + [KizunaModifyData JSON]（role_uid / old_members / new_members / score_list / group_id_list）；
-      失败 524 [0]。成员战力分由旧实现的属性计算（桥 member_attrs）算，规则见 services/kizuna
+      失败 524 [0]。成员战力分的能力值由桥 member_attrs 算，规则见 services/kizuna
   271 图鉴 → 529 ["[角色组, …]"]。规则见 services/role_manage
   257 同步 → 513：先一条片数，再每片一条 [这一片, 编成]；编成（5 套拼成的 JSON 数组）只放在最后一片，其余给空串
   258 保存当前套 [单套 JSON] → 514 [套号] + [存下的那套]（没存成就回原来那套，客户端按它显示）

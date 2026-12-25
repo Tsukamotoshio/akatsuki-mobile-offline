@@ -6,11 +6,12 @@
     Avatar 角色的 _avatarId == 参数；Equipment 角色穿着的装备（item 行）里有 _param2 是这个数的，学到的就是表里那个技能，不在服务器列表里；
     Friendship 客户端不检查。
   - 一行对应一个技能组；列表里同技能组的那个才是「当前等级」的技能 id（skill._skillGroup 相同；组号 0 的用自己的 id）。
-  - 指挥技能（skill._type 4，Aura）要先「开启」（把它加进服务器列表）才看得见：学习行带 Aura 条件的就是这类。
+  - 指挥技能（skill._type 4，Aura）要先「开启」（把它加进服务器列表）才看得见：学习行带 Aura 条件的就是这类（客户端 IsAuraSkill）。
+    _type 4 但没有 Aura 条件的（多是 ★8 自带的）不用开启。
 升级 = 列表里的当前技能换成 skill._nextLevel（等级 skill._skillLV）。
 
-存档（旧实现的格式）：craft_swap {战技组: {原来的技能 id: 现在的技能 id}}，旧实现读列表时把原 id 换成现在的；
-craft_extra {战技组: [开启了的指挥技能 id]}（新键，旧实现的列表里没有，由桥在 craft_data 提供者里并进去）。
+列表按拥有的角色现拼（Crafts.book）：学习行里不用开启的全给，加上开启了的指挥技能，升过级的换成现在的 id。
+存档：craft_swap {战技组: {原来的技能 id: 现在的技能 id}}，craft_extra {战技组: [开启了的指挥技能 id]}。
 原版规则（游戏内文本 4048 / 46052）：
   - 用同名角色（同角色组）训练：随机一个战技 +1 级；火焰咪西（_catalyst 带标志 2）：随机一个战技 +1 级。
   - 水蓝咪西（标志 4）：这个角色有还没开启、稀有度够了的指挥战技就必定开启；没有（已经开了或这个角色没有指挥战技）
@@ -18,19 +19,7 @@ craft_extra {战技组: [开启了的指挥技能 id]}（新键，旧实现的�
 """
 CATALYST_CRAFT, CATALYST_AURA = 2, 4
 COND_RARITY, COND_AURA, COND_AVATAR, COND_EQUIPMENT = 1, 3, 4, 5
-SKILL_AURA = 4
 AURA_CRAFT_CHANCE = 0.3
-
-
-def apply_extra(crafts, state):
-    """旧实现给的 craft_data（{组: {"craft_group", "crafts"}}）并上开启了的指挥技能（升过级的换成现在的 id，和旧实现换 craft_swap 一样）。
-    原地改并返回。"""
-    for group, skills in (state.get("craft_extra") or {}).items():
-        entry = crafts.get(str(group))
-        if entry is not None:
-            swap = (state.get("craft_swap") or {}).get(str(group)) or {}
-            entry["crafts"] = sorted(set(entry.get("crafts") or []) | {int(swap.get(str(s), s)) for s in skills})
-    return crafts
 
 
 class Crafts:
@@ -39,14 +28,28 @@ class Crafts:
         self._rows = {}
         for row in sorted(learn.values(), key=lambda r: r["_id"]):
             self._rows.setdefault(row["_group"], []).append(row)
+        self._auras = {self.group_of(r["_skill"]) for r in learn.values() if COND_AURA in (r["_condition1"], r["_condition2"], r["_condition3"])}
 
     def group_of(self, skill_id):
         row = self._skill.get(skill_id)
         return (row and row["_skillGroup"]) or skill_id
 
+    def is_aura(self, skill_id):
+        """要先开启的指挥技能（升过级的也算）。"""
+        return self.group_of(skill_id) in self._auras
+
     def taught(self, group):
         """这个角色组不用另外开启就会的战技、被动（要开启的是指挥技能）。"""
-        return sorted({r["_skill"] for r in self._rows.get(group, ()) if COND_AURA not in (r["_condition1"], r["_condition2"], r["_condition3"])})
+        return sorted({r["_skill"] for r in self._rows.get(group, ()) if not self.is_aura(r["_skill"])})
+
+    def book(self, state, roles):
+        """拥有的角色（role 表的行）的 craft_data：{组: {"craft_group", "crafts"}}。"""
+        out = {}
+        for group in {row["_craftGroup"] for row in roles} & self._rows.keys():
+            swap = (state.get("craft_swap") or {}).get(str(group)) or {}
+            opened = (state.get("craft_extra") or {}).get(str(group)) or ()
+            out[str(group)] = {"craft_group": group, "crafts": sorted({int(swap.get(str(s), s)) for s in (*self.taught(group), *opened)})}
+        return out
 
     def _has(self, server, skill_id):
         group = self.group_of(skill_id)
@@ -97,7 +100,7 @@ class Crafts:
         out, seen = [], set()
         for row in self._rows.get(group, ()):
             sid = row["_skill"]
-            if self._skill.get(sid, {}).get("_type") != SKILL_AURA or self.group_of(sid) in seen:
+            if not self.is_aura(sid) or self.group_of(sid) in seen:
                 continue
             if self._passes(row, server, rarity, avatar, learned=False):
                 seen.add(self.group_of(sid))

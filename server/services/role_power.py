@@ -15,6 +15,7 @@ from . import bag as B
 from . import currency as CUR
 from . import kizuna
 from .bag import Rules
+from .craft import Crafts
 from .equipment import ARMOR, WEAPON, Proficiency
 from .orbment import cost_parts
 from .rewards import Rewards
@@ -23,7 +24,6 @@ from .role_instances import add_dupes, carry_over, grant, slots_left, transform
 from .role_return import form_id, preview, returnable
 from .role_training import Failed, release_gear
 
-SKILL_AURA = 4
 INHERIT_COST = {0: 40001, 1: 40002}
 
 
@@ -36,15 +36,16 @@ def _idle(s, uid, rid, behavior, locked, teamed):
 
 
 def role_view(design, s, builder, uid, rid, crafts):
-    """role_return.preview 要的角色视图。crafts：旧实现的 craft_data。"""
+    """role_return.preview 要的角色视图。crafts：craft_data。"""
     row = design.row("role", rid)
     prof = Proficiency(design)
     weapon, weapon_lv = prof.current(s, rid, WEAPON)
     armor, armor_lv = prof.current(s, rid, ARMOR)
     ranks, _ = builder.orbment(row, (s.get("orbments") or {}).get(uid) or {})
+    learning = Crafts(design)
     skills = [design.row("skill", sid) for sid in (crafts.get(str(row["_craftGroup"])) or {}).get("crafts") or []]
     return {"id": rid, "level": builder.level(s, row, rid, uid), "equipment": [weapon, armor], "equipment_lv": [weapon_lv, armor_lv],
-            "orbment": ranks, "crafts": [(k["_skillLV"], k["_type"] == SKILL_AURA) for k in skills if k],
+            "orbment": ranks, "crafts": [(k["_skillLV"], learning.is_aura(k["_id"])) for k in skills if k],
             "attr_bonus": {int(a): int(p) for a, p in ((s.get("role_attr_bonus") or {}).get(uid) or {}).items()}}
 
 

@@ -11,11 +11,14 @@ class Design:
             "item": {700: {"_class": 8, "_param1": 50, "_param2": 0, "_setting": 22, "_storage_stack": 99},
                      701: {"_class": 8, "_param1": 99, "_param2": 0, "_setting": 22, "_storage_stack": 99},
                      702: {"_class": 8, "_param1": 51, "_param2": 0, "_setting": 22, "_storage_stack": 99},
+                     703: {"_class": 8, "_param1": 52, "_param2": 0, "_setting": 22, "_storage_stack": 99},
                      800: {"_class": 3, "_setting": 17, "_storage_stack": 999}},
             "item_setting": {17: {"_backpack_group": 1}, 22: {"_backpack_group": 4}},
             "giftbox": {},
+            "role": {9998: {"_id": 9998}},
             "itemdrop": {50: {"_type": [2], "_item": [800], "_amount": [2]},
-                         51: {"_type": [3], "_item": [9999], "_amount": [1]}},
+                         51: {"_type": [3], "_item": [9999], "_amount": [1]},
+                         52: {"_type": [3], "_item": [9998], "_amount": [1]}},
         }.get(name, {})
 
 
@@ -37,7 +40,7 @@ def test_identify_all():
     except Exception as e:                                         # CI 没有旧实现的运行数据
         import pytest
         pytest.skip("旧实现导入失败：%r" % e)
-    keep = {(m, n): getattr(m, n) for m, n in ((RW, "identify_all"), (RW, "identify_container"), (Q, "persist"),
+    keep = {(m, n): getattr(m, n) for m, n in ((RW, "identify_all"), (RW, "identify_container"), (RW, "grant_result"), (Q, "persist"),
                                              (PD, "role_slots_left"), (IT, "grant"), (IT, "take_slot"),
                                              (IT, "take"), (IT, "remove"), (IT, "count"), (IT, "bag_for_item"),
                                              (IT, "push_types"), (IT, "sync_json"), (IT, "move_rucksack_to_storage"))}
@@ -52,6 +55,11 @@ def test_identify_all():
         assert payload["identify"]["item"] == {"800": 6}                # 3 个各抽一次 × 2
         assert set(c.state["items"]) == {"701", "702", "800"}            # 池不存在的、出角色但栏满的都留着
         assert RW.identify_all(c) == (None, None)                       # 再点一次：没有能鉴定的
+        PD.role_slots_left, given = (lambda conn: 5), []
+        RW.grant_result = lambda conn, result, tag=None: given.append(result["roles"])
+        c = Conn({"702": {"a": 1, "slot": 3, "bp": 6}, "703": {"a": 1, "slot": 4, "bp": 6}})
+        RW.identify_all(c)
+        assert given == [{9998: 1}] and set(c.state["items"]) == {"702"}   # 栏够了：角色表里有的能出，没有的（9999）留着
     finally:
         for (m, n), f in keep.items():
             setattr(m, n, f)

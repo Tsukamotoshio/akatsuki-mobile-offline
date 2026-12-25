@@ -41,7 +41,7 @@ def _special_material(design, target_row, row):
 
 
 def advance(design, s, target_uid, material_uids, special, behavior, crafts, rng=_random, roll=None):
-    """做一次觉醒。behavior(uid, rid) → RoleBehavior id（0 = 空闲）；crafts：旧实现的 craft_data。校验不过抛 Failed。
+    """做一次觉醒。behavior(uid, rid) → RoleBehavior id（0 = 空闲）；crafts：craft_data。校验不过抛 Failed。
     返回 {"ok", "special", "uid", "old_id", "id", "chance", "roll", "cost", "consumed", "crafts", "changes", "updates"}。"""
     by_uid = {uid: rid for _, uid, rid in instances(s)}
     if target_uid not in by_uid:

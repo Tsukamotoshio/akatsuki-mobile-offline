@@ -4,7 +4,7 @@ import random
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from server.services.craft import Crafts, apply_extra              # noqa: E402
+from server.services.craft import Crafts                           # noqa: E402
 
 GROUP = 500
 
@@ -26,9 +26,10 @@ class Design:
         # 技能组 10：1 → 2 → 3 级；组 20 只有 1 级；组 30 是指挥技能（要开启）；组 40 要 ★5；组 50 只有 avatar 7 能用
         "skill": {s["_id"]: s for s in (skill(101, 10, 102), skill(102, 10, 103), skill(103, 10), skill(201, 20),
                                         skill(301, 30, 302, kind=4), skill(302, 30, 0, kind=4), skill(401, 40, 402),
-                                        skill(402, 40), skill(501, 50, 502), skill(502, 50), skill(601, 0, 602), skill(602, 0))},
+                                        skill(402, 40), skill(501, 50, 502), skill(502, 50), skill(601, 0, 602), skill(602, 0), skill(701, 70, kind=4))},
         "craft_learning": {r["_id"]: r for r in (learn(1, 101, (1, 1)), learn(2, 201), learn(3, 301, (1, 1), (3, 0)),
-                                                 learn(4, 401, (1, 5)), learn(5, 501, (4, 7)), learn(6, 601))},
+                                                 learn(4, 401, (1, 5)), learn(5, 501, (4, 7)), learn(6, 601),
+                                                 learn(7, 701, (1, 8)))},
     }
 
     def table(self, name):
@@ -68,6 +69,7 @@ def test_activatable_auras_are_the_ones_not_yet_in_the_list():
     assert C.activatable(GROUP, [101], 1, 0) == [301]
     assert C.activatable(GROUP, [101, 301], 1, 0) == []                                 # 开了（按技能组算，升过级的也算）
     assert C.activatable(GROUP, [101, 302], 1, 0) == []
+    assert C.activatable(GROUP, [101, 301, 701], 8, 0) == [] and not C.is_aura(701) and C.is_aura(302)    # ★8 自带的不是要开启的
 
 
 def test_upgrade_effect_picks_one_and_records_the_swap_chain():
@@ -93,19 +95,12 @@ def test_aura_effect_activates_first_then_falls_back_to_a_chance_of_upgrade():
     assert C.train(state, GROUP, server, 1, 0, ["aura"], Fixed(0.29)) == [("upgrade", 101, 102)]
 
 
-def test_apply_extra_merges_opened_auras_into_the_legacy_list():
-    crafts = {"500": {"craft_group": 500, "crafts": [101, 201]}, "600": {"craft_group": 600, "crafts": [1]}}
-    out = apply_extra(crafts, {"craft_extra": {"500": [301], "999": [5]}})                     # 不认识的组跳过
-    assert out["500"]["crafts"] == [101, 201, 301] and out["600"]["crafts"] == [1] and "999" not in out
-    assert apply_extra({"500": {"crafts": [1]}}, {})["500"]["crafts"] == [1]
+def test_book_gives_every_owned_group_what_needs_no_opening():
+    out = C.book({"craft_extra": {"500": [301], "999": [5]}}, [{"_craftGroup": GROUP}, {"_craftGroup": GROUP}, {"_craftGroup": 999}])
+    assert out == {"500": {"craft_group": 500, "crafts": [101, 201, 301, 401, 501, 601, 701]}}    # 没有学习行的组不给
+    assert C.book({}, [{"_craftGroup": GROUP}])["500"]["crafts"] == [101, 201, 401, 501, 601, 701]   # 指挥技能要先开启；没有 Aura 条件的 701 自带
 
 
-def test_an_opened_aura_keeps_its_upgrades_through_apply_extra():
-    state, server = {}, [101]
-    C.train(state, GROUP, server, 1, 0, ["aura"], Fixed(0.99))                       # 开启 301
-    done = C.train(state, GROUP, server, 1, 0, ["aura", "aura"], Fixed(0.0))          # 没有可开的，30% 命中：随机升一个（第一个是 101）
-    assert done[0][:2] == ("upgrade", 101)
-    crafts = apply_extra({"500": {"craft_group": 500, "crafts": [102]}}, state)       # 旧实现已经把 101 换成 102
-    assert crafts["500"]["crafts"] == [102, 301]
-    state["craft_swap"]["500"]["301"] = 302                                            # 指挥技能升级后：重新同步不能退回 301
-    assert apply_extra({"500": {"crafts": [102]}}, state)["500"]["crafts"] == [102, 302]
+def test_book_keeps_upgrades_of_crafts_and_opened_auras():
+    state = {"craft_extra": {"500": [301]}, "craft_swap": {"500": {"101": 103, "301": 302}}}
+    assert C.book(state, [{"_craftGroup": GROUP}])["500"]["crafts"] == [103, 201, 302, 401, 501, 601, 701]

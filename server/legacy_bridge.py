@@ -26,15 +26,16 @@ from .core.dispatch import command                                   # noqa: E40
 from .ids import C_ARENA, C_CONQUERING, C_EXPLORATION, S_EXPLORATION   # noqa: E402
 from .proto import MODULES                                           # noqa: E402
 from .services import level as LV                                      # noqa: E402
-from .services.craft import apply_extra                               # noqa: E402
+from .services.craft import Crafts                                    # noqa: E402
 from .services import cities as CT                                    # noqa: E402
 from .services import dungeon as DG                                   # noqa: E402
 from .services import dungeon_battle as DB                             # noqa: E402
 from .services import quest as QUEST                                  # noqa: E402
 from .services import resume as RS                                    # noqa: E402
-from .services.role_data import instances                             # noqa: E402
+from .services.role_data import RoleData, instances, owned_roles      # noqa: E402
 from .services import tutorial as TU                                  # noqa: E402
 from .services.battle import start as BS                              # noqa: E402
+from .services.battle.hero import Heroes                              # noqa: E402
 from .services.battle import state as ST                              # noqa: E402
 from .services.endless_tower import DAILY_KEY as TOWER_DAILY_KEY      # noqa: E402
 from .modules import role as role_module                              # noqa: E402
@@ -413,14 +414,14 @@ def install_identify(design):
     """鉴定（S_BACKPACK 27）：旧 handlers 的 27 分支照旧调 rewards.identify_all，把它换成按原版规则（services/rewards.identify）。
     容器来自玩家背包，所以按手游 item 表和手游的 giftbox / itemdrop 解析（和 install_rewards 不同：那边的 id 来自旧实现 PC 表）。
     一叠里每个容器各抽一次；先把全部容器解析完，再扣容器、再发奖（解析不了的容器留着不扣；
-    要出角色而角色栏放不下、或角色旧实现还不支持的，那一叠也留着不扣）。
+    要出角色而角色栏放不下、或角色表里没有的，那一叠也留着不扣）。
     发放走旧 grant_result（货币、物品已经是新实现；鉴定能直接出角色——188 种容器、みっしぃ推薦等——角色等第 3 组）。"""
     import items as IT
     import player_data as PD
     import rewards as RW
     from .modules import backpack as BP
     from .services.rewards import Rewards
-    items, r = design.table("item"), Rewards(design.table("giftbox"), design.table("itemdrop"))
+    items, known, r = design.table("item"), design.table("role"), Rewards(design.table("giftbox"), design.table("itemdrop"))
 
     def identify_all(conn):
         totals, lines, used = {"currency": {}, "items": {}, "roles": {}}, [], []
@@ -434,9 +435,8 @@ def install_identify(design):
                 log.warning("鉴定：%d 不是能解析的容器，保留", iid)
                 continue
             roles = [rid for g in got for rid, n in g["roles"].items() for _ in range(n)]
-            # 出角色的：角色栏放不下，或旧实现的角色表里没有（手游独有的 75002–75008，入账了也同步不出来）→ 这一叠不鉴定、不扣
-            if len(roles) > slots_left or any(PD.role_def(rid) is None for rid in roles):
-                log.warning("鉴定：%d 要出角色 %s，角色栏不够（剩 %d）或角色未支持，保留", iid, roles, slots_left)
+            if len(roles) > slots_left or any(rid not in known for rid in roles):       # 这一叠不鉴定、不扣
+                log.warning("鉴定：%d 要出角色 %s，角色栏不够（剩 %d）或表里没有这个角色，保留", iid, roles, slots_left)
                 continue
             slots_left -= len(roles)
             for g in got:
@@ -962,7 +962,7 @@ class LegacyConn(GS.Conn):
 
         return {
             "role_extra": self._role_extra,
-            "craft_data": lambda: apply_extra(PD.craft_data(self), state),
+            "craft_data": self.craft_book,
             "capacity": capacity,
             "deployment": lambda: PD.deploy_slots(self),
             "team": lambda: PD.team_order_json(self),
@@ -1213,18 +1213,30 @@ class LegacyConn(GS.Conn):
         Q.persist(self)
 
     def _member_attrs(self, uid, rid):
-        """羁绊战力分要的最终能力值（旧实现的属性计算，取整）：{"hp", "str", "ats", "def", "adf", "spd"}；算不出给 None。"""
-        import role_attrs as RA
-        attrs = RA.player_attrs(self, int(rid), uid)
-        if not attrs:
+        """羁绊战力分要的最终能力值（客户端的算法，取整）：{"hp", "str", "ats", "def", "adf", "spd"}；算不出给 None。"""
+        kits = self._kits([(rid, uid)])
+        if not kits:
             return None
-        return {"hp": attrs[2], "str": attrs[6], "def": attrs[7], "ats": attrs[8], "adf": attrs[9], "spd": attrs[10]}
+        attrs = Heroes(self.design).sheet(kits[0]["role"], kits[0]["plate"]).attrs
+        return {name: int(attrs[a]) for name, a in (("hp", 2), ("str", 6), ("def", 7), ("ats", 8), ("adf", 9), ("spd", 10))}
 
     def _team_roles(self, run=None):
-        """run 这一局（不给就是主编成）的战斗用 RoleData 原型（player_data.battle_role_def，带战技列表；试練の道也拿它当战斗单位）：
-        [[先发], [替补]]，空位和认不出的 uid 跳过。"""
-        import player_data as PD
-        return [[d for d in (PD.battle_role_def(self, rid, uid) for rid, uid in row) if d] for row in self.team_members(run)]
+        """run 这一局（不给就是主编成）的战斗用 RoleData 原型：[[先发], [替补]]，空位和认不出的 uid 跳过。"""
+        return [self.battle_roles(row) for row in self.team_members(run)]
+
+    def battle_roles(self, members):
+        """[(角色, uid)] → 客户端直接拿来当战斗单位的 RoleData（带战技），按手游的表拼：旧实现的 battle_role_def 读 PC 版的角色表，没有★7、★8。"""
+        return [BS.role_data(kit) for kit in self._kits(members)]
+
+    def _kits(self, members):
+        """[(角色, uid)] → 战斗单位的原料（BS.kits）；认不出的角色跳过。"""
+        known = [m for m in members if self.design.row("role", m[0])]
+        return BS.kits(self.design, RoleData(self.design), self.state, known, Crafts(self.design), self.craft_book())
+
+    def craft_book(self):
+        """拥有的角色的战技列表（craft_data）。"""
+        rows = (self.design.row("role", int(rid)) for rid in owned_roles(self.state))
+        return Crafts(self.design).book(self.state, [row for row in rows if row])
 
     def team_members(self, run=None):
         """[(角色, uid)] 先发、替补各一排：run 这一局的，地城里可能换过人；不给就是主编成。"""

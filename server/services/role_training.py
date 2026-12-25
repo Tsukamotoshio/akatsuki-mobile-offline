@@ -62,7 +62,7 @@ def gain_xp(design, builder, s, uid, rid, xp):
 
 
 def train(design, s, target_uid, material_uids, behavior, crafts, rng):
-    """做一次训练。behavior(uid, rid) → RoleBehavior 的 id（0 = 空闲）；crafts：旧实现的 craft_data（{组: {"crafts": [...]}}）。
+    """做一次训练。behavior(uid, rid) → RoleBehavior 的 id（0 = 空闲）；crafts：craft_data（{组: {"crafts": [...]}}）。
     返回 {"uid", "id", "old_level", "level", "gained", "overflow", "cost", "consumed": [(uid, rid)], "crafts": [...],
     "bonus": {...}, "changes": [背包变化], "updates": [货币更新]}；不行就抛 Failed（带原因）。"""
     by_uid = {uid: rid for _, uid, rid in instances(s)}

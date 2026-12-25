@@ -7,7 +7,7 @@
     自己没有挂成员、没有挂在别的角色身上；成员之间也不能是同一个角色组。
   - 成员的战力分 = floor((最大 HP × 4 + STR × 10 + ATS × 10 + DEF × 5 + ADF × 5) × SPD ÷ 200)，用成员的最终能力值。
     服务器在应答里把每个成员的分数和角色组发给客户端，客户端按分数查 kizuna_base_addition 算加成；
-    分数要和客户端自己算的预览一致，所以能力值得用和客户端一样的算法（现在只有旧实现的 role_attrs 有）。
+    分数要和客户端自己算的预览一致，所以能力值得用和客户端一样的算法（services/battle/hero.py）。
   - 生效的羁绊：主角色的角色组在 kizuna_group 里列出的各个羁绊（kizuna 行），行里要求的角色组（_roleGroup 里非 0 的）
     都在「主角色 + 成员」里就生效，给 _skillId。加成怎么叠是客户端算的，服务器不用管。
 
@@ -79,7 +79,7 @@ MODIFY_REPLY, RELATION_REPLY = 524, 523
 
 
 def set_members(design, s, owner_uid, member_uids, behavior, attrs_of):
-    """268 换成员。attrs_of(uid, rid) → 最终能力值 {"hp","str","ats","def","adf","spd"}（旧实现的属性计算，没算出来给 None）。
+    """268 换成员。attrs_of(uid, rid) → 最终能力值 {"hp","str","ats","def","adf","spd"}（没算出来给 None）。
     返回 {"uid", "old": […], "new": […], "scores": […], "groups": […]}；不行抛 Failed。"""
     by_uid = {u: rid for _, u, rid in instances(s)}
     if owner_uid not in by_uid or len(set(member_uids)) != len(member_uids) or any(m not in by_uid for m in member_uids):
