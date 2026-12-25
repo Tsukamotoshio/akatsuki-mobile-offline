@@ -40,11 +40,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin_page.html")
 RESTART_CODE = 75                         # 管理页要求重启时游戏服进程的退出码；由 run_servers.py 拉起（环境变量 AKATSUKI_SUPERVISED）
+SAVE_KEYS = {"currencies": dict, "items": dict, "roles_owned": list}     # 拿来认导入的文件：有就得是这个类型（新号可能没有）；quests 一定有
 BACKUP_NAME = re.compile(r"^(save|before_restore)_\d{8}_\d{6}\.json$")
 MAX_ROWS = 600
 MAX_BODY = 64 * 1024
+MAX_SAVE = 32 * 1024 * 1024                # 导入的存档
 LOCAL = ("127.0.0.1", "localhost", "::1")
-POSTS = ("/api/period", "/api/active", "/api/events/active", "/api/dungeons/active", "/api/saves/backup", "/api/saves/restore", "/api/accounts/reset", "/api/accounts/rename", "/api/restart")
+POSTS = ("/api/period", "/api/active", "/api/events/active", "/api/dungeons/active", "/api/saves/backup", "/api/saves/restore", "/api/saves/import", "/api/accounts/reset", "/api/accounts/rename", "/api/restart")
 
 
 def _json_file(name):
@@ -263,10 +265,10 @@ class Periods:
 
 class Saves:
     """存档备份和回档。备份 = 把存档文件拷一份（只备份已经落盘的，在线玩家内存里还没落盘的不在内）；
-    回档 = 先把现在的存档备份成 before_restore_*，再用选中的备份覆盖，调用者随后重启游戏服（进程直接退出，不会把内存里的旧状态写回去）。"""
+    回档 = 先把现在的存档备份成 before_restore_*，再用选中的备份覆盖，调用者随后重启游戏服。"""
 
-    def __init__(self, path, folder):
-        self.path, self.folder = path, folder
+    def __init__(self, store, folder):
+        self.store, self.path, self.folder = store, store.path, folder
 
     def list(self):
         try:
@@ -299,13 +301,31 @@ class Saves:
             raise ValueError("备份读不了（%s）" % e) from None
         if not isinstance(data, dict):
             raise ValueError("备份不是存档（顶层要是对象）")
+        self._keep_current()
+        self.store.overwrite(data)
+
+    def _keep_current(self):
         if os.path.exists(self.path):
             self.backup("before_restore")
-        self._copy(src, self.path)
+
+    def export(self):
+        """存档文件的内容，给玩家下载（换手机、重装前带走）。"""
+        data = _read(self.path)
+        if not data:
+            raise ValueError("还没有存档文件")
+        return data
+
+    def load(self, data):
+        """用玩家选的文件（export 出来的，或 backups/ 里的）换掉现在的存档。"""
+        if not isinstance(data, dict) or not data.get("quests") or not isinstance(data["quests"], dict) \
+                or any(not isinstance(data.get(k, kind()), kind) for k, kind in SAVE_KEYS.items()):
+            raise ValueError("这个文件不是存档")
+        self._keep_current()
+        self.store.overwrite(data)
 
 
 def default_restart():
-    threading.Timer(0.5, os._exit, [RESTART_CODE]).start()                   # 不走正常退出：不会把内存里的旧状态写回刚回档的存档
+    threading.Timer(0.5, os._exit, [RESTART_CODE]).start()                   # 不走正常退出：不会把内存里的旧状态写回刚换掉的存档
 
 
 def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=LOCAL, accounts=None):
@@ -323,18 +343,20 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
             return saves
         if accounts is None or type(number) is not int or number not in {a["id"] for a in accounts.list()}:
             raise ValueError("没有这个账号")
-        return Saves(accounts.store(number).path, os.path.join(saves.folder, str(number)))
+        return Saves(accounts.store(number), os.path.join(saves.folder, str(number)))
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             log.debug(fmt, *args)
 
-        def _reply(self, code, body, kind="application/json; charset=utf-8"):
+        def _reply(self, code, body, kind="application/json; charset=utf-8", headers=None):
             data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(data)
 
@@ -369,6 +391,13 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
                     return self._reply(200, {"saves": saves_of(int(number) if number.isdecimal() else 0).list()})
                 except ValueError as e:
                     return self._reply(400, {"error": str(e)})
+            if url.path == "/api/saves/export" and saves:
+                number = parse_qs(url.query).get("account", [str(FIRST)])[0]
+                try:
+                    data = saves_of(int(number) if number.isdecimal() else 0).export()
+                except ValueError as e:
+                    return self._reply(400, {"error": str(e)})
+                return self._reply(200, data, headers={"Content-Disposition": 'attachment; filename="akatsuki_save_%s.json"' % time.strftime("%Y%m%d_%H%M")})
             if url.path == "/api/accounts" and accounts:
                 try:
                     return self._reply(200, {"accounts": accounts.list()})
@@ -390,7 +419,7 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
             if path not in POSTS or kind != "application/json" or self.headers.get("Sec-Fetch-Site") == "cross-site" or origin not in (None, *hosts):
                 return self._reply(400, {"error": "只收本机页面发的 JSON POST（%s）" % "、".join(POSTS)})
             size = self.headers.get("Content-Length") or ""
-            if not size.isdecimal() or int(size) > MAX_BODY:
+            if not size.isdecimal() or int(size) > (MAX_SAVE if path == "/api/saves/import" else MAX_BODY):
                 return self._reply(400, {"error": "请求体长度不对"})
             try:
                 body = json.loads(self.rfile.read(int(size)) or b"null")
@@ -420,9 +449,11 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
                     return self._reply(200, {"name": chosen.backup(), "saves": chosen.list()})
                 if path == "/api/saves/restore":
                     chosen.restore(body.get("name"))
+                if path == "/api/saves/import":
+                    chosen.load(body.get("save"))
                 if not supervised:
-                    raise ValueError("服务器不是由 run_servers.py 启动的，不能自己重启：请手动重启游戏服（回档已经完成，重启后生效）" if path == "/api/saves/restore" else
-                                     "服务器不是由 run_servers.py 启动的，不能自己重启：请手动重启游戏服")
+                    raise ValueError("服务器不是由 run_servers.py 启动的，不能自己重启：请手动重启游戏服" +
+                                     {"/api/saves/restore": "（回档已经完成，重启后生效）", "/api/saves/import": "（导入已经完成，重启后生效）"}.get(path, ""))
                 restart()
                 return self._reply(200, {"restarting": True})
             except ValueError as e:
@@ -440,7 +471,7 @@ def start(cfg, design, accounts=None):
     if not port:
         return None
     try:
-        saves = Saves(accounts.store(FIRST).path, os.path.join(DATA, "backups")) if accounts else None
+        saves = Saves(accounts.store(FIRST), os.path.join(DATA, "backups")) if accounts else None
         hosts = (*LOCAL, cfg["game_host"]) if cfg.get("game_host") else LOCAL
         server = ThreadingHTTPServer(("127.0.0.1", port), handler(Pools(design), saves, hosts=hosts, accounts=accounts))
     except OSError as e:                                   # 可选功能，不能拖垮游戏服

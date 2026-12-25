@@ -107,3 +107,14 @@ def test_keys_outside_the_save_are_not_written():
     r.route(5, 1)(lambda ctx, q: ctx.put("fight", {"turns": 1}))
     r.dispatch(Ctx(FixedClock(datetime(2026, 11, 3, tzinfo=timezone.utc)), session, store), Rpc.make(5, u32=[[1]]))
     assert session["fight"] == {"turns": 1} and store.saved == []
+
+
+def test_an_online_session_cannot_undo_a_swapped_save(tmp_path):
+    store = Store(str(tmp_path / "save.json"), ["quests"])
+    store.save({"quests": {"1": 1}})
+    store.overwrite({"quests": {"2": 2}})
+    store.save({"quests": {"1": 1}})                      # 还在线的会话用旧状态落盘
+    assert store.load() == {"quests": {"2": 2}}
+    assert store.restore() == {"quests": {"2": 2}}        # 重新登录后照常落盘
+    store.save({"quests": {"3": 3}})
+    assert store.load() == {"quests": {"3": 3}}

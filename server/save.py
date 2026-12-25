@@ -44,6 +44,7 @@ def write_json(path, data):
 class Store:
     """一个账号的存档文件。owner：登录着这个账号的会话（net/session）。"""
     owner = None
+    _swapped = False                                 # 文件被 overwrite 换过，会话里的还是旧状态
 
     def __init__(self, path, keys):
         self.path = path
@@ -69,7 +70,14 @@ class Store:
             data = self.load()
         except FileNotFoundError:
             return {}
+        self._swapped = False
         return {k: data[k] for k in self.keys if data.get(k)}
+
+    def overwrite(self, data):
+        """管理页回档、导入：整份换掉。到下次登录读档之前不再落盘，否则还在线的会话会用旧状态盖掉它。"""
+        with self._lock:
+            write_json(self.path, data)
+            self._swapped = True
 
     def save(self, state):
         """只写存档键里有值的（和旧实现一致）。
@@ -77,4 +85,6 @@ class Store:
         if not state.get("quests"):
             return
         with self._lock:
+            if self._swapped:
+                return
             write_json(self.path, {k: state[k] for k in self.keys if state.get(k)})

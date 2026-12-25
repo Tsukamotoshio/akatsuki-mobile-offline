@@ -192,7 +192,7 @@ def test_start_survives_a_taken_port():
 def test_backup_and_restore_keep_the_current_save_and_reject_bad_names(tmp_path):
     save = tmp_path / "save_state.json"
     save.write_text('{"quests": {"1": 1}}', encoding="utf-8")
-    saves = admin.Saves(str(save), str(tmp_path / "backups"))
+    saves = admin.Saves(Store(str(save), ()), str(tmp_path / "backups"))
     assert saves.list() == []
     name = saves.backup()
     assert [b["name"] for b in saves.list()] == [name]
@@ -218,7 +218,7 @@ def test_http_saves_and_restart_need_a_supervisor(tmp_path):
 
     def serve(supervised):
         pools, _ = make(str(tmp_path))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), admin.handler(pools, admin.Saves(str(save), str(tmp_path / "b")), lambda: calls.append(1), supervised))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), admin.handler(pools, admin.Saves(Store(str(save), ()), str(tmp_path / "b")), lambda: calls.append(1), supervised))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return server
 
@@ -248,6 +248,36 @@ def test_http_saves_and_restart_need_a_supervisor(tmp_path):
         managed.shutdown()
 
 
+def test_save_can_be_exported_and_imported(tmp_path):
+    save, calls = tmp_path / "save.json", []
+    mine = {"currencies": {"1": 5}, "items": {}, "roles_owned": [201], "quests": {"101": {}}}
+    save.write_text(json.dumps(mine), encoding="utf-8")
+    pools, _ = make(str(tmp_path))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), admin.handler(pools, admin.Saves(Store(str(save), ()), str(tmp_path / "b")), lambda: calls.append(1), True))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = "http://127.0.0.1:%d" % server.server_address[1]
+
+    def post(body):
+        req = urllib.request.Request(base + "/api/saves/import", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    with urllib.request.urlopen(base + "/api/saves/export?account=1") as r:
+        assert "attachment" in r.headers["Content-Disposition"] and json.loads(r.read()) == mine
+    for bad in (None, [], {}, {"items": {}}, dict(mine, quests={}), dict(mine, quests=[1]), dict(mine, items=[])):
+        assert post({"account": 1, "save": bad}) == 400
+    assert json.loads(save.read_text(encoding="utf-8")) == mine and not calls
+    other = dict(mine, currencies={"1": 9}, note="x" * admin.MAX_BODY)
+    assert post({"account": 1, "save": other}) == 200
+    assert json.loads(save.read_text(encoding="utf-8")) == other and calls == [1]
+    kept, = (tmp_path / "b").iterdir()
+    assert kept.name.startswith("before_restore_") and json.loads(kept.read_text(encoding="utf-8")) == mine
+    server.shutdown()
+
+
 def test_http_accounts_have_separate_backups_and_resettable_passwords(tmp_path, monkeypatch):
     monkeypatch.setattr(accounts_module, "ROUNDS", 1)
     store = Store(str(tmp_path / "save_state.json"), ["quests"])
@@ -255,7 +285,7 @@ def test_http_accounts_have_separate_backups_and_resettable_passwords(tmp_path, 
     accounts.login("Lloyd", b"pass", 1)[1].save({"quests": {"1": 1}})
     accounts.login("Elie", b"pass", 2)[1].save({"quests": {"2": 2}})
     pools, _ = make(str(tmp_path))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), admin.handler(pools, admin.Saves(store.path, str(tmp_path / "b")), lambda: None, True, accounts=accounts))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), admin.handler(pools, admin.Saves(store, str(tmp_path / "b")), lambda: None, True, accounts=accounts))
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def call(path, body=None):

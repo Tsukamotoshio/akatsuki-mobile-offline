@@ -131,6 +131,9 @@
     <p class="meta">备份只含已经落盘的存档；回档会先把现在的存档另存成 before_restore_*，再覆盖并重启游戏服（在线的客户端会掉线，重新登录即可）。</p>
     <div class="filters" id="account-row" hidden><label>账号<select id="account"></select></label><label>忘了密码<button id="reset-password" class="plain">重设密码</button></label><label>名字打错了<button id="rename" class="plain">改用户名</button></label></div>
     <div class="bar"><button id="backup">备份这个账号的存档</button><button id="restart" class="plain">重启游戏服</button><span id="smsg"></span></div>
+    <p class="meta">服务器装在手机应用里时，存档也在应用里，卸载会一起删掉。换手机或重装之前先导出；重装后用同样的用户名登录一次，再导入。</p>
+    <div class="bar"><a id="outside" href="/?browser" hidden><button class="plain">在浏览器里导出 / 导入存档</button></a>
+      <button id="export" class="plain">导出这个账号的存档</button><button id="import" class="plain">导入存档到这个账号</button><input id="import-file" type="file" accept=".json,application/json" hidden></div>
     <div id="saves" class="chips" style="margin-top:10px"></div>
   </section>
 </main>
@@ -231,13 +234,14 @@ async function loadAccounts() {
   $('account').innerHTML = list.map(a => '<option value="' + a.id + '">' + esc(a.name) + '（最近登录 ' + new Date(a.last_login * 1000).toLocaleString() + '）</option>').join('');
   if (list.some(a => a.id === chosen)) $('account').value = chosen;
   $('account-row').hidden = !list.length;
+  $('export').disabled = $('import').disabled = !list.length;
 }
 async function waitBack() {
   for (let i = 0; i < 40; i++) {
     await new Promise(r => setTimeout(r, 1500));
     try { const r = await fetch('/api/info'); if (r.ok) { say('服务器已重新启动', 'ok'); return; } } catch (e) { /* 还没起来 */ }
   }
-  say('等了一分钟还没起来，看 logs/supervisor.log', 'err');
+  say('等了一分钟还没起来。服务器装在手机应用里：关掉游戏再打开；在电脑上：看 logs/supervisor.log', 'err');
 }
 async function restartServer() {
   const info = await (await fetch('/api/info')).json();
@@ -263,6 +267,20 @@ $('saves').addEventListener('click', async e => {
   catch (err) { say(err.message, 'err'); }
 });
 $('account').onchange = loadSaves;
+const inGame = navigator.userAgent.includes('; wv)');            // 游戏里的小窗存不了、也选不了文件，转到浏览器做
+$('outside').hidden = !inGame; $('export').hidden = $('import').hidden = inGame;
+$('export').onclick = () => { location.href = '/api/saves/export?account=' + account(); };
+$('import').onclick = () => $('import-file').click();
+$('import-file').onchange = async e => {
+  const file = e.target.files[0], name = accountName();
+  e.target.value = '';
+  if (!file || !await ask('用 ' + file.name + ' 覆盖 ' + name + ' 现在的存档并重启游戏服？现在的存档会先另存成 before_restore_*。')) return;
+  try {
+    let save;
+    try { save = JSON.parse(await file.text()); } catch (err) { throw new Error('这个文件不是存档'); }
+    say('导入中…'); await post('/api/saves/import', {account: account(), save}); await waitBack(); await loadSaves();
+  } catch (err) { say(err.message, 'err'); }
+};
 $('rename').onclick = async () => {
   const name = await ask('新的用户名（4 到 20 位的字母、数字、_ 或 -）', accountName());
   if (!name) return;

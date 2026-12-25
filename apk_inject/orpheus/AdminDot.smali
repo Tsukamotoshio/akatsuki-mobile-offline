@@ -79,7 +79,7 @@
 # TextView dot = new TextView(a); dot.setText("★"); dot.setTextSize(DIP, 26); dot.setTextColor(0xFFFFD54A); dot.setGravity(CENTER);
 # dot.setIncludeFontPadding(false); dot.setBackground(bg);   // 尺寸用 dp，不跟系统字号变
 # PopupWindow pw = new PopupWindow(dot, size, size); pw.setBackgroundDrawable(new ColorDrawable(0));   // 不抢焦点，圆点外的触摸照常给游戏
-# Touch t = new Touch(a, pw); t.x = widthPixels - size - (int) (8 * d); t.y = heightPixels * 7 / 10;   // 右边一列图标的下面，可以拖走
+# Touch t = new Touch(a, pw); t.x = max(widthPixels, heightPixels) - size - (int) (8 * d); t.y = min(widthPixels, heightPixels) * 7 / 10;   // 右边一列图标的下面，可以拖走；刚启动时屏幕可能还是竖的，所以取长边和短边
 # dot.setOnTouchListener(t); popup = pw; owner = a;
 # View decor = a.getWindow().getDecorView(); decor.post(new Show(pw, decor, t.x, t.y));
 .method static attach(Landroid/app/Activity;)V
@@ -148,17 +148,23 @@
     invoke-direct {v6, v7}, Landroid/graphics/drawable/ColorDrawable;-><init>(I)V
     invoke-virtual {v5, v6}, Landroid/widget/PopupWindow;->setBackgroundDrawable(Landroid/graphics/drawable/Drawable;)V
 
-    # t.x = widthPixels - size - 8dp；t.y = heightPixels * 7 / 10
+    # t.x = 长边 - size - 8dp；t.y = 短边 * 7 / 10
     new-instance v6, Lorpheus/AdminDot$Touch;
     invoke-direct {v6, p0, v5}, Lorpheus/AdminDot$Touch;-><init>(Landroid/app/Activity;Landroid/widget/PopupWindow;)V
     iget v7, v0, Landroid/util/DisplayMetrics;->widthPixels:I
+    iget v8, v0, Landroid/util/DisplayMetrics;->heightPixels:I
+    invoke-static {v7, v8}, Ljava/lang/Math;->max(II)I
+    move-result v7
     sub-int/2addr v7, v4
     const/high16 v8, 0x41000000
     mul-float/2addr v8, v1
     float-to-int v8, v8
     sub-int/2addr v7, v8
     iput v7, v6, Lorpheus/AdminDot$Touch;->x:I
-    iget v8, v0, Landroid/util/DisplayMetrics;->heightPixels:I
+    iget v8, v0, Landroid/util/DisplayMetrics;->widthPixels:I
+    iget v9, v0, Landroid/util/DisplayMetrics;->heightPixels:I
+    invoke-static {v8, v9}, Ljava/lang/Math;->min(II)I
+    move-result v8
     mul-int/lit8 v8, v8, 0x7
     div-int/lit8 v8, v8, 0xa
     iput v8, v6, Lorpheus/AdminDot$Touch;->y:I
@@ -182,7 +188,7 @@
 
 # Dialog d = new Dialog(a); d.requestWindowFeature(NO_TITLE); d.setCanceledOnTouchOutside(true);
 # WebView w = new WebView(a); w.getSettings().setJavaScriptEnabled(true); w.getSettings().setDomStorageEnabled(true);
-# w.setWebViewClient(new WebViewClient());   // 链接留在小窗里，不跳外部浏览器
+# w.setWebViewClient(new Links());   // 链接留在小窗里，只有 ?browser 结尾的转到外部浏览器
 # w.loadUrl(URL); d.setContentView(w); d.show(); d.getWindow().setLayout(widthPixels * 9 / 10, heightPixels * 9 / 10);
 # 关小窗：点小窗外面或按返回键。
 .method static open(Landroid/app/Activity;)V
@@ -201,8 +207,8 @@
     const/4 v3, 0x1
     invoke-virtual {v2, v3}, Landroid/webkit/WebSettings;->setJavaScriptEnabled(Z)V
     invoke-virtual {v2, v3}, Landroid/webkit/WebSettings;->setDomStorageEnabled(Z)V
-    new-instance v2, Landroid/webkit/WebViewClient;
-    invoke-direct {v2}, Landroid/webkit/WebViewClient;-><init>()V
+    new-instance v2, Lorpheus/AdminDot$Links;
+    invoke-direct {v2}, Lorpheus/AdminDot$Links;-><init>()V
     invoke-virtual {v1, v2}, Landroid/webkit/WebView;->setWebViewClient(Landroid/webkit/WebViewClient;)V
     sget-object v2, Lorpheus/AdminDot;->URL:Ljava/lang/String;
     invoke-virtual {v1, v2}, Landroid/webkit/WebView;->loadUrl(Ljava/lang/String;)V
