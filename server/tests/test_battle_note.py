@@ -276,6 +276,45 @@ def again(b):
     strike(b)
 
 
+@pytest.mark.parametrize("word, alive", [("この戦闘不能回避を発動する時", False), ("物理攻撃を受けて、戦闘不能回避効果を発動した場合", True)])
+def test_a_spare_life_is_given_back_once_unless_tied_to_a_kind_of_attack(word, alive):
+    """「この戦闘不能回避を発動する時、1回を獲得する」：补的那一层用掉时不再补；限定攻击类型的一直接得上。"""
+    b = fight(miss=False)
+    foe = b["units"][1]
+    foe["triggers"] = [dict(t, src=None) for t in given("1.戦闘開始時、戦闘不能回避1回/4ターンを獲得する。%s、戦闘不能回避1回/4ターンを獲得する。" % word)]
+    ST.attach(foe, {**N.plain(M.UNDYING, (4,)), "id": 8, "cap": 1})
+    foe["hp"] = 1
+    strike(b)
+    assert foe["hp"] == 1 and [s["case"] for s in foe["status"]] == [M.UNDYING]
+    again(b)
+    assert foe["hp"] == 1
+    if alive:
+        again(b)
+    assert [s["case"] for s in foe["status"]] == [M.UNDYING] * alive
+    if not alive:
+        again(b)
+        assert foe["hp"] == 0
+
+
+def test_two_ways_of_giving_a_spare_life_back_do_not_feed_each_other():
+    b = fight(miss=False)
+    foe = b["units"][1]
+    foe["triggers"] = [dict(given("1.%s、戦闘不能回避1回/%dターンを獲得する。" % (when, n))[0], src=None) for when, n in (("戦闘不能回避を発動する時", 4), ("戦闘不能を回避した時", 5))]
+    ST.attach(foe, {**N.plain(M.UNDYING, (4,)), "id": 8, "cap": 1})
+    foe["hp"] = 1
+    strike(b)
+    assert foe["hp"] == 1
+    for _ in range(3):
+        if foe["hp"] > 0:
+            again(b)
+    assert foe["hp"] == 0
+
+
+def test_a_spare_life_from_a_craft_also_comes_with_its_give_back():
+    found = given("1.戦闘開始時/クラフトを使用する時、戦闘不能回避1回/4ターンを獲得する。この戦闘不能回避を発動する時、戦闘不能回避1回/4ターンを獲得する。")
+    assert [(t["when"], [("last" in add) for _, add in t["gives"]]) for t in found] == [(Q.USE, [False]), (Q.SAVED, [True])]
+
+
 def test_a_bonus_only_while_the_condition_holds():
     b = fight(miss=False)
     me = b["units"][0]

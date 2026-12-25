@@ -375,7 +375,8 @@ def parse(item, contents=lambda name: None, named=(), within=()):
     「次の効果「X」/3ターン」里带时机的，由一个载体（"carrier"）带着，X 没了就没；「戦闘開始時」给的 X，数值在表里，这里只补载体。"""
     item = SPEC.sub(_spec, re.sub(r"^[0-9A-Z]+[.．]+\s*", "", item))
     if both := re.match(r"戦闘開始時(?:/|、?または)([^\n、]*?使用(?:すると|する時|時))、?", item):
-        first, second = (parse(x, contents, named, within) for x in (both[1] + "、" + item[both.end():], "戦闘開始時、" + item[both.end():]))
+        rest = item[both.end():]
+        first, second = (parse(x, contents, named, within) for x in (both[1] + "、" + re.sub(r"。この戦闘不能回避[^\n]*", "。", rest), "戦闘開始時、" + rest))      # 「この…を発動する時」那句只算一次
         return first[0] + second[0], first[1]
     first, *lines = item.split("\n")
     if several := re.search(r"(?:「[^「」]+」、)+「[^「」]+」(?=/\d+ターン)", first):      # 「闘気Ⅰ」、「闘気Ⅱ」、「闘気Ⅲ」/4ターン：一个一个给
@@ -587,7 +588,11 @@ def plain(case, params):
 def make(design, when, limits, effects, key):
     if "during" in limits:
         limits = {**limits, "during": _carrier(design, limits["during"])}
-    return {**Q.make(when, _gives(design, effects, key), **limits), "key": key}
+    trigger = {**Q.make(when, _gives(design, effects, key), **limits), "key": key}
+    if when == Q.SAVED and trigger["magic"] is None:               # 「この戦闘不能回避を発動する時、戦闘不能回避1回を獲得する」：补的那层不是「この」，用掉时不再补；限定「物理攻撃を受けて」这类的写明每次都上書き，一直接得上
+        for add in (add for _, add in trigger["gives"] if add["case"] == M.UNDYING):
+            add["last"] = True
+    return trigger
 
 
 def _gives(design, effects, key):

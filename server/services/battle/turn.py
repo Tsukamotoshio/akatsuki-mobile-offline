@@ -90,7 +90,7 @@ class Turn:
         self.slain = {}                                            # {倒下的 Order: 打倒他的人}
         self.expired = set()                                       # 这一手到期、收回的 (Order, 状态)
         self.combo = 0                                             # 这次触发的追加伤害打出了几下
-        self.saved = set()                                         # 这一手靠「戦闘不能回避」撑住的
+        self.saved = {}                                            # 这一手靠「戦闘不能回避」撑住的 {Order: 用掉的那层}
         self.aside = []                                            # 出手的人被反射时的状态变化
         self.begun = {o: {k: u[k] for k in ("hp", "ep", "cp")} for o, u in battle["units"].items()}      # 这一手开始时的
         self.shifts = {}                                           # 触发效果推迟（负数是提前）的格数 {Order: 格}
@@ -349,7 +349,7 @@ class Turn:
         self.aside.clear()
         if hit:
             self._fire(me, Q.HIT, skill, struck, shown, extra, blocked=[u for u in hit if u not in struck])
-        if spared := [u for u in hit if u["order"] in self.saved - before]:
+        if spared := [u for u in hit if u["order"] in self.saved.keys() - before]:
             self._fire(me, Q.SPARED, skill, spared, extra=extra)
         for foe in hit:
             if foe["hp"] <= 0:
@@ -357,9 +357,9 @@ class Turn:
                 self._fire(me, Q.KILL, skill, extra=extra)
             elif skill["_power"] and foe["side"] != me["side"]:    # 混乱时自己人打的不算
                 self._fire(foe, Q.HURT, foes=[me], extra=extra, guarded=foe not in struck, among=held[foe["order"]])
-            if foe["order"] in self.saved - before:
+            if foe["order"] in self.saved.keys() - before:
                 self._fire(foe, Q.SAVED, skill, [me], extra=extra, among=held[foe["order"]])
-        if me["order"] in self.saved - before:                     # 被反射打到撑住的
+        if me["order"] in self.saved.keys() - before:              # 被反射打到撑住的
             self._fire(me, Q.SAVED, extra=extra)
         return shown, struck, extra
 
@@ -424,6 +424,8 @@ class Turn:
         new = [t for s in self.given for t in s.get("holds", ()) if t["late"]]
         for t in [t for t in (Q.of(me) if among is None else among) if Q.ready(me, t, when, skill, guarded) and not t["on"] and Q.meets(now, t["settled"])
                   and not (t.get("src") and all(self.battle["units"][o]["hp"] <= 0 for o in t["src"])) and not any(t is x for x in new)]:
+            if when == Q.SAVED and "last" in self.saved.get(me["order"], {}) and any("last" in add for _, add in t["gives"]):      # 用掉的已经是补的那层
+                continue
             if self.rng.random() * 100 < t["chance"] and any(t is x for x in Q.of(me)):
                 yield t
 
@@ -544,7 +546,7 @@ class Turn:
         """掉血，记进 out。会倒下而有「戦闘不能回避」的留 1，同一手里再挨也一样、只用掉一次。back：挨打的一部分转成 HP。返回实际掉的血。"""
         fatal, order = amount >= unit["hp"], unit["order"]
         saved = M.of(unit, M.UNDYING)[:1] if fatal and order not in self.saved else []
-        self.saved |= {order for _ in saved}
+        self.saved.update({order: s for s in saved})
         lost = -S.change(unit, hp=1 - unit["hp"] if fatal and order in self.saved else -amount, cp=cp)["hp"]
         differ(out, hp=-amount)
         out["status"] += self._use(unit, saved)

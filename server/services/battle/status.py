@@ -275,7 +275,7 @@ def attach(unit, add, src=None, aura=False):
     out = remove(unit, replaced)
     if add["case"] == BASIC and not add["blocks"] and "holds" not in add and add["id"] not in REGENS:                 # 只解除，自己不留下
         return out
-    status = {"id": add["id"], "case": add["case"], "params": add["params"], "tick": 0, "used": 0, "cap": add["cap"], "bound": add["bound"], "blocks": add["blocks"], "src": src, "aura": aura, **({"holds": copy.deepcopy(add["holds"])} if "holds" in add else {})}
+    status = {"id": add["id"], "case": add["case"], "params": add["params"], "tick": 0, "used": 0, "cap": add["cap"], "bound": add["bound"], "blocks": add["blocks"], "src": src, "aura": aura, **({"last": add["last"]} if "last" in add else {}), **({"holds": copy.deepcopy(add["holds"])} if "holds" in add else {})}
     unit["status"].append(status)
     refresh(unit)
     return [*out, (ADDED, status)]
