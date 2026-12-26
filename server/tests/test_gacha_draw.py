@@ -111,11 +111,19 @@ def test_ten_pull_charges_price_b_and_the_last_slot_comes_only_from_marked_rows(
 
 
 def test_some_boxes_add_an_item_for_every_role_of_a_rarity(monkeypatch):
-    monkeypatch.setattr(GD, "gifts", lambda: {20: {3: (TICKET, 50)}})
+    monkeypatch.setattr(GD, "gifts", lambda: ({20: {3: (TICKET, 50)}}, {}))
     s = setup()
     rolled = draw(s, 20, kind=2)["rolled"]
     low = sum(rid in (301, 302) for rid in rolled)
     assert 0 < low < 10 and GD.B.count(s, TICKET) == 50 * low
+
+
+def test_some_boxes_add_an_item_for_every_pull_or_only_for_ten_pulls(monkeypatch):
+    monkeypatch.setattr(GD, "gifts", lambda: ({}, {20: {1: (TICKET, 1), 2: (TICKET, 10)}, 21: {2: (TICKET, 10)}}))
+    for box, kind, number, want in ((20, 1, 1, 1), (20, 1, 3, 3), (20, 2, 0, 10), (21, 1, 1, 0), (21, 2, 0, 10)):
+        s = setup()
+        draw(s, box, kind, number)
+        assert GD.B.count(s, TICKET) == want
 
 
 def test_second_method_is_used_when_affordable_else_the_first():

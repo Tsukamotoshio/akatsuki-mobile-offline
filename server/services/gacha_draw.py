@@ -18,9 +18,9 @@ _priceA / _numberA 单抽的价格和每次抽几个、_priceB / _numberB 十连
   - BOX 最后一个奖励（last_one，7 → 8）：箱子抽空后领一次池的 _lastOne（一个角色，同抽卡发法），记进 gacha_last_one，领了这个池就不再开；
     最后奖励不记进抽卡历史、不计「抽到角色数」类成就（原版没查到，按不算）；
     重置（reset_box，9 → 10）：池有 resetCost（30032 – 30034 的 500 BC）时付 BC 清掉这个池的已抽记录重新开始（自定：不要求抽空，原版没查到）。
-  - 按星级另外送的物品（属性別ガチャ的★3）写在 rules/gacha_gifts.json。
+  - 另外送的物品（按星级、按抽法）写在 rules/gacha_gifts.json。
   没做：自动补购（请求里的标志，付不起时客户端自己切第二抽法）、引き直し / 预抽（表里没有池用 _pregachaVersion）、进度抽（_progressPrice 全是 0）、
-  十连送的引换券（表里没有池和券的对应，要等做交换屋时按月份券配置）。
+  过去各期卡池十连送的引换券和推薦状（交换屋里已经没有那些券的商品）。
 存档键：gacha_draws {池: 已抽次数}、gacha_role_draws {池: {角色: 次数}}（旧实现同名同格式）、gacha_box_taken、gacha_daily [池]、gacha_last_one [池]。
 """
 import functools
@@ -53,9 +53,11 @@ class GachaError(Exception):
 
 @functools.lru_cache(None)
 def gifts():
-    """{池: {星级: (物品, 每个角色送几个)}}"""
+    """({池: {星级: (物品, 每个角色送几个)}}, {池: {抽法 A / B_TEN: (物品, 每次送几个)}})"""
     with open(RULES, encoding="utf-8") as f:
-        return {int(box): {int(rarity): tuple(gift) for rarity, gift in by.items()} for box, by in json.load(f)["boxes"].items()}
+        rules = json.load(f)
+    return ({int(box): {int(rarity): tuple(gift) for rarity, gift in by.items()} for box, by in rules["boxes"].items()},
+            {int(box): {{"single": A, "ten": B_TEN}[kind]: tuple(gift) for kind, gift in by.items()} for box, by in rules["pulls"].items()})
 
 
 def _group_rows(design, s, box):
@@ -132,6 +134,7 @@ def draw(design, s, box_id, kind, number, now, day, rng=random, sp_ticket=0):
         if not _affordable(s, price_type, amount, equipped):
             raise GachaError(NOT_ENOUGH, "付不起")
     rows = _group_rows(design, s, box)
+    by_rarity, by_pull = gifts()
     rolled, taken, extra = [], None, Counter()
     if box["_boxType"] == GP.PROBABILITY:
         slots = G.pool(rows)
@@ -142,7 +145,7 @@ def draw(design, s, box_id, kind, number, now, day, rng=random, sp_ticket=0):
             for i in range(pulls):
                 rarity, rid = G.draw(box, limited if limited and i == pulls - 1 else slots, rng)
                 rolled.append(rid)
-                item, n = gifts().get(box_id, {}).get(rarity, (0, 0))
+                item, n = by_rarity.get(box_id, {}).get(rarity, (0, 0))
                 extra[item] += n
         except ValueError as e:
             raise GachaError(WRONG_METHOD, str(e))
@@ -160,6 +163,8 @@ def draw(design, s, box_id, kind, number, now, day, rng=random, sp_ticket=0):
             done[key] = done.get(key, 0) + 1
             rolled.append(key[1])
         taken = {"%d,%d" % k: n for k, n in done.items()}
+    item, n = by_pull.get(box_id, {}).get(kind, (0, 0))
+    extra[item] += n * (pulls if kind == A else 1)
     if len(rolled) > slots_left(s):
         raise GachaError(OVERFLOW, "角色栏放不下 %d 个" % len(rolled))
 
