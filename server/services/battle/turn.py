@@ -99,7 +99,8 @@ class Turn:
     def opening(self):
         self.send(OPENING, [], [self._line()])
 
-    def start(self):
+    def start(self, gifts=None):
+        """gifts：教学补给各人的 {Order: {"cp" / "ep": 多少}}。"""
         infos = []
         if not self.battle["ready"]:                               # 重复的 109 只回应答
             self.battle["turns"] += 1
@@ -111,7 +112,7 @@ class Turn:
                     if more := u["traits"].get(M.ITEM_RANGE):
                         self.send(ITEM_RANGE, [order, more], [])
             self._rates()
-            infos = self._boon()
+            infos = [floating(unit, self._gift(unit, gift)) for unit, gift in ((self.battle["units"][o], gift) for o, gift in (gifts or {}).items())] + self._boon()
         self.send(START_TURN, [], [self._scenes(infos)])
 
     def _scenes(self, infos):
@@ -120,6 +121,12 @@ class Turn:
             for info in infos:
                 info["total_damage"] = S.score(self.battle)
         return dump(infos)
+
+    @staticmethod
+    def _gift(unit, gift):
+        out = {"is_hit": True}
+        differ(out, **S.change(unit, **gift))
+        return out
 
     def _boon(self):
         """轮到时的 AT 奖励：回复。抢 S 插进来的人这一格就没有了。"""
@@ -309,6 +316,9 @@ class Turn:
         self.send(ATTACK, [], [dump(point(to))])
         scene = self._scene(me, skill, at, targets, shown, extra, paid, True)      # 带着现值，要在反击之前拼
         counters = self._counter(me, [u for u in targets if not shown[str(u["order"])]["is_hit"]], scene["extra_status"])
+        if self.battle.pop("last_blow", False):                    # 教学战：该练的都练了
+            for foe in S.alive(self.battle, S.ENEMY):
+                self.floats.append((foe, differed(S.change(foe, hp=-foe["hp"])["hp"])))
         self._finish(skill["_delay"] if Q.kind(skill) == Q.ITEM else M.tarry(me, skill), [scene, *counters], skill["shift"])
         return ready
 

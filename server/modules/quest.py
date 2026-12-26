@@ -55,6 +55,12 @@ def gacha_drawn(ctx):
     ctx.after(GACHA_DELAY, settle, key="gacha")
 
 
+def counted(ctx, what):
+    """教学要看的：探索完了一个素材探索地。"""
+    if what.get("material_stage"):
+        ctx.attempt("探索后的教学", ST.play, ctx, "happened", "event", "explore")
+
+
 def battle_over(ctx, booked, battle, how, reward):
     """打倒的魔兽记到狩猎任务上。"""
     if how == BF.WON:
@@ -91,6 +97,7 @@ def subscribe(events):
     events.on("new_day", new_day)
     events.on("arrived", lambda ctx: ctx.after(TOWN_DELAY, settle))
     events.on("gacha_drawn", gacha_drawn)
+    events.on("count", counted)
     events.on("battle_over", battle_over)
     events.on("battle_closed", battle_closed)
     events.on("dungeon_resumed", lambda ctx: ctx.after(STORY_IN_DUNGEON, go_on, always=True))      # 打赢了还没往下演就断了

@@ -438,7 +438,7 @@ def test_story_lineups_are_well_formed(monkeypatch):
     monkeypatch.undo()                                                                          # 用真的 rules()
     groups = DB.rules(DB.STORY)
     assert groups and all(e["lv"] > 0 and e["enemies"] and all(n > 0 for _, n in e["enemies"]) for e in groups.values())
-    assert {int(t): e["hp"] for t, e in groups.items() if e.get("hp")} == {**dict.fromkeys(range(60003, 60008), 30), 60151: 100}
+    assert {int(t): e["hp"] for t, e in groups.items() if e.get("hp")} == {**dict.fromkeys(range(60003, 60007), 30), 60151: 100}
 
 
 SPOTS = [(7, 4), (9, 5), (11, 8), (5, 7), (3, 5), (13, 3)]

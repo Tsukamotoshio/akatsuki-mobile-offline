@@ -96,6 +96,16 @@ def _round(x):
     return math.floor(x + 0.5)
 
 
+def upgradable(design, s):
+    """船现在升得了的那一级，升不了是 0。"""
+    ship = Ship(design, s, None, 0)
+    try:
+        ship.check(ship.upgrade_price())
+    except Refused:
+        return 0
+    return ship.st["rank"] + 1
+
+
 class Ship:
     """crew：fn(uid) → crew_params，查不到的角色给 {}；now：现在（epoch 秒）。"""
 
@@ -128,7 +138,8 @@ class Ship:
         return self.design.row("cabin", cab["cabin_id"])
 
     # ---- 收支 ----
-    def pay(self, cost):
+    def check(self, cost):
+        """付得起才返回 {物品: 数}，不扣。"""
         curr, items = cost
         equipped = B.equipped_slots(self.s.get("orbments"))
         need = {}
@@ -136,8 +147,12 @@ class Ship:
             need[iid] = need.get(iid, 0) + n
         if not CUR.can_pay(self.s, curr) or any(B.count(self.s, iid, equipped) < n for iid, n in need.items()):
             raise Refused("付不起 %s" % (cost,))
-        if curr:
-            self.updates += CUR.spend(self.s, curr)[1]
+        return need
+
+    def pay(self, cost):
+        need, equipped = self.check(cost), B.equipped_slots(self.s.get("orbments"))
+        if cost[0]:
+            self.updates += CUR.spend(self.s, cost[0])[1]
         for iid, n in need.items():
             self.changes += B.take(self.s, iid, n, equipped)[1]
 
@@ -211,6 +226,11 @@ class Ship:
     # ---- 船和舱位 ----
     def upgrade_ship(self):
         """升一级。当前等级那一行的 _upgradePrice = 升到下一级的条件和价格。"""
+        self.pay(self.upgrade_price())
+        self.st["rank"] += 1
+
+    def upgrade_price(self):
+        """升一级的费用；条件不够抛 Refused。"""
         rank = self.st["rank"]
         row = self.design.row("upgrade", self.rank_row(rank)["_upgradePrice"])
         if not row or not self.rank_row(rank + 1):
@@ -220,8 +240,7 @@ class Ship:
                 self._level(n)
             elif kind == QUEST and ((self.s.get("quests") or {}).get(str(n)) or {}).get("status") != COMPLETED:
                 raise Refused("任务 %s 没完成" % n)
-        self.pay(self._cost(row["_cost"]))
-        self.st["rank"] = rank + 1
+        return self._cost(row["_cost"])
 
     def unlock(self, slot):
         """开放一个舱位；价格看这是第几个开放的。"""

@@ -47,10 +47,10 @@ def waves(design, group, uid, configured, placeholders, scene):
 
 
 def story(design, trigger, group, scene, configured):
-    """剧情触发器开的战斗；没配的返回 None。"hp"：敌人的血量不按角色表算，是这么多。"""
+    """剧情触发器开的战斗；没配的返回 None。"hp"：敌人的血量不按角色表算，是这么多；"guests"：代替玩家队伍上场的人（battle_flow.guest_side）；"cells"：{"ours", "foes"} 双方站的格子，不按玩家的阵形。"""
     entry = configured.get(str(trigger))
     one = entry and spec(design, group, "story-%d" % trigger, {str(group): entry}, {}, scene)
-    return one and {**one, "trigger_id": trigger, "source": "story", "hp": entry.get("hp", 0)}
+    return one and {**one, "trigger_id": trigger, "source": "story", "hp": entry.get("hp", 0), "guests": entry.get("guests"), "cells": entry.get("cells")}
 
 
 def stage_rules(text):

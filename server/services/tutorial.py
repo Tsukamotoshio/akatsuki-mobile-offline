@@ -8,6 +8,7 @@ import functools
 import json
 import os
 
+from . import airship as SHIP
 from . import quest as Q
 
 RULES = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules", "tutorials.json")
@@ -59,7 +60,13 @@ def named_by(design, tids):
     return list(dict.fromkeys(r["_aQuestId"] for r in rows if r and r["_aQuestEnabled"] and r["_aQuestId"] in known))
 
 
-def _done(s, need):
+def _done(design, s, need):
+    if isinstance(need, dict):
+        if "ship_up" in need:
+            return SHIP.upgradable(design, s) == need["ship_up"]
+        if "level" in need:
+            return int(s.get("player_lv") or 1) >= need["level"]
+        return int((s.get("airship") or {}).get("rank") or 0) >= need["ship"]
     qid, step = need if isinstance(need, list) else (need, 0)
     q = Q.get(s, qid)
     return bool(q) and (q["status"] == Q.COMPLETED or bool(step) and int(q.get("completed_step") or 0) >= step)
@@ -68,18 +75,31 @@ def _done(s, need):
 def due(design, s, opened, seen=(), only=("open", "mark", "finish"), skip=False):
     """现在该做的一件事：("open" / "mark" / "finish", 教学)，没有给 None。opened：这次请求里开过的，不再开。
     seen：这次请求里发生的事 [("trigger", 触发器)、("event", 名字)]。
-    only：只找这几种。skip：玩家设了跳过教学，客户端自己开的（client）也替它开。"""
+    only：只找这几种。skip：玩家设了跳过教学，客户端自己开的（client）也替它开，战斗里的直接算做完。"""
+    busy = any(rule.get("queue") and running(s, qid) for qid, rule in rules().items())
     for qid, rule in rules().items():
         if not design.row("quest", qid):
             continue
-        q = Q.get(s, qid)
+        q, over = Q.get(s, qid), "until" in rule and _done(design, s, rule["until"])
         if not q:
-            if qid not in opened and (skip or not rule.get("client")) and all(_done(s, need) for need in rule["after"]):
-                what = "mark" if rule.get("mark") else "open"
-                if what in only:
-                    return what, qid
-        elif q["status"] == Q.PENDING:
+            fits = (skip or not rule.get("client")) and all(_done(design, s, need) for need in rule["after"] + rule.get("while", [])) and not (busy and rule.get("queue"))
+            what = "mark" if over or skip and "battle" in rule else "open" if fits and "battle" not in rule else None
+            if what in only and qid not in opened:
+                return what, qid
+        elif q["status"] == Q.PENDING and "finish" in only:
+            if over or not all(_done(design, s, need) for need in rule.get("while", [])):
+                return "finish", qid
             for what, value in rule.get("finish", {}).items():
-                if what == "quest" and _done(s, value) or what == "taken" and Q.get(s, value) or (what, value) in seen:
+                if what in ("quest", "step") and _done(design, s, value) or what == "taken" and Q.get(s, value) or (what, value) in seen:
                     return "finish", qid
     return None
+
+
+def running(s, qid):
+    return (Q.get(s, qid) or {}).get("status") == Q.PENDING
+
+
+def lessons(design, s, trigger):
+    """触发器 trigger 开的剧情战里还没练完的 [(教学, 要用的招式, 指引指着菜单第几行, 该谁来用，0 是谁都行)]，按先后。"""
+    left = [(qid, rule["use"], rule.get("row", 1), rule.get("role", 0)) for qid, rule in rules().items() if rule.get("battle") == trigger and design.row("quest", qid)]
+    return [one for one in left if (Q.get(s, one[0]) or {}).get("status") != Q.COMPLETED]

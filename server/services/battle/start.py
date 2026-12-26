@@ -103,17 +103,20 @@ def harden(battle, resist, wither):
         unit["wither"] = wither
 
 
-def deployment(slots, ours, foes):
-    """站位表 {order: {"position", "direction"}}。slots：阵形设置 [x, y, …]（营地里的坐标），没有用默认的；没给到的人站营地里空着的格子。敌人的格子 settle 再按体型重排。
+def deployment(slots, ours, foes, cells=None):
+    """站位表 {order: {"position", "direction"}}。slots：阵形设置 [x, y, …]（营地里的坐标），没有用默认的；没给到的人站营地里空着的格子。cells：这一战指定的 {"ours", "foes"}。敌人的格子 settle 再按体型重排。
     0–15 都要有，客户端查不到会出错。"""
     fixed = [(5 + x, 10 + y) for x, y in zip(slots[::2], slots[1::2])] if slots else ALLIES
+    enemies = ENEMIES
+    if cells:
+        fixed, enemies = [tuple(c) for c in cells["ours"]], [tuple(c) for c in cells["foes"]]
     spare = [cell for cell in ((x, y) for y in range(10, 16) for x in range(5, 12)) if cell not in fixed]
-    cells = []
+    at = []
     for i in range(ours):
-        cells.append(fixed[i] if i < len(fixed) and fixed[i] not in cells else spare.pop(0))
-    cells = [(cell, 6) for cell in cells] + [((ENEMIES[k] if k < len(ENEMIES) else (7, 4 + k)), 1) for k in range(foes)]
-    cells += [((8, 8), 0)] * (16 - len(cells))
-    return {str(i): {"position": {"x": x, "y": y}, "direction": to} for i, ((x, y), to) in enumerate(cells)}
+        at.append(fixed[i] if i < len(fixed) and fixed[i] not in at else spare.pop(0))
+    at = [(cell, 6) for cell in at] + [((enemies[k] if k < len(enemies) else (7, 4 + k)), 1) for k in range(foes)]
+    at += [((8, 8), 0)] * (16 - len(at))
+    return {str(i): {"position": {"x": x, "y": y}, "direction": to} for i, ((x, y), to) in enumerate(at)}
 
 
 def settle(design, place, roles, first):

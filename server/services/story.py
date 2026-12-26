@@ -30,7 +30,7 @@ from .role_sync import push as push_roles
 
 GIVEN = "granted_giftbox_triggers"                          # 旧存档键，旧实现记的是 "触发器:礼盒"，这里记触发器号
 KEYS = ("quests", GIVEN, *EN.KEYS, *RI.GRANT_KEYS)
-READ = ("player_lv", "player_xp")
+READ = ("player_lv", "player_xp", "airship", "player_name")
 PUSHED = "_story_pushed"                                    # 只在会话里，不进存档
 TRIGGERED = MODULES["trigger"].down["Trigger"]
 UPDATE_STEP = MODULES["quest"].down["UpdateStep"]
@@ -88,6 +88,8 @@ class Story:
     # ---- 入口
     def accept(self, qid):
         self._events(Q.start(self.design, self.s, qid, self.view))
+        if self.design.row("quest", qid)["_type"] == Q.DAILY:
+            self.seen.append(("event", "daily"))
         self._settle()
 
     def report(self, qid):
@@ -131,12 +133,22 @@ class Story:
         self._settle()
 
     def happened(self, what, value):
-        """教学要看的事（抽了卡）。只完成等着它的教学，下一个等客户端的画面走开了再开（refresh）。"""
+        """教学要看的事（抽了卡、接了每日任务、探索完素材探索地）。只完成等着它的教学，下一个等客户端的画面走开了再开（refresh）。"""
         self.seen.append((what, value))
         self._tutorials(("finish",))
 
+    def lesson(self, qid, done=False):
+        """战斗里的教学：开、完成。战斗里播不了剧情，别的都不看。"""
+        if not Q.get(self.s, qid):
+            self._open(qid)
+        if done:
+            self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
+
     def tutorials(self):
-        """登录时补上该开的教学（旧存档、换了设置）。"""
+        """登录时补上该开的教学（旧存档、换了设置）；开着却没法再练的算做完，不然指引把界面盖住就出不来了。"""
+        for qid, rule in TU.rules().items():
+            if TU.running(self.s, qid) and ("once" in rule and self.s.get(rule["once"]) or self._spent(qid) or self._missed(qid, rule)):
+                self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
         for qid in sorted(self.skip):                       # 换设置之前开着的
             if Q.get(self.s, qid):
                 self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
@@ -194,6 +206,7 @@ class Story:
         self._settle()
 
     def server_trigger(self, tid):
+        self.seen.append(("trigger", tid))
         self.fire(tid)
         self._settle()
 
@@ -292,7 +305,7 @@ class Story:
                 self._open(qid)
                 continue
             if what == "mark":
-                self._events(Q.start_by_trigger(self.design, self.s, qid))
+                self._open(qid)                             # 没开过的也要送练习用品
             self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
         return moved
 
@@ -301,6 +314,22 @@ class Story:
         self.opened.add(qid)
         for tid in TU.opening(self.design, qid):
             self.fire(tid)
+
+    def _missed(self, qid, rule):
+        """还停在第一步，而开它的时候够的等级、材料现在不够了（9016 要用的材料先花掉了）。"""
+        return int(Q.get(self.s, qid).get("completed_step") or 0) <= 1 and any(isinstance(need, dict) and not TU._done(self.design, self.s, need) for need in rule["after"])
+
+    def _spent(self, qid):
+        """开教学 qid 时送的练习用品有哪样不够了。"""
+        gifts = []
+        for kind, *args in (a for tid in TU.opening(self.design, qid) for a in TR.server_actions(self.design, tid)):
+            if kind == "giftbox":
+                got = self.rewards.resolve(args[0]) or {}
+                gifts += [(what, *one) for what, key in (("currency", "currency"), ("item", "items"), ("role", "roles")) for one in (got.get(key) or {}).items()]
+            elif kind in ("currency", "item", "role"):
+                gifts.append((kind, *args[:2]))
+        have = {"currency": lambda i: CUR.get(self.s, i), "item": lambda i: B.count(self.s, i), "role": lambda i: (self.s.get("roles_owned") or []).count(i)}
+        return any(have[kind](i) < (1 if kind == "role" else n) for kind, i, n in gifts)
 
     # ---- 各种动作（trigger.SERVER_ACTIONS 的组）
     def _currency(self, kind, amount):

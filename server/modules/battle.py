@@ -10,6 +10,7 @@ from ..proto import MODULES
 from ..services import achievement_count as AN
 from ..services import bag
 from ..services import battle_flow as BF
+from ..services import battle_guide as BG
 from ..services import currency
 from ..services import resume as RS
 from ..services.battle import damage, start, state, turn
@@ -34,6 +35,10 @@ def waiting(session):
 
 def ours(session):
     return bool(session.get(FIGHT))
+
+
+def subscribe(events):
+    events.on("battle_opened", lambda ctx, booked: BG.opened(ctx))
 
 
 def register(router, rng=None, rules=None):
@@ -81,7 +86,7 @@ def register(router, rng=None, rules=None):
     @route("StartTurn")
     def start_turn(ctx, act, ints, strs):
         if not waiting(ctx.session):
-            act.start()
+            act.start(BG.before_turn(ctx, act))
 
     @route("RequestAction")
     def request_action(ctx, act, ints, strs):
@@ -92,6 +97,7 @@ def register(router, rng=None, rules=None):
     def attack(ctx, act, ints, strs):
         casters, targets, skill, at = strs                         # Order 都加了 1
         if act.expects(int(casters[0]) - 1):
+            BG.before_strike(ctx, act, K.load(ctx.design, int(skill)))
             act.attack([int(o) - 1 for o in targets], int(skill), (at["x"], at["y"]))
 
     @route("Use")

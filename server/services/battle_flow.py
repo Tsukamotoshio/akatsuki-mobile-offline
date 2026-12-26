@@ -32,7 +32,8 @@ from .battle.status import APPEND, REMOVE, SYNC, TICK, USE
 from .craft import Crafts, craft_data
 from .gifts import give
 from .rewards import Rewards
-from .role_data import RoleData, sync_role_message
+from .role_data import RoleData, instances, sync_role_message
+from .role_sync import messages as role_messages
 from .role_sync import push as push_roles
 
 M = MODULES["battle"]
@@ -86,9 +87,19 @@ def open_story(ctx, trigger):
     row = ctx.design.row("trigger", trigger) or {}
     spec = DB.story(ctx.design, int(trigger), row.get("_aBattleMobGroup"), row.get("_aBattleScene") or DG.BATTLE_SCENE, DB.rules(DB.STORY))
     if spec:
-        begin(ctx, spec)
+        begin(ctx, spec, guest_side(ctx, spec["guests"]) if spec["guests"] else None)
     else:
         log.warning("剧情战斗 %s 没有编成，不开", trigger)
+
+
+def guest_side(ctx, guests):
+    """剧情自己的队伍（角色表 9000x，序章的エステル他）：{"roles": [角色], "quartz": {格: 物品}}。等级由角色的等级组定。
+    客户端开战拿它手上的主编成当我方，所以先把整套角色换成这几个人，打完 closed 再换回来。"""
+    design, s = ctx.design, {"roles_owned": guests["roles"], "deploy": guests["roles"]}
+    s["orbments"] = {uid: {"iids": guests["quartz"]} for _, uid, _ in instances(s)}
+    ctx.defer(lambda: [*role_messages(design, s), *LV.messages(design, s)])
+    members = [(rid, uid) for _, uid, rid in instances(s)]
+    return {"starters": members, "bench": [], "condition": {}, "kits": start.kits(design, RoleData(design), s, members, Crafts(design), craft_data(design, s))}
 
 
 def drop(ctx):
@@ -111,7 +122,7 @@ def announce(ctx):
 def prepare(ctx, waves, n, side):
     """第 n 战（从 0 数）的状态。"""
     design, spec, first = ctx.design, {**waves[0], **waves[n]}, len(side["starters"])
-    place = start.deployment(side.get("slots"), first + len(side["bench"]), len(spec["roles"]))
+    place = start.deployment(side.get("slots"), first + len(side["bench"]), len(spec["roles"]), spec.get("cells"))
     sheet, crafts = Heroes(design), Crafts(design)
     kits = side.get("kits") or start.kits(design, RoleData(design), ctx.session, side["starters"] + side["bench"], crafts, craft_data(design, ctx.session))
     everyone = start.heroes(design, sheet, kits, side["condition"], spec.get("cp", 0), place, 0, crafts)
@@ -169,7 +180,9 @@ def over(ctx, battle):
     if RS.in_dungeon(ctx.state(DG.RUN)) and how != LOST:
         ctx.put(CONDITION, start.condition(battle))
     reward = {"items": {}, "sepiths": {}, "exps": {}, "death": 0}
-    if how == WON and "kits" not in booked:
+    if booked.get("guests"):                                       # 不是自己的人，没有报酬；客户端还是要每人两项
+        reward["exps"] = {str(order): [{"old_lv": 1, "new_lv": 1, "exp": 0}] * 2 for order, u in start.members(battle).items() if u["side"] == state.PLAYER}
+    elif how == WON and "kits" not in booked:
         reward, result["levels"] = ctx.attempt("战斗奖励", earn, ctx, battle) or (reward, 0)
     ctx.emit_each("battle_over", booked=booked, battle=battle, how=how, reward=reward)
     return ["true" if how == WON else "false", json.dumps(None if "kits" in booked else reward, separators=(",", ":")), "[]"]
@@ -213,7 +226,8 @@ def closed(ctx):
     ctx.emit_each("battle_closed", booked=booked, result=result)
     if result["how"] == LOST:
         ctx.put(CONDITION, None)
-        ctx.after(HEAL, lambda later: _refresh(later, False), key="roles")       # 客户端把打完的血量写回了队伍，重推角色就按满血重建
+    if result["how"] == LOST or booked.get("guests"):                # 客户端把打完的血量写回了队伍，重推角色就按满血重建；客串的人也这时换回来
+        ctx.after(HEAL, lambda later: _refresh(later, bool(booked.get("guests"))), key="roles")
     elif result.get("levels"):
         ctx.after(LEVELS, lambda later: _refresh(later, True), key="roles")
 
