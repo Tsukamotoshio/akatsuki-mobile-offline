@@ -12,14 +12,17 @@ _reset_type 限购次数的重置周期、_goods_box 内容（giftbox）、_curr
   - 一次买 times 份（客户端只发 1），不能超过限购剩余；放得下才买（背包容量、角色栏同邮件）。
   - _holding_time（リクルートパック 120）：客户端按 time_limit_starting_time 倒计时，这里记第一次出现的时间（存档键 mall_start），不另外让商品过期（单位没查到）。
   - _bonus_mail_id 表里全是 0，不处理。
+高級放置ボーナス（offline_reward.GOODS，内容栏是空的）：买的是当天的领取资格，当天买过就不再卖。
 BC 充值行（现金标价、_registration_id 是 local.bc.…，design/mall_charge.py 补的）：点一下得到有偿 BC（本金）和无偿 BC（附送），不扣钱（用户定）。
 存档键：mall_bought {商品行: [周期号, 已买份数]}、mall_start {商品行: 第一次出现的时间戳}。
 错误码（MallRpcErrno）：1026 同步错、1027 不在时间窗、1028 次数不对、1029 商品不对、1030 钱不够。
 """
 from datetime import datetime, timedelta, timezone
 
+from ..core.clock import JST
 from . import bag as B
 from . import currency as CUR
+from . import offline_reward as OR
 from .bag import Rules
 from .gacha_pools import QuestView
 from .mail import bag_fits
@@ -150,6 +153,15 @@ def buy(design, s, row_id, times, now, day, rewards):
     costs = _cost(row, times)
     if costs and not CUR.can_pay(s, costs):
         raise Refused(CURRENCY_INSUFFICIENT)
+    if row_id == OR.GOODS:
+        at = datetime.fromtimestamp(now, JST)
+        today = OR.roll(design, s, at)
+        if today["paid"]:
+            raise Refused(ILLEGAL_TIMES)
+        updates = CUR.spend(s, costs)[1]
+        OR.unlock(today, at)
+        _record(s, row_id, row, times, day)
+        return {"id": row_id, "changes": [], "updates": updates, "roles": [], "gave_roles": False, "got": {"currency": {}, "items": {}, "roles": {}}}
     part = rewards.resolve(row["_goods_box"], force=1) if row["_goods_box"] else None
     got = {"currency": {}, "items": {}, "roles": {}}
     for kind in got:

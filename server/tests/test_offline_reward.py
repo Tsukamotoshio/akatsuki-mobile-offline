@@ -52,13 +52,18 @@ def call():
     return send
 
 
+def paid(call, now):
+    OR.unlock(OR.roll(Design(), call.s, now), now)
+
+
 def test_one_box_an_hour_from_six_to_eighteen(call):
+    paid(call, at(7))
     data = json.loads(call(1, now=at(9, 30))[0].strs[0][0])
     assert (data["offline_time_acc"], data["reset_remain_time"], data["reward_period_hours"]) == (12600, 86400 - 12600, 12) and data["high_time_stamp"]
     out = call(2, 0, now=at(9, 30))
     assert [m.index for m in out] == [C_BACKPACK, C_CURRENCY, C_OFFLINE_REWARD]
     got = json.loads(out[-1].strs[0][0])
-    assert got["free_gift_dict"] == {str(OR.FREE_GIFT + 1): 1} and got["high_gift_dict"] == {str(OR.HIGH_GIFT + 1): 1} and got["free_reward_status"] == {"0": True} and got["reward_index"] == 0
+    assert got["free_gift_dict"] == {str(OR.FREE_GIFT + 1): 1} and got["high_gift_dict"] == {str(OR.HIGH_GIFT + 1): 1} and got["free_reward_status"] == {"1": True} and got["reward_index"] == 0
     assert call.s["currencies"]["16"] == [6000, 0]
     for index in (0, 3, 99):                                       # 领过的、没到点的、没有的：回一份同步
         assert call(2, index, now=at(9, 30))[0].u32[0] == (17,)
@@ -69,6 +74,7 @@ def test_one_box_an_hour_from_six_to_eighteen(call):
 
 
 def test_unclaimed_high_boxes_are_mailed_the_next_day(call):
+    paid(call, at(7))
     call(2, OR.ALL, now=at(7))
     call.s["mails"] = [{"uid": str(i)} for i in range(MAILBOX_CAP)]
     assert len(call(1, now=at(6, day=25))) == 1 and call.s[OR.KEY]["owed"]
@@ -80,7 +86,27 @@ def test_unclaimed_high_boxes_are_mailed_the_next_day(call):
     assert len(call.s["mails"]) == 1
 
 
+def test_a_save_from_when_the_high_boxes_were_free(call):
+    call.s[OR.KEY] = {"day": "2026-12-23", "free": [], "high": [0], "owed": []}
+    paid(call, at(9))
+    assert len(json.loads(call(2, OR.ALL, now=at(9, 20))[-1].strs[0][0])["high_gift_dict"]) == 2
+
+
+def test_high_boxes_need_the_day_pass_which_also_opens_the_hours_already_past(call):
+    assert json.loads(call(1, now=at(9))[0].strs[0][0])["high_time_stamp"] == 0
+    got = json.loads(call(2, OR.ALL, now=at(9))[-1].strs[0][0])
+    assert len(got["free_gift_dict"]) == 3 and not got["high_gift_dict"]
+    paid(call, at(9, 10))
+    got = json.loads(call(2, OR.ALL, now=at(9, 20))[-1].strs[0][0])
+    assert not got["free_gift_dict"] and len(got["high_gift_dict"]) == 3
+    call.s[OR.KEY]["high"] = list(range(12))
+    call(1, now=at(7, day=24))
+    call(1, now=at(7, day=25))
+    assert not call.s["mails"] and not call.s[OR.KEY]["paid"]                                        # 第二天没买：不寄
+
+
 def test_a_full_bag_sends_the_boxes_by_mail(call, monkeypatch):
+    paid(call, at(7))
     monkeypatch.setattr(OR, "bag_fits", lambda *a: False)
     out = call(2, OR.ALL, now=at(8))
     assert [m.index for m in out] == [C_OFFLINE_REWARD, C_MAIL] and call.s["mails"][0]["currencies"] == {"16": 12000} and not call.s["items"]

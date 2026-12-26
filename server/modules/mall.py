@@ -12,10 +12,12 @@ import json
 import logging
 
 from ..core.clock import business_day
-from ..ids import C_BACKPACK, C_MALL, S_MALL
+from ..ids import C_BACKPACK, C_MALL, C_OFFLINE_REWARD, S_MALL
+from ..proto import MODULES
 from ..services import bag as B
 from ..services import currency as CUR
 from ..services import mall as ML
+from ..services import offline_reward as OR
 from ..services.rewards import Rewards
 from ..services.role_instances import GRANT_KEYS
 from ..services.role_sync import push as push_roles
@@ -24,7 +26,7 @@ log = logging.getLogger(__name__)
 SYNC, BUY, RECORD = 1, 2, 3
 SYNC_REPLY, BUY_REPLY, GRANT_REPLY, ERROR = 257, 258, 259, 65535
 SAVE_KEYS = ML.SAVE_KEYS
-KEYS = (*SAVE_KEYS, *GRANT_KEYS)
+KEYS = (*SAVE_KEYS, *GRANT_KEYS, OR.KEY)
 READ = ("quests", "player_lv")                  # 触发器条件要读，不写回
 
 
@@ -72,5 +74,7 @@ def register(router):
             ctx.send(index, u32=u32, s32=s32, strs=strs)
         if result["gave_roles"]:
             push_roles(ctx)
+        if row_id == OR.GOODS:
+            ctx.send(C_OFFLINE_REWARD, u32=[[MODULES["offline_reward"].down["HighGrant"]]], s32=[[0]], strs=[[OR.grant_json(work[OR.KEY])]])
         send(ctx, GRANT_REPLY, [row_id])
         sync(ctx, work)

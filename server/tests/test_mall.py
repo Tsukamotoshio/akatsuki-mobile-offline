@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from server.core.clock import FixedClock                          # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_BACKPACK, C_CURRENCY, C_MALL, S_MALL     # noqa: E402
+from server.ids import C_BACKPACK, C_CURRENCY, C_MALL, C_OFFLINE_REWARD, S_MALL     # noqa: E402
 from server.modules import mall as N                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import bag as B                               # noqa: E402
@@ -233,3 +233,14 @@ def test_charge_row_reports_what_was_actually_added_at_the_holding_cap():
     s = setup(currencies={"1": [99999999 - 100, 0], "16": [0, 0]})
     r = M.buy(Design(), s, 14, 1, NOW.timestamp(), DAY, R_)
     assert r["got"]["currency"] == {1: 100} and s["currencies"]["1"] == [99999999 - 100, 100]
+
+
+def test_the_offline_bonus_day_pass_costs_paid_bc_and_sells_once_a_day(monkeypatch):
+    monkeypatch.setitem(TABLES["mall"], M.OR.GOODS, goods(M.OR.GOODS, _tab=99, _currency_type=2, _price=300, _goods_box=0))
+    s = setup(currencies={"1": [500, 0]})
+    assert call(s, N.BUY, [M.OR.GOODS])[0].s32[1][0] == M.CURRENCY_INSUFFICIENT and not (s.get(M.OR.KEY) or {}).get("paid")          # 无偿 BC 不能买
+    M.CUR.charge(s, 700, 0)
+    out = call(s, N.BUY, [M.OR.GOODS])
+    [told] = [o for o in out if o.index == C_OFFLINE_REWARD]
+    assert told.u32[0] == (19,) and json.loads(told.strs[0][0]) == {"high_time_stamp": int(NOW.timestamp())} and s["currencies"]["1"] == [500, 400]
+    assert call(s, N.BUY, [M.OR.GOODS])[0].s32[1][0] == M.ILLEGAL_TIMES and s["currencies"]["1"] == [500, 400]

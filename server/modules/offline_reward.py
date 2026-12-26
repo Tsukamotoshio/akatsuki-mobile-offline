@@ -3,7 +3,7 @@
 上行 PlayerOfflineRewardServerCmd(cmd, List<int>)；下行 [[命令]] + [错误码] + [JSON]：
   1 → 17 [0] [OfflineRewardSyncData]
   2 [第几份，-1 是全部] → 18 [0] [OfflineRewardReceiveData]，先推背包 145、货币 513；客户端按礼盒号显示得到了什么。领不了回一份同步
-高級一直开着，所以没有 19；HighCheck 3、HighGrant 4 客户端不发。命令号和错误码：proto.MODULES["offline_reward"]。
+高級在商城买，买完由 modules/mall 推 19 [0] [OfflineRewardHighGrantData]；HighCheck 3、HighGrant 4 客户端不发。命令号和错误码：proto.MODULES["offline_reward"]。
 """
 import logging
 
