@@ -123,8 +123,8 @@ def check_event_dungeons(d):
     by_instance = {row["_instanceId"]: row["_id"] for row in d.table("event_dungeon").values()}
     floors = DG.floors()
     listed = set(schedule.weekly_dungeons(d)) | {row["_id"] for row, _ in ED.candidates(d)}
-    shown = (set(schedule.weekly_dungeons(d)) | {row["_id"] for row, _ in ED.candidates(d)} | set(schedule.config()["event_dungeon"])
-             | {by_instance.get(inst, -inst) for inst in ED.SECTIONS})                # 配了难度的也查（教学用的ジオフロント）
+    shown = (set(schedule.weekly_dungeons(d)) | {row["_id"] for row, _ in ED.candidates(d)} | set(schedule.config()["event_dungeon"]) & set(d.table("event_dungeon"))        # 开着但表里没有的（没装 PC 的内容）服务器会忽略
+             | {by_instance.get(inst, -inst) for inst in ED.SECTIONS if inst in by_instance or inst not in ED.PORTED})                # 配了难度的也查（教学用的ジオフロント）
     for eid in sorted(shown):
         row = d.row("event_dungeon", eid)
         secs = ED.SECTIONS.get(row["_instanceId"]) if row else None
@@ -142,8 +142,13 @@ def check_event_dungeons(d):
 def check_dungeon_battles(d):
     floors, configured = DG.floors(), DB.rules()
     for group, entry in configured.items():
+        if int(group) // 100000 and d.row("dgn_section_info", int(group) // 100000) is None:
+            continue                                                               # 从 PC 版移来的，没装
         if d.row("mob_group", int(group)) is None:
             problem("地城战斗配的敌人组不在 mob_group 里", group)
+        for item in entry.get("drops") or ():
+            if d.row("item", item) is None:
+                problem("地城战斗的掉落不在 item 表里", (group, item))
         for role, _ in entry["enemies"]:
             row = d.row("role", int(role))
             if row is None or row["_faction"] != 1:
@@ -171,19 +176,22 @@ def check_dungeon_chests(d):
                 if d.row(group["table"], gid) is None:
                     problem("宝箱奖励组不在表里", (name, group["table"], gid))
     for sec, entry in (configured.get("anchors") or {}).items():
+        if entry.get("count") == 0:
+            continue
         if d.row("salvage_group", int(entry["salvage"])) is None:
             problem("锚点配的宝箱不在 salvage_group 里", (sec, entry))
         if "count" in entry and int(entry["count"]) < 1:
-            problem("锚点配的 count 要 ≥ 1（不写 = 每个锚点都刷）", (sec, entry))
+            problem("锚点配的 count 要 ≥ 0（不写 = 每个锚点都刷）", (sec, entry))
     import random
     for sec, chain in floors["sections"].items():
         for floor in chain["pool"]:
             run = {"section": int(sec), "floors": [floor, chain["boss"]], "floor": 0}
             anchors = [it for it in floors["floors"][floor]["interacts"] if it[1] == 7]
             got = DL.anchor_chests(d, configured, floors, run, random.Random(0))
-            if str(sec) in (configured.get("anchors") or {}) and not got:
+            entry = (configured.get("anchors") or {}).get(str(sec))
+            if entry and entry.get("count") != 0 and not got:
                 problem("配了锚点宝箱的副本，普通层上没有锚点", (sec, floor))
-            if str(sec) not in (configured.get("anchors") or {}) and len(got) != len(anchors):
+            if not entry and len(got) != len(anchors):
                 problem("普通层有锚点刷不出宝箱（模型找不到 salvage_group）", (sec, floor, sorted({it[3] for it in anchors})))
             for it in got:
                 listed = str(it[2]) in (configured.get("salvage") or {})
@@ -207,6 +215,10 @@ def check_dungeon_result(d):
     for t in (configured.get("first_s") or {}).get("currency") or {}:
         if not str(t).isdigit():
             problem("首次 S 的货币种类不是整数", t)
+    for section, items in (configured.get("clear") or {}).items():
+        for item, (lo, hi) in items.items():
+            if d.row("item", int(item)) is None or not 0 < lo <= hi:
+                problem("通关给的物品不在 item 表里，或者数量不对", (section, item))
     gifts = 0
     rewards = Rewards(d.table("giftbox"), d.table("itemdrop"))
     for row in d.table("dgn_section_info").values():

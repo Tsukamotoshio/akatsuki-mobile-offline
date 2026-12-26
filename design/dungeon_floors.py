@@ -38,10 +38,13 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOBILE = os.path.dirname(HERE)
+sys.path.insert(0, MOBILE)
+from design import pc_dungeon  # noqa: E402
 OUT = os.path.join(MOBILE, "data", "dungeon_floors.json")
 PLAYER = 5
 BUNDLE = "assets/data/data_dungeon_floor_txt_1_*.unity3d"
-MOB = 1
+ADDED = os.path.join(MOBILE, "data", "overlay", pc_dungeon.FLOOR_KEY)
+MOB, GATE, EXIT = 1, 3, 4
 PLACEHOLDER_HP = 10
 
 # 副本 → (普通层, 头目层)
@@ -64,6 +67,7 @@ SECTIONS = {
     1034: (30091, 30092), 1035: (30093, 30094), 1036: (30095, 30096),
     1037: (30101, 30102), 1038: (30103, 30104), 1039: (30105, 30106),
     1040: (30201, 30202), 1041: (30203, 30204), 1042: (30205, 30206),
+    **pc_dungeon.SECTIONS,                                                 # 从 PC 版移来的，装了才有
 }
 
 
@@ -106,6 +110,20 @@ def parse(text):
 
 def interacts(floor):
     return [c["interact"] for r in floor["rooms"] for c in r["cells"] if c["interact"]]
+
+
+def cut_off(floor):
+    """从出生点走不到的敌人和出口 [uid]。门都算能过；走到旁边一格就算到。"""
+    things = [((c["x"], c["y"]), c["interact"]) for r in floor["rooms"] for c in r["cells"] if c["interact"]]
+    walk = {(c["x"], c["y"]) for r in floor["rooms"] for c in r["cells"] if c["walk"]} | {at for at, it in things if it["kind"] == GATE}
+    around = lambda x, y: ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1))
+    seen = {at for at, it in things if it["kind"] == PLAYER}
+    todo = list(seen)
+    while todo:
+        new = {at for at in around(*todo.pop()) if at in walk} - seen
+        seen |= new
+        todo += new
+    return [it["uid"] for at, it in things if it["kind"] in (MOB, EXIT) and not seen & {at, *around(*at)}]
 
 
 def pick_role(skin, roles, models):
@@ -161,12 +179,22 @@ def read_bundle(data):
     return out
 
 
-def read_obb(path):
+def obb_bundle(path):
+    """OBB 里楼层资源包的字节。"""
     with zipfile.ZipFile(path) as z:
         found = [n for n in z.namelist() if fnmatch.fnmatch(n, BUNDLE)]
         if len(found) != 1:
             raise SystemExit("OBB 里找不到楼层资源包（%s），找到 %d 个" % (BUNDLE, len(found)))
-        return read_bundle(z.read(found[0]))
+        return z.read(found[0])
+
+
+def read_obb(path):
+    """手游自己的楼层，加上从 PC 版移来的（装了才有，见 pc_dungeon.py）。"""
+    out = read_bundle(obb_bundle(path))
+    if os.path.exists(ADDED):
+        with open(ADDED, "rb") as f:
+            out.update(read_bundle(f.read()))
+    return out
 
 
 def read_txt_dir(path):
@@ -184,7 +212,6 @@ def main():
     src.add_argument("--txt", help="已经解出来的楼层文本目录")
     ap.add_argument("--out", default=OUT)
     a = ap.parse_args()
-    sys.path.insert(0, MOBILE)
     from server.data import Design
     data = build(read_obb(a.obb) if a.obb else read_txt_dir(a.txt), Design())
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)

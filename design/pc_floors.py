@@ -1,0 +1,106 @@
+"""PC 版的探索地楼层（data/dungeon/floor/json）→ 手游的楼层文本（格式见 dungeon_floors.py）。
+
+两边的地城是同一套设计：16 个房间排成 4×4，房间之间是通道，节点编号、旋转的算法一样；PC 房间的 ArtTableName 就是手游合并包的名字。
+用手游自己的楼层反算过：同名房间的可走格子约一半完全重合，其余多数差 1–3 格；差 8 格以上的列在 DIFFERENT，用到就报错。手游楼层没用过的房间（如 stre）比不了。
+  - 格子：PC 是房间自己的坐标，手游是整层的坐标，先转再平移；不可走的格子只有上面有物件时才写。
+  - 物件：种类编号不同（KINDS）。朝向两边都按没转过的房间写，客户端画的时候再加上房间的旋转。
+  - 门：各地形自己的门模型手游没有，一律用手游的通用门 obj018_01；地形自带的门，朝向在房间的美术文件里，不在楼层文件里。
+    参数是「触发器 & 循环 & 能不能点 & 一开始就开着」。LaunchId 99999 的是封门：点不了，这一层的敌人清完由服务器打开（services/dungeon.sealed）。
+  - 破坏箱：模型按箱号查表，要写进预载清单，否则箱子不出现。
+手游没有的物件、由剧情开的门、查不到的编号都报 Unsupported。敌人的等级、「不计入结算」不搬：编成和结算由服务器的规则定。
+"""
+import json
+
+KINDS = {1: 1, 3: 2, 5: 3, 7: 4, 9: 5, 12: 6, 13: 7}                       # PC → 手游：敌人、采掘点、门、出口、出生点、破坏箱、动态锚点
+MOB, SALVAGE, DOOR, EXIT, BOX = 1, 3, 5, 7, 12                             # PC 的编号
+SID = {MOB: "MobId", SALVAGE: "SalvageId", BOX: "BreakBoxId"}
+PARAMS = {SALVAGE: "0", EXIT: "0&1&", BOX: "0"}                            # 照手游原有的楼层
+GATE, SEALED = "obj018_01", 99999
+ROOMS, UPRIGHT, SPAN = 16, 36, 20                                          # 节点号：0–15 房间，16–35 竖通道，36 起横通道；房间间距 20 格
+DIFFERENT = {"anci_004", "anci_101", "anci_104", "anci_105", "illu_109", "illu_305", "mine_206", "mine_210", "mine_301", "mine_302", "mine_303", "outs_304", "wate_202"}
+
+
+class Unsupported(ValueError):
+    pass
+
+
+def place(node, x, y, degree):
+    """房间自己的格子 → 整层的格子。"""
+    if node < ROOMS:
+        size, left, top = 16, 4 + node % 4 * SPAN, 4 + node // 4 * SPAN
+    elif node < UPRIGHT:
+        size, left, top = 4, 10 + (node - ROOMS) % 4 * SPAN, (node - ROOMS) // 4 * SPAN
+    else:
+        size, left, top = 4, (node - UPRIGHT) % 5 * SPAN, 10 + (node - UPRIGHT) // 5 * SPAN
+    for _ in range(degree // 90 % 4):
+        x, y = y, size - 1 - x
+    return x + left, y + top
+
+
+def look(table, key, what):
+    if key not in table:
+        raise Unsupported("%s没有这一行：%s" % (what, key))
+    return table[key]
+
+
+def door(it, tile):
+    """(朝向, 参数)。tile：美术文件里这一格的东西。"""
+    if it["TriggerId"] or it["NonInteractive"] and not it["DefaultOn"] and it["LaunchId"] != SEALED:
+        raise Unsupported("由剧情开的门：%s" % it["Uid"])
+    turn = it["Direction"]
+    if not it["IsNativeToken"]:
+        turn = next((round(part["EulerAngles"]["y"]) % 360 for parts in tile.get("Datas", {}).values() for part in parts if part["ModuleName"] == it["ModelName"]), None)
+        if turn is None:
+            raise Unsupported("美术文件里没有这扇门：%s" % it["Uid"])
+    return turn, "0&%d&%d&%d" % (it["Loop"], not it["NonInteractive"], it["DefaultOn"])
+
+
+def interact(it, tile, groups, boxes):
+    """(「Uid:Sid:模型:Kind:朝向:参数」, 要预载的物件模型)"""
+    kind, sid = look(KINDS, it["Kind"], "手游的物件种类里"), it.get(SID.get(it["Kind"]), 0)
+    model, turn, params = it["ModelName"], it["Direction"], PARAMS.get(it["Kind"], "")
+    load = model
+    if it["Kind"] == MOB:
+        sid, load = groups.get(sid, sid), "empty"
+    elif it["Kind"] == DOOR:
+        model = load = GATE
+        turn, params = door(it, tile)
+    elif it["Kind"] == BOX:
+        load = look(boxes, sid, "破坏箱表")
+    return ":".join(map(str, (10000000 + kind * 100000 + it["Uid"] % 100000, sid, model, kind, turn, params))), load
+
+
+def models(text):
+    """这一层用到的房间美术名。"""
+    return {b["RoomData"]["ArtTableName"].removesuffix("_art") for b in json.loads(text)["Buildings"].values()}
+
+
+def mobs(text):
+    """这一层的敌人组。"""
+    cells = (c for b in json.loads(text)["Buildings"].values() for c in b["RoomData"]["GridDatas"].values())
+    return {c["Interact"]["MobId"] for c in cells if c.get("Interact") and c["Interact"]["Kind"] == MOB}
+
+
+def convert(text, art, skins, boxes, groups=None):
+    """一层的 json → 手游的文本。art：{美术名: 美术文件的 json}；skins：{手游的敌人组: 地图上的模型}；boxes：{箱号: 模型}；groups：敌人组换号 {PC 的: 手游的}。"""
+    floor, groups = json.loads(text), groups or {}
+    lines, chars, items = [], set(), set()
+    for room in sorted(floor["Buildings"].values(), key=lambda b: b["SpaceId"]):
+        node, degree, data = room["SpaceId"], room["Degree"], room["RoomData"]
+        model = data["ArtTableName"].removesuffix("_art")
+        if model in DIFFERENT:
+            raise Unsupported("手游的这个房间和 PC 的不一样：%s" % model)
+        tiles = look(art, model, "美术文件")["TileDatas"]
+        lines += ["RNode=%d" % node, "Room=%s" % room["DataName"].removesuffix("_design"), "Rotate=%d" % degree, "ModelName=%s" % model, "BuildType=%d" % (16 if node < ROOMS else 4)]
+        for cell in data["GridDatas"].values():
+            it, x, y, said = cell.get("Interact"), cell["TileId"]["x"], cell["TileId"]["y"], ""
+            if it:
+                said, load = interact(it, tiles.get("%d_%d" % (x, y), {}), groups, boxes)
+                items.add(load)
+                if it["Kind"] == MOB:
+                    chars.add(look(skins, groups.get(it["MobId"], it["MobId"]), "敌人组表"))
+            if cell["IsMovable"] or it:
+                lines.append("$C%d_%d=%d,%s" % (*place(node, x, y, degree), cell["IsMovable"], said))
+    if not chars and any(c.get("Interact", {}).get("LaunchId") == SEALED for r in floor["Buildings"].values() for c in r["RoomData"]["GridDatas"].values()):
+        raise Unsupported("有封门却没有敌人，门永远不开")
+    return "\r\n".join(["$Model_Char=" + ",".join(sorted(chars)), "$Model_Item=" + ",".join(sorted(items - {"empty"})), *lines, "", ""])

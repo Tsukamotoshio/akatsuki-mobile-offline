@@ -81,7 +81,7 @@ def anchor_chests(design, configured, data, run, rng):
     anchors = [it for it in (data["floors"].get(run["floors"][run["floor"]]) or {}).get("interacts", ()) if it[1] == 7]
     entry = (configured.get("anchors") or {}).get(str(run["section"]))
     if entry:
-        count = min(int(entry.get("count") or len(anchors)), len(anchors))           # 不写 count = 每个锚点都刷
+        count = min(int(entry.get("count", len(anchors))), len(anchors))             # 不写 count = 每个锚点都刷
         picked = sorted(rng.sample(anchors, count), key=lambda it: it[0])
         return [[it[0], 2, int(entry["salvage"]), it[3], []] for it in picked]
     rows, listed = design.table("salvage_group"), set(configured.get("salvage") or {})

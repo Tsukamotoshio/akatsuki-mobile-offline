@@ -1,4 +1,4 @@
-"""PC 版独有的主线结局移到手游：主线 921–932（终章后半和 Epilogue）、支线 981–986。后期的活动剧情（见 pc_events.py）一起做，图、曲子和剧情装在同一批包里。
+"""PC 版独有的主线结局移到手游：主线 921–932（终章后半和 Epilogue）、支线 981–986。后期的活动剧情（见 pc_events.py）、PC 版独有的探索地（见 pc_dungeon.py）一起做，装在同一批包里。
 
 手游的表里本来就有这些任务的台词、中文、世界地图光点、发奖和 5 场战斗（触发器 60721–60725），缺的是：
 任务行、接取和推进的触发器、28 段剧情、回顾列表，以及剧情用到的几张图和一首曲子（图和曲子见 pc_media.py）。
@@ -6,7 +6,7 @@
 行从 PC 版的设计包里读，按手游的列写回；手游多出来的列填 0，两边都有的行（光点、发奖）用手游的。
 接取等级：PC 是 50，手游把终章后面的任务调成了 61，跟着手游。
 
-输出目录（照补丁服覆盖目录的结构）：design/ 改过的设计包、data/ 新的剧情包、ngui/atlases/ 图、audio/bgm/ 曲子、holder/ 登记；
+输出目录（照补丁服覆盖目录的结构）：design/ 改过的设计包、data/ 新的剧情包和楼层包、ngui/atlases/ 图、audio/bgm/ 曲子、holder/ 登记；
   server/*.json 是服务器读的表（覆盖 data/design 里的同名文件）。整套一起装才完整。
 用法：python tools/jp_mobile/design/pc_story.py --pc <PC 版 AssetBundles 目录> --obb <手游 OBB> [--cache <下载缓存目录>]
         --bundles <现在在用的 design_bin_* 所在目录> --holder <现在在用的 assetbundleHolder.unity3d> --out <输出目录>
@@ -21,7 +21,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from design import avg_link, export, pack, pc_events, pc_media, training_event_open  # noqa: E402
+from design import avg_link, dungeon_floors, export, pack, pc_dungeon, pc_events, pc_media, training_event_open  # noqa: E402
 from design.gacha_covers import _rename_cab, drop_registered, holder_tree, next_version  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,7 +32,8 @@ PLACES = {3908: "廢棄礦山", 8040: "廢棄礦山"}
 AVG_KEY, AVG_DIR = "data/data_avg_data_pc.unity3d", "data/avg/data/"
 # 手游表 ← PC 表：新行放在哪张表里（客户端把 _JAPAN 盖在基础表上读）
 TABLES = {"quest_JAPAN": "quest", "trigger_JAPAN": "trigger", "avg_replay": "avg_replay", "background": "background", "bgm": "bgm", "sprite": "sprite",
-          "text_jp": "text", "text_zh": "text", "training_event_JAPAN": None, "giftbox": "giftbox", "avg_role_jp": "avg_role", "avg_role_zh": "avg_role"}
+          "text_jp": "text", "text_zh": "text", "training_event_JAPAN": None, "giftbox": "giftbox", "avg_role_jp": "avg_role", "avg_role_zh": "avg_role",
+          **{t: t for t in pc_dungeon.TABLES}, "dgn_break_box": "dgn_break_box"}
 
 
 def convert(row, fields, **change):
@@ -151,6 +152,26 @@ def story_bundle(template, out_path, story):
     return [got[i] for i in sorted(got)]
 
 
+def floor_bundle(template, out_path, texts):
+    """用手游的楼层包（字节）做新的楼层包：同上。"""
+    import UnityPy
+    env = UnityPy.load(template)
+    slots = [o for o in env.objects if o.type.name == "TextAsset"]
+    if len(slots) < len(texts):
+        raise ValueError("模板楼层包只有 %d 层" % len(slots))
+    names = {}
+    for o, (name, text) in zip(slots, sorted(texts.items())):
+        o.save_typetree({**o.read_typetree(), "m_Name": name, "m_Script": text})
+        names[o.path_id] = "assets/game/%s%s.txt" % (pc_dungeon.FLOOR_DIR, name)
+    pc_media.trim(env, names, os.path.basename(out_path))
+    _rename_cab(env, pc_media.cab(os.path.basename(out_path)))
+    with open(out_path, "wb") as f:
+        f.write(env.file.save(packer="original"))
+    with open(out_path, "rb") as f:
+        if dungeon_floors.read_bundle(f.read()) != texts:
+            raise ValueError("读回来的楼层不对")
+
+
 def register(src, dst, entries, now):
     """holder 里登记新包：entries = {包: ([资源路径], 大小 KB)}。先去掉上一次登记的。"""
     import UnityPy
@@ -232,6 +253,12 @@ def build(a):
     rows = new_rows(pc, mobile, schema, story)
     for name, new in pc_events.new_rows(pc, mobile, {i: story[i] for i in moved.values()}).items():
         rows[name] = rows.get(name, []) + [convert(r, schema[name]) for r in new]
+    floors, new = pc_dungeon.build(*pc_dungeon.read(a.pc, {f for pair in pc_dungeon.PLACES.values() for f in pair}), pc)
+    blocked = {name: uids for name, text in floors.items() if (uids := dungeon_floors.cut_off(dungeon_floors.parse(text)))}
+    if blocked:
+        raise SystemExit("这些楼层有走不到的敌人或出口：%s" % blocked)
+    for name, more in new.items():
+        rows[name] = rows.get(name, []) + [convert(r, schema[name]) for r in more]
     lost = missing(pc, mobile, story, rows)
     if lost:
         raise SystemExit("手游缺这些行：%s" % lost)
@@ -260,7 +287,9 @@ def build(a):
     with open(os.path.join(a.out, "server", "avg_link.json"), "w", encoding="utf-8") as f:
         json.dump([played[i] for i in sorted(played)], f, separators=(",", ":"))
 
-    entries = {AVG_KEY: ["%s%d/%d.asset" % (AVG_DIR, i, i) for i in story]}
+    floor_bundle(dungeon_floors.obb_bundle(a.obb), os.path.join(a.out, pc_dungeon.FLOOR_KEY), floors)
+
+    entries = {AVG_KEY: ["%s%d/%d.asset" % (AVG_DIR, i, i) for i in story], pc_dungeon.FLOOR_KEY: ["%s%s.txt" % (pc_dungeon.FLOOR_DIR, name) for name in sorted(floors)]}
     roles = {**mobile["avg_role_jp"], **{r["_id"]: r for r in rows["avg_role_jp"]}}
     images, songs, busts = art(story, {t: {**mobile[t], **{r["_id"]: r for r in rows[t]}} for t in ("background", "bgm", "sprite", "avg_role_jp")}, holder_paths(a.holder))
     busts = sorted({*busts, *pc_media.richer_busts(a.pc, a.obb, a.cache, {k: v for k, v in tiles(story, roles, mobile["avg_face"]).items() if k not in busts})})

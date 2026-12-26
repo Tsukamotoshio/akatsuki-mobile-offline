@@ -139,3 +139,11 @@ def test_flop_gift_from_the_result_row_is_given_and_shown(monkeypatch):
     ints, strs = out[-2].s32[1], out[-2].strs[0]
     assert ints[4] == 1 and json.loads(strs[2]) == {"currency": {"32": 4}, "item": {}, "role": {}}
     assert CUR.get(s, 32) == 4 and json.loads(strs[1])["91"]["32"] == 4
+
+
+def test_clear_items_are_given_and_listed(monkeypatch):
+    monkeypatch.setattr(DR, "rules", lambda path=None: {**RULES, "clear": {"101": {"30002": [4, 4]}}})
+    s = state()
+    out = clear_run(s, Fights())
+    shown = next(o.strs[0][1] for o in out if o.s32 and o.s32[0] == (259,))
+    assert json.loads(shown)["92"] == {"30002": 4} and [r["a"] for r in s["items"].values()] == [4]

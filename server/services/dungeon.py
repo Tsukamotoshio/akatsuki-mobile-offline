@@ -83,6 +83,11 @@ def floors(path=None):
     return _cache[path]
 
 
+def known(design, data, run):
+    """这一局的难度和楼层现在的数据里还有没有（PC 版移来的副本可能换成了没装的数据）。"""
+    return design.row("dgn_section_info", run["section"]) is not None and run["floors"][run["floor"]] in data["floors"]
+
+
 def listed_row(design, instance, day):
     """这个实例今天在活动列表里的那一行（services/event_dungeon.listed）；不在列表里是 None。"""
     return next((row for row in ED.listed(design, day) if row["_instanceId"] == instance), None)
@@ -219,7 +224,22 @@ def interaction(data, run, uid, kind):
         return "clear"
     if how in ONCE and opened_key(run, uid) in (run.get("opened") or ()):
         return "broken" if how == "break" else "ignore"
-    return how
+    return "ignore" if how == "open" and uid in sealed(data, run) else how
+
+
+def here(data, run):
+    """这一层楼层文本里的交互物。"""
+    return (data["floors"].get(run["floors"][run["floor"]]) or {}).get("interacts", ())
+
+
+def sealed(data, run):
+    """这一层的封门 [uid]：参数「触发器 & 循环 & 能不能点 & 一开始就开着」后两项都是 0 的门，敌人清完才开。"""
+    return [uid for uid, kind, _, _, params in here(data, run) if kind == GATE and params[2:4] == ["0", "0"]]
+
+
+def swept(data, run, done):
+    """这一层的敌人都打完了。done：打掉的敌人 uid（字符串）。"""
+    return all(str(uid) in done for uid, kind, *_ in here(data, run) if kind == MOB)
 
 
 def opened_key(run, uid):

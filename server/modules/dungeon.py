@@ -24,6 +24,8 @@ from ..services import dungeon_battle as DB
 from ..services import dungeon_heal as DH
 from ..services import dungeon_loot as DL
 from ..services import dungeon_result as DR
+from ..services import battle_reward as RW
+from ..services.gifts import give
 from ..services.rewards import Rewards
 from ..services import energy as EN
 from ..services import level as LV
@@ -81,6 +83,14 @@ def remove_mob(ctx, uid):
     ctx.send(C_DUNGEON, s32=[[REMOVE_INTERACT], []], strs=[["[[%s,%d,1,0]]" % (uid, DG.MOB)]])
 
 
+def open_sealed(ctx):
+    """敌人清完、已经记成开了的封门，在客户端上打开。"""
+    run = ctx.state(DG.RUN)
+    for uid in DG.sealed(DG.floors(), run) if run else ():
+        if DG.opened_key(run, uid) in (run.get("opened") or ()):
+            ctx.send(C_DUNGEON, s32=[[REPLY_INTERACT], DG.interact_reply(uid, DG.GATE, True)], strs=[[]])
+
+
 def open_battle(ctx, uid, spec, run):
     """碰到敌人。不开、返回 False 的：开场出错；正在打；这只怪这一层已经打死了（客户端抹掉它之前偶尔再发一次交互），补推一次抹掉。"""
     if ctx.state(BF.IN):
@@ -97,12 +107,30 @@ def battle_over(ctx, booked, battle, how, reward):
         ctx.put(KO, 1)
     if booked["source"] == "dungeon" and how == BF.WON:
         done, floor = ctx.state(DONE) or {}, run["floors"][run["floor"]]                  # 按楼层分开：uid 只在一层里不重复
-        ctx.put(DONE, {**done, floor: [*done.get(floor, ()), str(booked["mob"])]})
+        done = {**done, floor: [*done.get(floor, ()), str(booked["mob"])]}
+        ctx.put(DONE, done)
+        if DG.swept(DG.floors(), run, done[floor]):
+            work = ctx.work((DG.RUN,))
+            for uid in DG.sealed(DG.floors(), run):
+                DG.mark_opened(work, uid)
+            ctx.put_work(work)
+        ctx.attempt("地城战斗的掉落", drop, ctx, booked, reward)                             # 出错也不连累打倒记录和封门
+
+
+def drop(ctx, booked, reward):
+    items = DB.drops(booked, DB.rules(), _rng)
+    if not items:
+        return
+    give(ctx, {"items": items}, in_dungeon=True)
+    work = ctx.work((DG.RUN,))
+    DG.add_loot(work, {"currency": {}, "items": items})
+    ctx.put_work(work)
+    RW.show(reward, {"items": items, "currency": {}})                                        # 放最后：前面出错的话什么都没给
 
 
 def battle_closed(ctx, booked, result):
     if booked["source"] == "dungeon" and result["how"] == BF.WON:
-        ctx.after(BF.BACK, lambda later: remove_mob(later, booked["mob"]))
+        ctx.after(BF.BACK, lambda later: (remove_mob(later, booked["mob"]), open_sealed(later)))
 
 
 def subscribe(events):
@@ -142,7 +170,7 @@ def register(router, rng=None):
     def reconnect(ctx, rpc):
         """登录后选了继续（0）或放弃（1）。继续：重连进本 256，楼层还原好客户端发 GAME_START。放弃：这一局不算，改检查点让客户端去街区。"""
         run = ctx.state(DG.RUN)
-        if not RS.in_dungeon(run) or _ints(rpc)[:1] == [1]:
+        if not RS.in_dungeon(run) or _ints(rpc)[:1] == [1] or not DG.known(ctx.design, DG.floors(), run):
             log.info("地城重连：不续，回街区")
             BR.give_up(ctx)
             leave(ctx)
@@ -339,6 +367,7 @@ def register(router, rng=None):
         gift_ids = DR.gift_ids(ctx.design.row("dgn_result", section_row.get("_resultId") or 0))
         gift = DR.add({}, *[rewards.resolve(g, force=1) or {} for g in gift_ids])
         bonus = (configured["first_s"].get("currency") or {}) if first_s else {}
+        gained = DR.clear_items(configured, section, rng)
         updates = []
 
         def grant(amounts):
@@ -355,17 +384,19 @@ def register(router, rng=None):
         given = DR.add(DR.add({}, {"currency": gift_given}), {"currency": grant(bonus)})["currency"]
         work[DG.RUN] = dict(run, cleared=True)
         ctx.put_work(work)
-        loot = DR.add(looted(ctx, run), {"currency": given})
+        loot = DR.add(looted(ctx, run), {"currency": given, "items": gained})
         exp = int(section_row.get("_expValue") or 0)
         bc = int(loot["currency"].get(str(CUR.BC), 0))
         ints, strs = DR.reply(section_row, section, letter, DR.result_data(counts, ko, loot), exp, bc,
                               DR.gift_json({"currency": gift_given}) if gift_ids else "")
-        log.info("通关：section %s 评价 %s（敌人 %s、宝箱 %s、战斗不能 %s）首次 S %s，翻牌 %s，货币 %s，分队经验 %s", section, letter,
-                 counts["mobs"], counts["chests"], ko, first_s, gift_ids, given, exp)
+        log.info("通关：section %s 评价 %s（敌人 %s、宝箱 %s、战斗不能 %s）首次 S %s，翻牌 %s，货币 %s，物品 %s，分队经验 %s", section, letter,
+                 counts["mobs"], counts["chests"], ko, first_s, gift_ids, given, gained, exp)
         ctx.send(C_DUNGEON, s32=[[REPLY_INTERACT], DG.interact_reply(uid, kind, True)], strs=[[]])
         for update in updates:
             index, u32, s32, ustrs = CUR.update_rpc(update)
             ctx.send(index, u32=u32, s32=s32, strs=ustrs)
+        if gained:
+            give(ctx, {"items": gained})
         ctx.send(C_DUNGEON, s32=[[REPLY_REWARD], ints], strs=[strs])
         # 选关列表客户端有缓存就不再请求（InstanceListHolder.HasList），通关过、最好评价要主动推一次新的，覆盖缓存
         ctx.send(C_DUNGEON, s32=[[REPLY_LIST], [run["instance"]]],

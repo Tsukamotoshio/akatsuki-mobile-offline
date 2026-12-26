@@ -1,7 +1,8 @@
 """开战时的敌人编成：地城里碰到地图上的敌人（6c），训练活动的关卡（stage_battles.json）和剧情（story_battles.json，键是触发器）（W4c）。纯函数。
 
 编成按数据定，不写在代码里：
-  - rules/dungeon_battles.json（入库，按攻略 wiki 配）：{"groups": {mob_group: {"enemies": [[角色, 只数], …], "lv": 等级}}}；
+  - rules/dungeon_battles.json（入库，按攻略 wiki 配）：{"groups": {mob_group: {"enemies": [[角色, 只数], …], "lv": 等级, "drops": [物品, …]}}}；
+    drops（可以没有）：打倒一个敌人掉其中一件，机会一样（drops()）；
   - 没配的组用 data/dungeon_floors.json 的 groups（design/dungeon_floors.py 生成：同战斗模型 HP 最低的角色 × 1，Lv1，自定的占位）。
 输出是一场战斗的 spec（services/battle_flow.begin）：
   {"roles", "uids"（第一只用地图上那只怪的 uid，其余加后缀）, "group", "lv",
@@ -35,6 +36,15 @@ def lineup(group, configured, placeholders):
         return [int(role) for role, n in entry["enemies"] for _ in range(int(n))], int(entry.get("lv") or 1)
     role = placeholders.get(str(group))
     return ([int(role)], 1) if role else ([], 0)
+
+
+def drops(booked, configured, rng):
+    """打赢这一场掉的物品 {物品: 数}。booked：开战的 spec（whole 合起来的）。"""
+    out, pool = {}, (configured.get(str(booked["group"])) or {}).get("drops")
+    for _ in booked["roles"] if pool else ():
+        item = rng.choice(pool)
+        out[item] = out.get(item, 0) + 1
+    return out
 
 
 def waves(design, group, uid, configured, placeholders, scene):

@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from server.core.clock import FixedClock                          # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
-from server.ids import C_BACKPACK, C_DUNGEON, C_ENERGY, S_DUNGEON              # noqa: E402
+from server.ids import C_BACKPACK, C_DUNGEON, C_ENERGY, C_GENERAL, S_DUNGEON              # noqa: E402
 from server.modules import dungeon as N                            # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import dungeon as DG                          # noqa: E402
@@ -235,6 +235,30 @@ def test_interaction_follows_the_kind_table_and_the_floor_data():
     assert DG.interaction(FLOORS, None, 10100226, DG.MOB) == "ignore"
     assert DG.interaction(FLOORS, dict(run, floor=1), 10400195, DG.ENTRANCE) == "clear"         # 最后一层的出口是通关
     assert DG.interaction(FLOORS, dict(run, floor=1, cleared=True), 10400195, DG.ENTRANCE) == "ignore"   # 通关之后什么都不处理
+
+
+def test_a_sealed_gate_opens_when_the_floor_is_swept(monkeypatch):
+    mob = lambda uid: [uid, 1, 501, "empty", []]
+    data = {"sections": {}, "floors": {"f": {"born": 0, "interacts": [mob(1), mob(2), [3, 3, 0, "obj018_01", ["0", "0", "0", "0"]], [4, 3, 0, "obj018_01", ["0", "0", "1", "0"]]]}}}
+    monkeypatch.setattr(DG, "floors", lambda path=None: data)
+    s, sent, later = {"dungeon_run": {"section": 101, "floors": ["f"], "floor": 0}}, [], []
+    assert (DG.interaction(data, s["dungeon_run"], 3, DG.GATE), DG.interaction(data, s["dungeon_run"], 4, DG.GATE)) == ("ignore", "open")
+
+    class Ctx:
+        state, put, put_work = staticmethod(s.get), staticmethod(s.__setitem__), staticmethod(s.update)
+        work = staticmethod(lambda keys: {key: s.get(key) for key in keys})
+        after = staticmethod(lambda seconds, fn: later.append(fn))
+        attempt = staticmethod(lambda what, fn, *args: fn(*args))
+        send = staticmethod(lambda index, s32, strs: sent.append(s32))
+
+    def beat(uid):
+        sent.clear()
+        N.battle_over(Ctx, {"source": "dungeon", "mob": uid, "group": 501, "roles": []}, {}, "won", {})
+        N.battle_closed(Ctx, {"source": "dungeon", "mob": uid}, {"how": "won"})
+        later.pop()(Ctx)
+        return [args for (cmd, *_), args in sent if cmd == 258]
+    assert beat(1) == [] and not s["dungeon_run"].get("opened")
+    assert beat(2) == [[3, 3, 0, 1]] and s["dungeon_run"]["opened"] == ["0:3"]                 # 重连时按 opened 还原
 
 
 def test_routes_mob_battle_next_floor_and_leaving():
@@ -498,3 +522,47 @@ def test_healing_between_battles_uses_what_the_last_battle_left(monkeypatch):
     assert reply.s32 == ((272,), ()) and json.loads(reply.strs[0][0])[0] == {"ep": 30} and s[BS.CONDITION]["b"] == {"1": 1000}
     s["dungeon_run"] = None
     assert router.dispatch(Ctx(FixedClock(NOW), s, design=D), ask)[0].strs == (("[]",),)
+
+
+def test_each_beaten_enemy_drops_one_item_of_the_group():
+    rules = {"501": {"enemies": [[100108, 4]], "lv": 5, "drops": [30002, 30005]}}
+    got = DB.drops({"group": 501, "roles": [100108] * 4}, rules, random.Random(3))
+    assert sum(got.values()) == 4 and set(got) <= {30002, 30005}
+    assert DB.drops({"group": 503, "roles": [100108]}, rules, random.Random(3)) == DB.drops({"group": 501, "roles": [1]}, RULES, random.Random(3)) == {}
+
+
+def test_a_won_battle_puts_the_drops_in_the_bag_and_on_the_result_screen(monkeypatch):
+    monkeypatch.setattr(DB, "rules", lambda path=None: {"501": {"enemies": [[100108, 3]], "lv": 5, "drops": [30002]}})
+    s, reward = state(), {"items": {}, "sepiths": {}}
+    call(s, 0, (101, 101))
+    booked = {"source": "dungeon", "mob": 10100226, "group": 501, "roles": [100108] * 3}
+    ctx = Ctx(FixedClock(NOW), s, design=D)
+    N.battle_over(ctx, booked, {}, "lost", reward)
+    assert reward["items"] == {}
+    N.battle_over(ctx, booked, {}, "won", reward)
+    ctx.commit()
+    assert reward["items"] == {"30002": 3} and [(r["a"], r["bp"]) for r in s["items"].values()] == [(3, B.DUNGEON)] and s["dungeon_run"]["loot"]["items"] == {"30002": 3}
+
+
+def test_failing_drops_keep_the_beaten_enemy_and_give_nothing(monkeypatch):
+    monkeypatch.setattr(DB, "rules", lambda path=None: {"501": {"enemies": [[100108, 1]], "lv": 5, "drops": [30002]}})
+    monkeypatch.setattr(DG, "add_loot", lambda work, given: 1 / 0)
+    s, reward = state(), {"items": {}, "sepiths": {}}
+    call(s, 0, (101, 101))
+    ctx = Ctx(FixedClock(NOW), s, design=D)
+    N.battle_over(ctx, {"source": "dungeon", "mob": 10100226, "group": 501, "roles": [100108]}, {}, "won", reward)
+    ctx.commit()
+    assert s[N.DONE] == {"20001_00000": ["10100226"]} and not s.get("items") and reward["items"] == {}
+
+
+def test_a_run_whose_data_is_gone_is_given_up_on_reconnect():
+    s = state()
+    call(s, 0, (101, 101))
+    s["dungeon_run"] = {**s["dungeon_run"], "section": 3604}
+    [back] = call(s, 20, (0,))
+    assert back.index == C_GENERAL and not s["dungeon_run"]
+
+
+def test_anchors_can_be_left_empty(monkeypatch):
+    monkeypatch.setattr(DL, "rules", lambda path=None: {**CHESTS, "anchors": {"101": {"count": 0}}})
+    assert json.loads(call(state(), 0, (101, 101))[0].strs[0][0])["6"] == []

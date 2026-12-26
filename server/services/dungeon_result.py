@@ -104,6 +104,11 @@ def gift_ids(result_row):
     return [int(x) for x in str((result_row or {}).get("_giftString") or "").split(",") if x.strip()]
 
 
+def clear_items(configured, section, rng):
+    """通关给的物品 {物品: 数}（rules 的 clear，数量在最少和最多之间）。"""
+    return {int(i): rng.randint(lo, hi) for i, (lo, hi) in ((configured.get("clear") or {}).get(str(section)) or {}).items()}
+
+
 def gift_json(got):
     """翻牌礼盒的 GiftBoxResultInfo（三个键都要有）。"""
     return json.dumps({"currency": {str(k): v for k, v in (got.get("currency") or {}).items()},

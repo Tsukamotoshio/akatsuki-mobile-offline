@@ -71,7 +71,7 @@ def test_build_lists_sections_with_both_floors_and_each_floor_once():
 
 
 def test_every_section_maps_to_its_own_pair_except_the_shared_one():
-    events = {s: p for s, p in F.SECTIONS.items() if s > 1000}                     # 活动副本：除了共用的一对，各自一对
+    events = {s: p for s, p in F.SECTIONS.items() if 1000 < s < 2000}                   # 活动副本：除了共用的一对，各自一对
     pairs = list(events.values())
     assert len(events) == 42 and len(set(pairs)) == 41 and F.SECTIONS[1020] == F.SECTIONS[1024]
     floors = [f for p in set(pairs) for f in p]
@@ -81,3 +81,10 @@ def test_every_section_maps_to_its_own_pair_except_the_shared_one():
     assert F.SECTIONS[1001] == (30001, 30002) and F.SECTIONS[1004] == (30007, 30008) and F.SECTIONS[1005] == (30009, 30010)
     assert F.SECTIONS[1007] == (30013, 30014) and F.SECTIONS[1008] == (30015, 30016) and F.SECTIONS[1012] == (30031, 30032)
     assert F.SECTIONS[1013] == (30034, 30033) and F.SECTIONS[1020] == (30047, 30048) and F.SECTIONS[1042] == (30205, 30206)
+
+
+def test_a_floor_cut_in_two_names_what_cannot_be_reached():
+    row = lambda broken: "RNode=0\n" + "\n".join("$C%d_0=%d,%s" % (x, x not in broken, {0: "1:0:e:5:0:", 2: "2:0:g:3:0:", 4: "3:7:e:1:0:", 6: "4:0:o:4:0:"}.get(x, "")) for x in range(7))
+    assert F.cut_off(F.parse(row({2}))) == []                                        # 门挡着的能过
+    assert F.cut_off(F.parse(row({1}))) == [3, 4] and F.cut_off(F.parse(row({3, 4, 5}))) == [3, 4]
+    assert F.cut_off(F.parse(row({5, 6}))) == [4] and F.cut_off(F.parse(row({6}))) == []

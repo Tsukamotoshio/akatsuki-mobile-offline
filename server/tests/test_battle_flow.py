@@ -138,7 +138,7 @@ def test_a_story_battle_needs_a_lineup(monkeypatch, opened):
 
 # ---- 分出胜负、点完结算 ----
 def test_a_dungeon_win_keeps_the_condition_and_removes_the_enemy(shells):
-    world = World((dungeon, quest), **RUN, in_battle=True, battle_mobs={"source": "dungeon", "mob": 5, "roles": [3, 3], "trigger_id": 0})
+    world = World((dungeon, quest), **RUN, in_battle=True, battle_mobs={"source": "dungeon", "mob": 5, "group": 1, "roles": [3, 3], "trigger_id": 0})
     won, reward, _ = world(BF.over, fight(ko=True))
     assert won == "true" and json.loads(reward)["sepiths"] == {"32": 1} and shells.told == [("killed", {3: 2})]
     assert world.state[BF.CONDITION] == {"u0": {"1": 30, "3": 5, "5": 70}, "u1": {"1": 1, "3": 5, "5": 70}, "u9": {"1": 9, "3": 5, "5": 70}}
