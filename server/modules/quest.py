@@ -115,8 +115,6 @@ def register(router):
         book = ctx.state("quests", {})
         if len(marked := Q.marked(book)) > len(book):
             ctx.put("quests", marked)
-        for qid, start, end in Q.date_overrides(ctx.design, ctx.state("quests", {})):
-            ctx.send(C_QUEST, u32=[[Q.DATE], [qid, 9, 0]], strs=[[start, end]])
         ctx.send_segment(C_QUEST, M.down["Sync"], json.dumps(Q.sync_data({"quests": ctx.state("quests", {})}), separators=(",", ":")))
         ctx.defer(lambda: CT.sync_rpcs(ctx))
 

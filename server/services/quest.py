@@ -26,12 +26,9 @@ from . import trigger as TR
 NONE, UNSTARTABLE, STARTABLE, PENDING, COMPLETED, FAILED = TR.NONE, TR.UNSTARTABLE, TR.STARTABLE, TR.PENDING, TR.COMPLETED, TR.FAILED
 START, COMPLETE, ABORT, RESET, START_STEP, COMPLETE_STEP = 513, 514, 516, 517, 528, 530
 START_ERROR, COMPLETE_ERROR, ABORT_ERROR = 16, 17, 18
-DATE = 544
 SAVE_KEYS = ("quests",)
 MAIN, SIDE, DAILY = BOARD = 1, 2, 16           # QuestType：任务面板上列的主线、支线、每日
 DAY = 24 * 60                                  # quest._dateCycle 的单位是分钟
-# アフターストーリー / 未来（活动书）的 8 个任务：表里的期限早就过了，改成一直开着，主线最终话完成后才开（2026-10-18 用户定）
-EXTRA, EXTRA_START, EXTRA_END, EXTRA_AFTER = range(48081, 48089), "202610180600", "205010180600", 932
 EVENT_STEPS = {(657, 4)}                     # 表里没有检查触发器、剧情里却有战斗的步骤：等这场战斗打赢
 
 MARKERS = (42999,)                           # 没有名字、没有触发器会完成的标记，原版由服务器在活动期打上：42999 开大乱闘各章
@@ -48,22 +45,12 @@ def _stamp(text, tz):
     return datetime.strptime(text, "%Y%m%d%H%M").replace(tzinfo=timezone(timedelta(hours=tz))).timestamp()
 
 
-def date_overrides(design, quests):
-    """和表里不一样的期限：[(任务, 开始, 结束)]。"""
-    if (quests.get(str(EXTRA_AFTER)) or {}).get("status") != COMPLETED:
-        return []
-    return [(q, EXTRA_START, EXTRA_END) for q in EXTRA if design.row("quest", q)]
-
-
 def closed(design, s, qid, now):
     """任务有期限且现在不在期限内（和客户端 QuestUtil.GetStatusWithoutTriggerCheck 一样）。"""
     row = design.row("quest", qid)
     if not row or not row["_expirable"]:
         return False
-    start, end = row["_dateStart"], row["_dateEnd"]
-    if int(qid) in EXTRA:
-        start, end = next(((a, b) for q, a, b in date_overrides(design, s.get("quests") or {}) if q == int(qid)), (start, end))
-    return not _stamp(start, row["_dateTimeZone"]) <= now <= _stamp(end, row["_dateTimeZone"])
+    return not _stamp(row["_dateStart"], row["_dateTimeZone"]) <= now <= _stamp(row["_dateEnd"], row["_dateTimeZone"])
 
 
 def get(s, qid):

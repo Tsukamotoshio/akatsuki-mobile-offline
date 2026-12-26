@@ -1,6 +1,8 @@
-"""PC 版的剧情图（背景、插图）和曲子 → 手游格式的包，给 pc_story.py 用。
+"""PC 版的剧情图（背景、插图）、角色立绘和曲子 → 手游格式的包，给 pc_story.py 用。
 
 图：手游的 single_atlases 包里一张图一个预制件（图集脚本 + 材质 + 贴图）。拿手游的一个包当模板，换掉名字、贴图和图块位置，多余的删掉。
+立绘：两边都是一张图集加半身、头像两个预制件（各带一个表情子节点），图块坐标一样。手游的图集补成正方形、颜色不预乘，透明度另存一张贴图。
+  拿手游的一套当模板，换掉名字、贴图、图块和各节点的位置大小，一个角色一个包。
 曲子：两边都是 Vorbis，PC 是 ogg 文件，手游是 FSB5。只换封装、不重新编码：FSB5 不存码表，只存码表的 crc32，由 FMOD 从内置的表里找；
   码表不在 FMOD 表里的曲子放不出来，所以做完用 FMOD 解码一遍，和 ogg 直接解码的长度对上才算数。
 """
@@ -16,8 +18,13 @@ from design.gacha_covers import _rename_cab
 IMAGE_KEY = "ngui/atlases/nguiatlases_single_atlases_pc.unity3d"
 IMAGE_DIR = "ngui/atlases/single_atlases/"
 MUSIC_KEY = "audio/bgm/audiobgm_pc_"
+BUST_KEY = "ngui/atlases/nguiatlases_character_bust_pc_"
+BUST_DIR = "ngui/atlases/character_bust/"
+SAME = 8                                                                   # 人像平均差这么多以内算同一张
+BUST_PARTS = ("avg", "half", "head")                                        # 图集、半身、头像
 IMAGE_TEMPLATE = "assets/ngui/atlases/nguiatlases_single_atlases_4_"
 MUSIC_TEMPLATE = "assets/audio/bgm/audiobgm_ed6323_"
+BUST_TEMPLATE, BUST_MODEL = "assets/ngui/atlases/nguiatlases_character_bust_oc001_", "oc001_01"
 
 
 def cab(name):
@@ -132,6 +139,118 @@ def image_bundle(template, out_path, images):
         raise ValueError("读回来的图不对：%s" % got)
 
 
+def bust_nodes(env, folder):
+    """一套立绘的各个节点：{"avg" / "half" / "head" / "half face" / "head face": {"GameObject" / "Transform" / "MonoBehaviour": 对象}}"""
+    by_id = {o.path_id: o for o in env.objects}
+
+    def node(o):
+        return {"GameObject": o, **{by_id[i].type.name: by_id[i] for i in pointers([c["component"] if isinstance(c, dict) else c[1] for c in o.read_typetree()["m_Component"]])}}
+    roots = {o.read_typetree()["m_Name"]: o for o in env.objects if o.type.name == "GameObject"}
+    out = {}
+    for part in BUST_PARTS:
+        out[part] = node(roots["%s_%s" % (folder, part)])
+        for child in out[part]["Transform"].read_typetree()["m_Children"]:
+            out[part + " face"] = node(by_id[by_id[child["m_PathID"]].read_typetree()["m_GameObject"]["m_PathID"]])
+    return out, by_id
+
+
+def plain(image):
+    """颜色预乘过透明度的图 → 普通的 RGBA。"""
+    from PIL import Image
+    return Image.frombytes("RGBa", image.size, image.tobytes()).convert("RGBA")
+
+
+def square(image):
+    """PC 的图集 → 手游的两张：补成正方形、还原预乘的颜色、透明处铺上旁边的颜色（缩放时边缘不发黑）；透明度单独一张。"""
+    from PIL import Image, ImageFilter
+    side = max(image.size)
+    full = Image.new("RGBA", (side, side))
+    full.paste(image, (0, 0))
+    out, alpha = plain(full), full.getchannel("A")
+    for radius in (2, 8):
+        out = Image.composite(out, plain(full.filter(ImageFilter.GaussianBlur(radius))), out.getchannel("A").point(lambda v: 255 if v else 0))
+    out.putalpha(alpha)
+    return out, Image.merge("RGBA", (alpha,) * 4)
+
+
+def bust_atlas(env, folder):
+    return bust_nodes(env, folder)[0]["avg"]["MonoBehaviour"].read_typetree()
+
+
+def bust_half(env, folder):
+    """半身图。"""
+    atlas, by_id = bust_atlas(env, folder), {o.path_id: o for o in env.objects}
+    half = next(s for s in atlas["mSprites"] if s["name"] == folder + "_half")
+    slots = dict((k if isinstance(k, str) else k["name"], v) for k, v in by_id[atlas["material"]["m_PathID"]].read_typetree()["m_SavedProperties"]["m_TexEnvs"])
+    image = by_id[slots["_MainTex"]["m_Texture"]["m_PathID"]].read().image.convert("RGBA")
+    if "_AlphaTex" not in slots:
+        image = plain(image)
+    return image.crop((half["x"], half["y"], half["x"] + half["width"], half["y"] + half["height"]))
+
+
+def same_picture(a, b):
+    """不透明的部分平均差多少（0–255）：两边压缩方式不同，同一张图也差几个数。"""
+    from PIL import Image, ImageChops, ImageStat
+    if a.size != b.size:
+        return False
+    one, two = (Image.composite(i.convert("RGB"), Image.new("RGB", i.size), b.getchannel("A").point(lambda v: 255 if v > 250 else 0)) for i in (a, b))
+    return max(ImageStat.Stat(ImageChops.difference(one, two)).mean) < SAME
+
+
+def richer_busts(pc, obb, cache, used):
+    """used = {立绘目录: 要用的表情图块}。手游的图集缺、PC 的有，并且人像是同一张的目录。"""
+    import UnityPy
+    out = []
+    for folder, names in sorted(used.items()):
+        who = folder.split("_")[0]
+        path = os.path.join(pc, "ngui", "atlases", "nguiatlases_character_bust_%s.unity3d" % who)
+        ours = UnityPy.load(newest(obb, cache, "assets/ngui/atlases/nguiatlases_character_bust_%s_" % who))
+        mine = {s["name"] for s in bust_atlas(ours, folder)["mSprites"]}
+        if names - mine and os.path.exists(path):
+            theirs = UnityPy.load(path)
+            more = {s["name"] for s in bust_atlas(theirs, folder)["mSprites"]}
+            if names & more - mine and mine <= more and same_picture(bust_half(theirs, folder), bust_half(ours, folder)):
+                out.append(folder)
+    return out
+
+
+def bust_bundle(template, out_path, folder, source):
+    """source = PC 的立绘包。"""
+    import UnityPy
+    env, pc = UnityPy.load(template), UnityPy.load(source)
+    new, old = bust_nodes(env, BUST_MODEL), bust_nodes(pc, folder)
+    if set(new[0]) != set(old[0]):
+        raise ValueError("%s 的立绘节点和手游的不一样：%s" % (folder, sorted(old[0])))
+    keep = {}
+    for part, node in new[0].items():
+        for kind, o in node.items():
+            mine, theirs = o.read_typetree(), old[0][part][kind].read_typetree()
+            links = [k for k, v in mine.items() if any(pointers({k: v})) or k in ("m_Component", "m_Script", "m_Children")]
+            mine.update({k: v for k, v in theirs.items() if k in mine and k not in links and not (isinstance(v, dict) and "m_PathID" in v)})
+            if "mSprites" in mine:
+                mine["mSprites"] = [{k: s[k] for k in mine["mSprites"][0]} for s in theirs["mSprites"]]
+            o.save_typetree(mine)
+        if " " not in part:
+            keep[node["GameObject"].path_id] = "assets/game/%s%s/%s_%s.prefab" % (BUST_DIR, folder, folder, part)
+    name = "%s_avg" % folder
+    material = new[1][new[0]["avg"]["MonoBehaviour"].read_typetree()["material"]["m_PathID"]]
+    look = material.read_typetree()
+    look["m_Name"] = name
+    material.save_typetree(look)
+    image = next(o for o in pc.objects if o.type.name == "Texture2D" and o.peek_name() == name).read().image.convert("RGBA")
+    textures = dict(look["m_SavedProperties"]["m_TexEnvs"])
+    for slot, title, picture in zip(("_MainTex", "_AlphaTex"), (name, name + "_alpha"), square(image)):
+        tex = new[1][textures[slot]["m_Texture"]["m_PathID"]].read()
+        tex.m_Name = title
+        tex.set_image(picture)
+        tex.save()
+    trim(env, keep, os.path.basename(out_path))
+    _rename_cab(env, cab(os.path.basename(out_path)))
+    with open(out_path, "wb") as f:
+        f.write(env.file.save(packer="original"))
+    bust_nodes(UnityPy.load(out_path), folder)
+
+
 def ogg_packets(data):
     """ogg → (各个包, 总采样数)"""
     packets, part, at, samples = [], b"", 0, 0
@@ -213,14 +332,20 @@ def pc_song(folder, name):
     return bytes(next(o for o in UnityPy.load(path).objects if o.type.name == "AudioClip").read().m_AudioData)
 
 
-def build(pc, obb, cache, out, images, songs):
-    """images = 图名，songs = 曲名（不带扩展名）。返回 {包: [资源路径]}。"""
+def build(pc, obb, cache, out, images, songs, busts):
+    """images = 图名，songs = 曲名（不带扩展名），busts = 立绘的目录名。返回 {包: [资源路径]}。"""
     entries = {}
     if images:
         path = os.path.join(out, IMAGE_KEY)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         image_bundle(newest(obb, cache, IMAGE_TEMPLATE), path, pc_images(pc, images))
         entries[IMAGE_KEY] = [IMAGE_DIR + n + ".prefab" for n in images]
+    for name in busts:
+        key = "%s%s.unity3d" % (BUST_KEY, name)
+        path = os.path.join(out, key)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        bust_bundle(newest(obb, cache, BUST_TEMPLATE), path, name, os.path.join(pc, "ngui", "atlases", "nguiatlases_character_bust_%s.unity3d" % name.split("_")[0]))
+        entries[key] = ["%s%s/%s_%s.prefab" % (BUST_DIR, name, name, part) for part in BUST_PARTS]
     for name in songs:
         key = "%s%s.unity3d" % (MUSIC_KEY, name)
         path = os.path.join(out, key)

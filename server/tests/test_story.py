@@ -275,14 +275,12 @@ def test_routes_reply_first_and_refuse_with_the_client_codes(monkeypatch):
     assert call({**s, "story_battle_clearing": 13}, S_EXPLORATION, 32, 1001) == [(C_EXPLORATION, [4], [0])]
 
 
-def test_after_story_quests_open_once_the_main_story_is_over():
+def test_a_quest_outside_its_dates_is_closed():
     class Rows:
         def row(self, name, qid):
-            return {"_expirable": True, "_dateStart": "202401010600", "_dateEnd": "202402010600", "_dateTimeZone": 9}
-    now = datetime(2026, 12, 23, tzinfo=timezone.utc).timestamp()
-    assert Q.closed(Rows(), {}, 48081, now)
-    s = {"quests": {"932": {"status": TR.COMPLETED}}}
-    assert not Q.closed(Rows(), s, 48081, now) and Q.closed(Rows(), s, 5, now) and len(Q.date_overrides(Rows(), s["quests"])) == 8
+            return {"_expirable": qid != 6, "_dateStart": "202401010600", "_dateEnd": "202402010600", "_dateTimeZone": 9}
+    now, then = (datetime(*day, tzinfo=timezone.utc).timestamp() for day in ((2026, 12, 23), (2024, 1, 15)))
+    assert Q.closed(Rows(), {}, 5, now) and not Q.closed(Rows(), {}, 5, then) and not Q.closed(Rows(), {}, 6, now)
 
 
 def test_the_rest_hears_when_a_quest_moved(monkeypatch):

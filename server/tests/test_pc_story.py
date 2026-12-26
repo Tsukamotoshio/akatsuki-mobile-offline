@@ -58,10 +58,14 @@ def test_reports_what_the_story_needs_and_nobody_has():
 
 
 def test_pictures_and_songs_the_client_already_has_are_left_alone():
-    tables = {"background": {1: {"_bgName": "Old"}, 2: {"_bgName": "new"}, 3: {"_bgName": "ours"}}, "bgm": {1: {"_bgmName": "ED1.ogg"}, 2: {"_bgmName": "song.ogg"}}, "sprite": {9: {"_sprite": "pic"}}}
+    tables = {"background": {1: {"_bgName": "Old"}, 2: {"_bgName": "new"}, 3: {"_bgName": "ours"}}, "bgm": {1: {"_bgmName": "ED1.ogg"}, 2: {"_bgmName": "song.ogg"}}, "sprite": {9: {"_sprite": "pic"}},
+              "avg_role_jp": {1: {"_folderName": "oc001_01"}, 2: {"_folderName": "oce04_01"}, 3: {"_folderName": ""}}}
     have = {M.IMAGE_DIR + "old.prefab": "ngui/x.unity3d", M.IMAGE_DIR + "ours.prefab": M.IMAGE_KEY, "audio/bgm/ed1.ogg": "audio/bgm/audiobgm_ED1.unity3d"}
     data = {1: story(1, 1, 9), 2: story(2, 2), 3: story(3, 1)}
-    assert P.art(data, tables, have) == (["new", "ours", "pic"], ["song"])
+    have[M.BUST_DIR + "oc001_01/oc001_01_avg.prefab"] = "ngui/atlases/x.unity3d"
+    for number, who in ((1, 1), (2, 2), (3, 3)):
+        data[number]["dialogueFrames"][0]["character"]["charID"] = who
+    assert P.art(data, tables, have) == (["new", "ours", "pic"], ["song"], ["oce04_01"])
     assert P.art(data, tables, {**have, "audio/bgm/song.ogg": M.MUSIC_KEY + "song.unity3d"})[1] == ["song"]
 
 
@@ -96,3 +100,33 @@ def test_ogg_becomes_fsb5_with_the_same_packets():
 def test_pointers_stay_in_the_same_file():
     tree = {"a": {"m_FileID": 0, "m_PathID": 5}, "b": [{"m_FileID": 1, "m_PathID": 6}, {"m_FileID": 0, "m_PathID": 0}], "c": [("x", {"m_FileID": 0, "m_PathID": -7})]}
     assert list(M.pointers(tree)) == [5, -7]
+
+
+def test_only_the_client_loses_the_dates_of_past_events():
+    new = [{"_id": 5, "_dateStart": "202303080600", "_dateEnd": "202303300600", "_closeType": 0, "_closeParam": 0}]
+    server, client = P.both_sides("training_event_JAPAN", [{"_id": 1}, {"_id": 5}], [{"_id": 2, "_dateEnd": ""}], new)
+    assert server == [{"_id": 1}, *new] and new[0]["_dateEnd"] == "202303300600"
+    assert [(r["_id"], r["_dateEnd"]) for r in client] == [(2, ""), (5, "")] and client[1]["_closeType"] == 1
+
+
+def test_an_atlas_becomes_a_square_picture_and_its_transparency():
+    Image = pytest.importorskip("PIL.Image")
+    atlas = Image.new("RGBA", (4, 8))
+    atlas.putpixel((0, 0), (100, 50, 0, 128))                                                                       # 颜色预乘过一半
+    picture, alpha = M.square(atlas)
+    assert picture.size == alpha.size == (8, 8) and picture.getpixel((0, 0)) == (199, 99, 0, 128)
+    assert alpha.getpixel((0, 0)) == (128,) * 4 and alpha.getpixel((7, 7)) == (0,) * 4
+    red, green, _, clear = picture.getpixel((1, 0))
+    assert clear == 0 and red > green > 0                                                                           # 透明处是旁边的颜色
+
+
+def test_a_stage_whose_story_ends_in_an_unknown_trigger_is_reported():
+    link = lambda t, *options: {"_trigger": t, "_optionTriggers": list(options)}
+    stages = [{"_id": i, "_action": avg} for i, avg in ((1, 10), (2, 11), (3, 12), (4, 13), (5, 0))]
+    assert P.dead_ends(stages, {10: link(0), 11: link(7), 12: link(0, 0, 8)}, {7}) == [3, 4]
+
+
+def test_faces_the_story_shows():
+    roles, faces = {1: {"_folderName": "oc001_01"}, 2: {"_folderName": ""}}, {4: {"_faceName": "04ser"}}
+    frame = lambda who, face: {"character": {"charID": who}, "expression": face}
+    assert P.tiles({1: {"dialogueFrames": [frame(1, 4), frame(1, 0), frame(2, 4), frame(0, 4)]}}, roles, faces) == {"oc001_01": {"oc001_01_04ser"}}
