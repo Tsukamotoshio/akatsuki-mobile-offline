@@ -41,7 +41,7 @@ def register(router, rng=None, rules=None):
 
     def route(name, when=fighting):
         def wrap(fn):
-            @router.route(S_BATTLE, M.up[name], when=when if name == "RolesHpRecord" else None)
+            @router.route(S_BATTLE, M.up[name])
             def handler(ctx, rpc):
                 if not when(ctx.session):                          # 重复的、迟到的
                     log.info("没有在打，不管 %s", name)

@@ -22,15 +22,12 @@ def command(rpc):
 class Router:
     def __init__(self):
         self._routes = {}
-        self._when = {}
 
-    def route(self, index, cmd, when=None):
-        """when(会话状态)：返回假时这条请求不归这个处理器，照没有路由的走。"""
+    def route(self, index, cmd):
         def register(fn):
             if (index, cmd) in self._routes:
                 raise ValueError("路由重复：%d/%d 已由 %s 处理" % (index, cmd, self._routes[index, cmd].__qualname__))
             self._routes[index, cmd] = fn
-            self._when[index, cmd] = when
             return fn
         return register
 
@@ -38,9 +35,8 @@ class Router:
         """已注册的 (模块哈希, 命令号)。"""
         return list(self._routes)
 
-    def handles(self, rpc, session=None):
-        key = (rpc.index, command(rpc))
-        return key in self._routes and (self._when[key] is None or self._when[key](session or {}))
+    def handles(self, rpc):
+        return (rpc.index, command(rpc)) in self._routes
 
     def dispatch(self, ctx, rpc):
         """处理一条 RPC，返回要发出的消息。三种结局：

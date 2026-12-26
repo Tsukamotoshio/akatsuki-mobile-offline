@@ -208,9 +208,6 @@ class World:
             begin(lambda *m: out.append(m), self.fight, BS.battle_input(self.fight))
             return out
         rpc = Rpc.make(S_BATTLE, u32=[[cmd]], s32=[ints], strs=[strs])
-        if not self.router.handles(rpc, self.session):
-            assert self.over and cmd == 115
-            return []
         before = {o: (u["pos"], u["attrs"][11]) for o, u in (self.fight or {"units": {}})["units"].items()}
         closed = lambda ctx: self.over and ctx.send(C_BATTLE, u32=[[209], []], s32=[[]], strs=[[]])
         with patch.multiple(BF, over=self._settle, closed=closed, force_quit=lambda ctx, battle: self.quit.append(battle)):
@@ -387,14 +384,12 @@ def test_battle_survives_the_save():
 
 
 def test_battle_messages_without_a_battle_are_ignored():
-    """晚到的、重复的都不管；只有 115 归旧实现记账。"""
+    """晚到的、重复的都不管。"""
     router = Router()
     module.register(router)
-    for cmd in (101, 105, 109, 110, 111):
+    for cmd in (101, 105, 109, 110, 111, 115):
         rpc = Rpc.make(S_BATTLE, u32=[[cmd]], s32=[[0]], strs=[[]])
-        assert router.handles(rpc, {}) and not router.dispatch(Ctx(None, {}, design=Design()), rpc)
-    record = Rpc.make(S_BATTLE, u32=[[115]], s32=[[]], strs=[["[]"]])
-    assert not router.handles(record, {}) and router.handles(record, {module.FIGHT: {"units": {}}})
+        assert router.handles(rpc) and not router.dispatch(Ctx(None, {}, design=Design()), rpc)
 
 
 def test_resume_leaves_fallen_enemies_out_and_fallen_allies_in(monkeypatch):

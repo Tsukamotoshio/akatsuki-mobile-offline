@@ -198,7 +198,7 @@ class Session:
         if mtype != MSG_RPC:
             log.info("消息 %d（排队之类）不用处理", mtype)
         for r in rpcs:
-            if self._router.handles(r, self.state):
+            if self._router.handles(r):
                 ctx = self._ctx()
                 self._send_rpcs(self._router.dispatch(ctx, r))
                 ctx.run_later()
