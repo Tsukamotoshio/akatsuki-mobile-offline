@@ -1,0 +1,246 @@
+"""PC 版独有的主线结局移到手游：主线 921–932（终章后半和 Epilogue）、支线 981–986。
+
+手游的表里本来就有这些任务的台词、中文、世界地图光点、发奖和 5 场战斗（触发器 60721–60725），缺的是：
+任务行、接取和推进的触发器、28 段剧情、回顾列表，以及剧情用到的几张图和一首曲子（图和曲子见 pc_media.py）。
+两个地名（「廃坑」）手游的文本表里没有，中文写在 PLACES 里。
+行从 PC 版的设计包里读，按手游的列写回；手游多出来的列填 0，两边都有的行（光点、发奖）用手游的。
+接取等级：PC 是 50，手游把终章后面的任务调成了 61，跟着手游。
+
+输出目录（照补丁服覆盖目录的结构）：design/ 改过的设计包、data/ 新的剧情包、ngui/atlases/ 图、audio/bgm/ 曲子、holder/ 登记；
+  server/*.json 是服务器读的表（覆盖 data/design 里的同名文件）。整套一起装才完整。
+用法：python tools/jp_mobile/design/pc_story.py --pc <PC 版 AssetBundles 目录> --obb <手游 OBB> [--cache <下载缓存目录>]
+        --bundles <现在在用的 design_bin_* 所在目录> --holder <现在在用的 assetbundleHolder.unity3d> --out <输出目录>
+  重跑结果一样：先去掉上一次加的行和登记。
+"""
+import argparse
+import glob
+import json
+import math
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from design import avg_link, export, pack, pc_media  # noqa: E402
+from design.gacha_covers import _rename_cab, drop_registered, holder_tree, next_version  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DATA = os.path.join(os.path.dirname(HERE), "data")
+QUESTS = (*range(921, 933), *range(981, 987))
+LEVEL = 61
+PLACES = {3908: "廢棄礦山", 8040: "廢棄礦山"}
+AVG_KEY, AVG_DIR = "data/data_avg_data_pc.unity3d", "data/avg/data/"
+# 手游表 ← PC 表：新行放在哪张表里（客户端把 _JAPAN 盖在基础表上读）
+TABLES = {"quest_JAPAN": "quest", "trigger_JAPAN": "trigger", "avg_replay": "avg_replay", "background": "background", "bgm": "bgm", "sprite": "sprite",
+          "text_jp": "text", "text_zh": "text"}
+
+
+def convert(row, fields, **change):
+    """PC 的行 → 手游的列；PC 没有的列填 0。"""
+    out = {}
+    for name, code, n in fields:
+        empty = "" if code == "s" else 0
+        value = row.get(name, [empty] * n if n else empty)
+        out[name] = [bool(v) for v in value] if n and code == "?" else bool(value) if code == "?" else value
+    out.update(change)
+    return out
+
+
+def triggers(rows, quests):
+    """这些任务的触发器：接取、步骤用的都编在 1QQQxx（QQQ 是任务号），发奖的 1000QQQ 手游已有。"""
+    return {i: r for i, r in rows.items() if i // 100 - 1000 in quests and i < 200000}
+
+
+def stories(rows):
+    return sorted({r["_aAvgId"] for r in rows.values() if r["_aAvgEnabled"]})
+
+
+def new_rows(pc, mobile, schema, story):
+    """{手游表: [要加的行]}。pc / mobile = {表: {编号: 行}}（mobile 的 _JAPAN 已经盖在基础表上），story = {剧情号: 剧情}。"""
+    out = {"quest_JAPAN": [convert(pc["quest"][q], schema["quest_JAPAN"], _recommendedLv=LEVEL) for q in QUESTS]}
+    out["trigger_JAPAN"] = []
+    for i, r in sorted(triggers(pc["trigger"], QUESTS).items()):
+        level = {"_cLevelLv1Val": LEVEL} if r["_cLevelLvEnabled"] else {}
+        out["trigger_JAPAN"].append(convert(r, schema["trigger_JAPAN"], **level))
+    out["avg_replay"] = [convert(r, schema["avg_replay"]) for _, r in sorted(pc["avg_replay"].items()) if r["_unlockId"] in QUESTS]
+    frames = [f for d in story.values() for f in d["dialogueFrames"]]
+    used = {"background": {b["id"] for d in story.values() for b in d["backgrounds"]}, "bgm": {b["id"] for d in story.values() for b in d["bgm"]},
+            "sprite": {f["avgImageID"] for f in frames}}
+    for table, ids in used.items():
+        out[table] = [convert(pc[table][i], schema[table]) for i in sorted(ids - {0} - set(mobile[table]))]
+    places = sorted({r[c] for r in mobile["district_event"].values() if r["_quest_id"] in QUESTS for c in ("_loc_name", "_npc_name_id")} - {0} - set(mobile["text"]))
+    out["text_jp"] = [convert(pc["text"][i], schema["text_jp"]) for i in places]
+    out["text_zh"] = [{**r, "_text": PLACES[r["_id"]]} for r in out["text_jp"]]
+    return out
+
+
+def missing(pc, mobile, story, rows):
+    """用到而手游没有、我们也没加的编号。"""
+    frames = [f for d in story.values() for f in d["dialogueFrames"]]
+    used = {"text": {f["strID"] for f in frames} | {v for q in QUESTS for c in ("_name", "_client", "_descOnQualify", "_descOnPending", "_descOnComplete", "_descOnFail", "_stepDescsOnPending", "_stepDescsOnComplete")
+                                                    for v in (pc["quest"][q][c] if isinstance(pc["quest"][q][c], list) else [pc["quest"][q][c]])},
+            "avg_role_jp": {f["character"][k] for f in frames for k in ("charID", "speaker", "displayName")},
+            "avg_face": {f["expression"] for f in frames}, "sfx": {f["sfx"]["id"] for f in frames},
+            "trigger": {d["triggerID"] for d in story.values()} | {pc["quest"][q]["_triggerOnReward"] for q in QUESTS}}
+    added = {r["_id"] for r in rows["trigger_JAPAN"]}
+    return {t: lost for t, ids in used.items() if (lost := sorted(ids - {0} - set(mobile[t]) - (added if t == "trigger" else set())))}
+
+
+def read_pc(folder, tables):
+    import UnityPy
+    out = {}
+    for path in glob.glob(os.path.join(folder, "design", "*.unity3d")):
+        for o in UnityPy.load(path).objects:
+            if o.type.name == "MonoBehaviour" and (name := o.peek_name()) in tables:
+                out[name] = {r["_id"]: r for r in o.read_typetree()["_rows"]}
+    if set(tables) - set(out):
+        raise SystemExit("PC 版设计包里没有这些表：%s" % sorted(set(tables) - set(out)))
+    return out
+
+
+def read_pc_stories(folder, ids):
+    import UnityPy
+    out = {}
+    for path in glob.glob(os.path.join(folder, "data", "data_avg_data_*.unity3d")):
+        for o in UnityPy.load(path).objects:
+            if o.type.name == "MonoBehaviour" and (name := o.peek_name()).isdigit() and int(name) in ids:
+                out[int(name)] = o.read_typetree()
+    if set(ids) - set(out):
+        raise SystemExit("PC 版没有这些剧情：%s" % sorted(set(ids) - set(out)))
+    return out
+
+
+def read_mobile(folder, schema):
+    """设计包 → ({包文件名: {表: 行}})"""
+    import UnityPy
+    out = {}
+    for path in sorted(glob.glob(os.path.join(folder, "design_bin_*.unity3d"))):
+        tables = out[os.path.basename(path)] = {}
+        for o in UnityPy.load(path).objects:
+            if o.type.name == "TextAsset" and (name := o.peek_name()) in schema:
+                script = o.read().m_Script
+                tables[name] = export.read_table(script.encode("utf-8", "surrogateescape") if isinstance(script, str) else bytes(script), schema[name])
+    return out
+
+
+def story_bundle(template, out_path, story):
+    """用手游的一个剧情包做新的剧情包：留下要用的几段，内容换成 PC 的，其余删掉。"""
+    import UnityPy
+    env = UnityPy.load(template)
+    slots = [o for o in env.objects if o.type.name == "MonoBehaviour" and o.read_typetree()["m_Name"].isdigit()]
+    if len(slots) < len(story):
+        raise ValueError("模板剧情包只有 %d 段" % len(slots))
+    names = {}
+    for o, (number, d) in zip(slots, sorted(story.items())):
+        old = o.read_typetree()
+        o.save_typetree({**d, **{k: old[k] for k in ("m_GameObject", "m_Enabled", "m_Script")}, "m_Name": str(number)})
+        names[o.path_id] = "assets/game/%s%d/%d.asset" % (AVG_DIR, number, number)
+    pc_media.trim(env, names, os.path.basename(out_path))
+    _rename_cab(env, pc_media.cab(os.path.basename(out_path)))
+    with open(out_path, "wb") as f:
+        f.write(env.file.save(packer="original"))
+    got = {r["_id"]: r for r in avg_link.rows(open(out_path, "rb").read())}
+    if set(got) != set(story):
+        raise ValueError("读回来的剧情不对：%s" % sorted(set(got) ^ set(story)))
+    return [got[i] for i in sorted(got)]
+
+
+def register(src, dst, entries, now):
+    """holder 里登记新包：entries = {包: ([资源路径], 大小 KB)}。先去掉上一次登记的。"""
+    import UnityPy
+    env = UnityPy.load(src)
+    obj = next(o for o in env.objects if o.type.name == "MonoBehaviour")
+    tree = obj.read_typetree()
+    mapping, versions = tree["_mappingPathSerializeDic"], tree["_assetBundleVersionSerializeDic"]
+    fresh = {key: next_version(versions, key, now) for key in entries}
+    for key, (paths, size) in entries.items():
+        for path in paths:
+            drop_registered(mapping, path)
+        drop_registered(versions, key)
+        mapping["_keys"] += paths
+        mapping["_values"] += [key] * len(paths)
+        versions["_keys"].append(key)
+        versions["_values"].append({"_version": fresh[key], "_checksum": 0, "_fileSize": size})
+    obj.save_typetree(tree)
+    with open(dst, "wb") as f:
+        f.write(env.file.save(packer="original"))
+    return fresh
+
+
+def art(story, tables, have):
+    """要从 PC 版拿的 (图名, 曲名)：剧情用到、手游没有登记（或者登记的是我们上一次做的包）的。have = {资源路径: 包}"""
+    def ours(path):
+        return have.get(path.lower(), pc_media.IMAGE_KEY) == pc_media.IMAGE_KEY or have[path.lower()].startswith(pc_media.MUSIC_KEY)
+    images = {tables["background"][b["id"]]["_bgName"] for d in story.values() for b in d["backgrounds"]}
+    images |= {tables["sprite"][f["avgImageID"]]["_sprite"] for d in story.values() for f in d["dialogueFrames"] if f["avgImageID"]}
+    songs = {tables["bgm"][b["id"]]["_bgmName"].rsplit(".", 1)[0] for d in story.values() for b in d["bgm"]}
+    return sorted(n for n in images if ours(pc_media.IMAGE_DIR + n + ".prefab")), sorted(n for n in songs if ours("audio/bgm/%s.ogg" % n))
+
+
+def holder_paths(holder):
+    mapping = holder_tree(holder)["_mappingPathSerializeDic"]
+    return {k.lower(): v for k, v in zip(mapping["_keys"], mapping["_values"])}
+
+
+def build(a):
+    with open(os.path.join(HERE, "schema.json"), encoding="utf-8") as f:
+        schema = json.load(f)
+    pc = read_pc(a.pc, sorted(set(TABLES.values())))
+    story = read_pc_stories(a.pc, stories(triggers(pc["trigger"], QUESTS)))
+    bundles = read_mobile(a.bundles, schema)
+    table = {name: rows for tables in bundles.values() for name, rows in tables.items()}
+    mobile = {}
+    for name in ("quest", "trigger", "avg_replay", "background", "bgm", "sprite", "text", "district_event", "avg_role_jp", "avg_face", "sfx"):
+        source = "text_jp" if name == "text" else name
+        mobile[name] = {r["_id"]: r for t in (source, name + "_JAPAN") for r in table.get(t, ())}
+    rows = new_rows(pc, mobile, schema, story)
+    lost = missing(pc, mobile, story, rows)
+    if lost:
+        raise SystemExit("手游缺这些行：%s" % lost)
+    for sub in ("design", "data", "holder", "server"):
+        os.makedirs(os.path.join(a.out, sub), exist_ok=True)
+
+    changed = {}
+    for name, new in rows.items():
+        ids = {r["_id"] for r in new}
+        changed[name] = [r for r in table[name] if r["_id"] not in ids] + new
+        if name.startswith("text"):                                        # 只有客户端显示用
+            continue
+        with open(os.path.join(a.out, "server", name + ".json"), "w", encoding="utf-8") as f:
+            json.dump(changed[name], f, ensure_ascii=False, separators=(",", ":"))
+    for path, tables in bundles.items():
+        part = {t: changed[t] for t in tables if t in changed}
+        if part:
+            pack.patch_bundle(os.path.join(a.bundles, path), os.path.join(a.out, "design", path), part)
+
+    source = avg_link.bundles(a.obb, a.cache)
+    links = story_bundle(source[min(source)], os.path.join(a.out, AVG_KEY), story)
+    old = {r["_id"]: r for raw in source.values() for r in avg_link.rows(raw)}
+    with open(os.path.join(a.out, "server", "avg_link.json"), "w", encoding="utf-8") as f:
+        json.dump(sorted([*old.values(), *links], key=lambda r: r["_id"]), f, separators=(",", ":"))
+
+    entries = {AVG_KEY: ["%s%d/%d.asset" % (AVG_DIR, i, i) for i in story]}
+    images, songs = art(story, {t: {**mobile[t], **{r["_id"]: r for r in rows[t]}} for t in ("background", "bgm", "sprite")}, holder_paths(a.holder))
+    entries.update(pc_media.build(a.pc, a.obb, a.cache, a.out, images, songs))
+    register(a.holder, os.path.join(a.out, "holder", "assetbundleHolder.unity3d"),
+             {k: (v, math.ceil(os.path.getsize(os.path.join(a.out, k)) / 1024)) for k, v in entries.items()}, time.time())
+    return rows, story, entries
+
+
+def main():
+    ap = argparse.ArgumentParser(description="PC 版主线结局 → 手游")
+    ap.add_argument("--pc", required=True)
+    ap.add_argument("--obb", required=True)
+    ap.add_argument("--cache")
+    ap.add_argument("--bundles", default=os.path.join(DATA, "overlay", "design"))
+    ap.add_argument("--holder", default=os.path.join(DATA, "overlay", "holder", "assetbundleHolder.unity3d"))
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    rows, story, entries = build(a)
+    print("加行：%s；剧情 %d 段" % ("、".join("%s %d" % (t, len(r)) for t, r in rows.items()), len(story)))
+    for key, paths in entries.items():
+        print("  %s：%d 个，%d KB" % (key, len(paths), os.path.getsize(os.path.join(a.out, key)) // 1024))
+
+
+if __name__ == "__main__":
+    main()

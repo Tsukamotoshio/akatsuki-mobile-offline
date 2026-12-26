@@ -6,6 +6,7 @@
   python tools/jp_mobile/build_all.py --cache <整机数据的 files 目录> --obb <main.360.com.userjoy.brcmjp.obb>
          [--apk <brcmjp-1.1.52.360.apk>] [--tw-obb <台服 main.201.com.userjoy.brcm.obb>] [--host <电脑地址>] [--java java.exe]
   给了 --tw-obb 做繁中版，没给做日文版。没给 --apk 就不改包，只生成数据。
+  给了 --pc（PC 版 1.9.6 的 AssetBundles 目录）就加上手游没有的主线结局（921–932、981–986）。
   给了 --host 时服务器不装进 APK，客户端连这个地址上的电脑（开发用；用 run_servers.py 起服务器，模拟器里电脑是 10.0.2.2）。
   --list 列出步骤；--from <步骤> 从某一步接着做（前面的认为已经做完）；--no-fetch 不联网（用上次下载的 wiki 页面和横幅）。
   wiki 页面下载过一次就一直用，要更新先删掉 data/gacha_wiki.html。
@@ -97,6 +98,19 @@ class Build:
         design = os.path.join(OVERLAY, "design")
         self.run("design/event_spots.py", "--bundles", design, "--out", design)
 
+    def finale(self):
+        """PC 版的主线结局"""
+        if not self.a.pc:
+            print("没给 --pc：不加")
+            return
+        out = os.path.join(WORK, "pc")
+        shutil.rmtree(out, ignore_errors=True)
+        self.run("design/pc_story.py", "--pc", self.a.pc, "--obb", self.a.obb, "--cache", self.a.cache, "--out", out)
+        for path in glob.glob(os.path.join(out, "server", "*.json")):
+            shutil.move(path, os.path.join(TABLES, os.path.basename(path)))
+        os.rmdir(os.path.join(out, "server"))
+        shutil.copytree(out, OVERLAY, dirs_exist_ok=True)
+
     def server(self):
         """地城楼层"""
         self.run("design/dungeon_floors.py", "--obb", self.a.obb)
@@ -134,7 +148,7 @@ class Build:
         return "zh" if self.a.tw_obb else "jp"
 
 
-STEPS = ("tables", "story", "files", "switches", "gacha", "events", "chinese", "fixes", "server", "config", "check", "apk")
+STEPS = ("tables", "story", "files", "switches", "gacha", "events", "chinese", "fixes", "finale", "server", "config", "check", "apk")
 
 
 def tw_text(obb, out):
@@ -164,6 +178,8 @@ def tw_text(obb, out):
 def missing(a):
     """要的文件和目录缺了哪些。"""
     out = [flag for flag, path in (("--obb", a.obb), ("--apk", a.apk), ("--tw-obb", a.tw_obb)) if path and not os.path.isfile(path)]
+    if a.pc and not all(os.path.isdir(os.path.join(a.pc, part)) for part in ("design", "data", "ngui", "audio")):
+        out.append("--pc 里的 design、data、ngui、audio")
     for part in ("design", "holder", ATLASES):
         if not os.path.isdir(os.path.join(a.cache, part)):
             out.append("--cache 里的 %s" % part.replace("\\", "/"))
@@ -180,13 +196,14 @@ def main():
     ap.add_argument("--obb", required=True, help="日服 main.360.com.userjoy.brcmjp.obb")
     ap.add_argument("--apk", help="日服原版 APK；不给就不改包")
     ap.add_argument("--tw-obb", help="台服 main.201.com.userjoy.brcm.obb；给了做繁中版")
+    ap.add_argument("--pc", help="PC 版 1.9.6 的 AssetBundles 目录；给了就加上手游没有的主线结局")
     ap.add_argument("--host", help="服务器在电脑上时：客户端看到的电脑地址（MuMu、官方模拟器都是 10.0.2.2）；不给就把服务器装进 APK")
     ap.add_argument("--java", help="java 可执行文件（默认用 PATH 里的）")
     ap.add_argument("--from", dest="start", choices=STEPS, default=STEPS[0])
     ap.add_argument("--no-fetch", action="store_true", help="卡池横幅不下载，用已有的")
     ap.add_argument("--list", action="store_true", help="列出步骤")
     a = ap.parse_args()
-    for name in ("cache", "obb", "apk", "tw_obb"):
+    for name in ("cache", "obb", "apk", "tw_obb", "pc"):
         if getattr(a, name):
             setattr(a, name, os.path.abspath(getattr(a, name)))
     if lost := missing(a):
