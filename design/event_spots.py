@@ -13,14 +13,11 @@
   两个目录可以相同。输出放进补丁服的覆盖目录 data/overlay/design/，要在补繁中文本、封面这些改同一个包的步骤之后跑；重复运行结果一样。
 """
 import argparse
-import gc
-import glob
-import json
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from design import export, pack  # noqa: E402
+from design import pack  # noqa: E402
 
 TABLE = "district_event"
 SPOTS = {171004: (9114, 4126), 180106: (4137, 4125), 186703: (8114, 8101),         # 行 → (原来的地点, 改成的地点)
@@ -40,33 +37,12 @@ def convert(rows):
     return changed
 
 
-def build(bundle_dir, out_dir):
-    import UnityPy
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema.json"), encoding="utf-8") as f:
-        schema = json.load(f)
-    for path in sorted(glob.glob(os.path.join(bundle_dir, "design_bin_*.unity3d"))):
-        for o in UnityPy.load(path).objects:
-            if o.type.name == "TextAsset" and o.read().m_Name == TABLE:
-                script = o.read().m_Script
-                raw = script.encode("utf-8", "surrogateescape") if isinstance(script, str) else bytes(script)
-                rows = export.read_table(raw, schema[TABLE])
-                changed = convert(rows)
-                os.makedirs(out_dir, exist_ok=True)
-                out = os.path.join(out_dir, os.path.basename(path))
-                pack.patch_bundle(path, out + ".new", {TABLE: rows})
-                del o
-                gc.collect()                       # UnityPy 还开着源文件，输入输出是同一目录时 Windows 换不了
-                os.replace(out + ".new", out)
-                return changed
-    raise FileNotFoundError("%s 里没有 %s" % (bundle_dir, TABLE))
-
-
 def main():
     ap = argparse.ArgumentParser(description="修正看不到的剧情光点")
     ap.add_argument("--bundles", required=True)
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
-    print("改了 %d 行 → %s" % (build(a.bundles, a.out), a.out))
+    print("改了 %d 行 → %s" % (pack.edit_tables(a.bundles, a.out, (TABLE,), convert), a.out))
 
 
 if __name__ == "__main__":

@@ -272,7 +272,8 @@ def test_routes_reply_first_and_refuse_with_the_client_codes(monkeypatch):
         assert call(s, S_EXPLORATION, 32, 5555)[:2] == [(C_EXPLORATION, [4], [1]), (C_TRIGGER, [512], [1, 50])]
     assert call(s, S_EXPLORATION, 32, 7) == [(C_EXPLORATION, [4], [1]), (C_EXPLORATION, [6], [100])]      # 出航，不演任务 1 的剧情
     assert call(s, S_EXPLORATION, 128, 1) == [(C_EXPLORATION, [7], [1]), (C_TRIGGER, [512], [1, 10])]
-    assert call({**s, "story_battle_clearing": 13}, S_EXPLORATION, 32, 1001) == [(C_EXPLORATION, [4], [0])]
+    for busy in ("story_battle_clearing", "in_battle"):
+        assert call({**s, busy: 13}, S_EXPLORATION, 32, 1001) == [(C_EXPLORATION, [4], [0])]
 
 
 def test_a_quest_outside_its_dates_is_closed():

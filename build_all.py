@@ -93,10 +93,11 @@ class Build:
         self.run("design/bc_notice_tc.py", "--obb", self.a.obb)
 
     def fixes(self):
-        """宝箱开完消失；放错位置的剧情光点（要在别的步骤改完设计包之后）"""
+        """宝箱开完消失；放错位置的剧情光点；战斗从手动开始（要在别的步骤改完设计包之后）"""
         self.run("design/chest_vanish.py", "--obb", self.a.obb, "--cache", self.a.cache)
         design = os.path.join(OVERLAY, "design")
         self.run("design/event_spots.py", "--bundles", design, "--out", design)
+        self.run("design/manual_start.py", "--bundles", design, "--out", design)
 
     def finale(self):
         """PC 版的主线结局、后期活动和独有的探索地"""
@@ -110,6 +111,8 @@ class Build:
             shutil.move(path, os.path.join(TABLES, os.path.basename(path)))
         os.rmdir(os.path.join(out, "server"))
         shutil.copytree(out, OVERLAY, dirs_exist_ok=True)
+        design = os.path.join(OVERLAY, "design")
+        self.run("design/manual_start.py", "--bundles", design, "--out", design)            # 加进来的敌人编组
 
     def server(self):
         """地城楼层"""

@@ -15,6 +15,7 @@ import logging
 
 from ..ids import C_EXPLORATION, S_EXPLORATION
 from ..proto import MODULES
+from ..services import battle_flow as BF
 from ..services import battle_resume as BR
 from ..services import cities as CT
 from ..services import resume as RS
@@ -44,6 +45,8 @@ def register(router):
             if row.get("_actionTime") == SL.ENTER_CITY:
                 arrive(ctx, row["_storyPoint"])
             try:
+                if ctx.session.get(BF.IN):
+                    raise ST.Refused("战斗正在加载")                       # 剧情播完到加载画面出来之间还点得到街区
                 if ctx.session.get("story_battle_clearing"):
                     raise ST.Refused("刚打赢的剧情战还在收尾")            # 这时再点会把战前的剧情重放一遍
                 if row.get("_npc_icon") == SAIL_ICON:
