@@ -40,15 +40,14 @@ def test_same_version_is_not_unpacked_again(tmp_path):
     assert (app / "a.txt").read_text() == "touched"
 
 
-def test_app_config_wins_but_other_settings_stay(tmp_path):
+def test_app_config_replaces_the_old_one(tmp_path):
     (tmp_path / "app.json").write_text(json.dumps({"lang": "zh"}))
-    config = types.SimpleNamespace(DEFAULTS={"lang": "jp", "skip_tutorials": False})
     path = tmp_path / "config" / "server.json"
-    app_boot.apply_app_config(str(tmp_path), config)
+    app_boot.apply_app_config(str(tmp_path))
     assert json.loads(path.read_text()) == {"lang": "zh"}
     path.write_text(json.dumps({"lang": "jp", "skip_tutorials": True, "dropped": 1}))
-    app_boot.apply_app_config(str(tmp_path), config)
-    assert json.loads(path.read_text()) == {"lang": "zh", "skip_tutorials": True}
+    app_boot.apply_app_config(str(tmp_path))
+    assert json.loads(path.read_text()) == {"lang": "zh"}
 
 
 def test_broken_files_are_rebuilt(tmp_path):
@@ -61,7 +60,7 @@ def test_broken_files_are_rebuilt(tmp_path):
     assert (app / "a.txt").read_text() == "packed"
     (app / "config").mkdir()
     (app / "config" / "server.json").write_text("")
-    app_boot.apply_app_config(str(app), types.SimpleNamespace(DEFAULTS={"lang": "jp"}))
+    app_boot.apply_app_config(str(app))
     assert json.loads((app / "config" / "server.json").read_text()) == {"lang": "zh"}
 
 
@@ -96,9 +95,11 @@ def test_updated_bundles_replace_the_old_ones_in_the_apk(tmp_path, monkeypatch):
             z.writestr("assets/art/%s.unity3d" % name, "old")
         z.writestr("assets/holder/assetbundleHolder.unity3d", "holder 1")
         z.writestr("assets/holder/holderVersion.txt", "123")
+        z.writestr("assets/bin/Data/x", "jp")
         z.writestr("assets/dpdncs/Mesh_1_1500000000.unity3d", "mesh 1")
-    embed.add_files(str(apk), str(cache), str(obb))
+    embed.add_files(str(apk), str(cache), str(obb), {"assets/bin/Data/x": b"zh"})
     with zipfile.ZipFile(apk) as z:
+        assert z.read("assets/bin/Data/x") == b"zh"
         assert {n: z.read(n).decode() for n in z.namelist() if n.startswith("assets/art/")} == {
             "assets/art/a_1600000002.unity3d": "newer", "assets/art/b_1700000000.unity3d": "ours", "assets/art/c_1500000000.unity3d": "old"}
         assert z.read("assets/holder/assetbundleHolder.unity3d") == b"holder 2" and z.read("assets/holder/holderVersion.txt") != b"123"

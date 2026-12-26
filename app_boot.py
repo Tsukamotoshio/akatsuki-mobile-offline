@@ -2,7 +2,7 @@
 
 补丁服发的文件（assets/ 下的资源包和 assets/orpheus/files/）直接从安装包读。
 安装包里的 assets/orpheus/server.zip 是 tools/jp_mobile 的程序和生成好的数据（embed.py 打的），解到 root/app，目录结构和电脑上一样，
-所以服务器代码按相对位置找数据、写存档都不用改。升级应用时只覆盖包里带的文件：存档、配置、日志不在包里，不会动。
+所以服务器代码按相对位置找数据、写存档都不用改。升级应用时只覆盖包里带的文件：存档、日志不在包里，不会动；config/server.json 每次启动按包里的 app.json 重写。
 """
 import json
 import os
@@ -86,15 +86,13 @@ def open_log(app):
     sys.stdout = sys.stderr = Log(path)
 
 
-def apply_app_config(app, config):
-    """安装包决定的配置（界面语言、地址）每次启动都以包里的为准；其余配置项留着玩家改过的，这一版没有的去掉。"""
-    fixed = read_json(os.path.join(app, "app.json"))
+def apply_app_config(app):
+    """应用里的配置玩家改不到，每次启动都换成包里的，旧版本写下的不留。"""
     path = os.path.join(app, "config", "server.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    current = read_json(path)
-    wanted = {**{k: v for k, v in (current or {}).items() if k in config.DEFAULTS}, **fixed}
-    if wanted != current:
-        write_json(path, wanted)
+    fixed = read_json(os.path.join(app, "app.json"))
+    if read_json(path) != fixed:
+        write_json(path, fixed)
 
 
 def main(apk, root):
@@ -110,8 +108,7 @@ def main(apk, root):
         os.chdir(app)
         sys.path.insert(0, app)
         os.environ["AKATSUKI_SUPERVISED"] = "1"          # 进程退出后系统会把服务拉起来，管理页的重启按钮可用
-        from server import config
-        apply_app_config(app, config)
+        apply_app_config(app)
         from server import main as server
         sys.argv = ["server"]
         server.main()
