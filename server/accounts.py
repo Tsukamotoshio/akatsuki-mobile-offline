@@ -90,6 +90,7 @@ class Accounts:
         with self._lock:
             if number not in self._stores:
                 self._stores[number] = Store(self._path(number), self._keys)
+                self._stores[number].number = number
             return self._stores[number]
 
     def login(self, name, password, now):

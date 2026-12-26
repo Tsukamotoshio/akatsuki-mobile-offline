@@ -10,7 +10,7 @@ import threading
 
 from .. import record
 from ..accounts import Refused
-from ..core.context import Ctx
+from ..core.context import ACCOUNT, Ctx
 from ..services import battle_flow as BF
 from ..services import currency as CUR
 from ..services import dungeon as DG
@@ -165,6 +165,7 @@ class Session:
         store.owner = self
         self.send([(MSG_LOGIN, encode_login_reply(True))])
         self.state.update(saved)
+        self.state[ACCOUNT] = store.number
         log.info("%s:%d 登录，已读档：%s", *self.addr, who.username)
         self.state[RS.OFFER] = RS.wanted(self.state, self.state.get(DG.RUN))
         self._store.save(self.state)               # 改过版本的存档先落盘

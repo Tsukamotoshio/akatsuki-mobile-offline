@@ -7,7 +7,7 @@ import json
 import logging
 
 from ..core.clock import business_day
-from ..core.context import UID, utf8_chunks
+from ..core.context import uid_of, utf8_chunks
 from ..core.errors import GameError
 from ..ids import C_BACKPACK, C_CHALLENGE, S_CHALLENGE
 from ..proto import MODULES
@@ -79,8 +79,8 @@ def _send_rankings(ctx, st):
     第一条只给片数，客户端收齐最后一片才读整数和玩家列表。"""
     mine = st["best"] > 0
     dumps = lambda v: json.dumps(v, ensure_ascii=False, separators=(",", ":"))
-    ctx.send(C_CHALLENGE, u32=[[D["ranking_reply"]]], s32=[[]], strs=[[dumps({"uid": UID, "rank": 0, "hs": st["best"]})] if mine else []])
-    players = [dumps({"uid": UID, "playername": ctx.session.get("player_name") or "Player", "otype": 0, "oid": "",
+    ctx.send(C_CHALLENGE, u32=[[D["ranking_reply"]]], s32=[[]], strs=[[dumps({"uid": uid_of(ctx.session), "rank": 0, "hs": st["best"]})] if mine else []])
+    players = [dumps({"uid": uid_of(ctx.session), "playername": ctx.session.get("player_name") or "Player", "otype": 0, "oid": "",
                       "alv": int(ctx.session.get("player_lv") or 1)})] if mine else []
     chunks, ints = utf8_chunks(dumps([dumps(_team(ctx))] if mine else [])), [0, st["best"]] if mine else []
     ctx.send(C_CHALLENGE, u32=[[D["t_ranking_reply"]]], s32=[[]], strs=[[str(len(chunks)), ""]])

@@ -7,6 +7,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server import accounts as A                                   # noqa: E402
+from server.core.context import ACCOUNT, uid_of                    # noqa: E402
+from server.modules import general                                 # noqa: E402
 from server.save import Store                                      # noqa: E402
 
 
@@ -110,3 +112,11 @@ def test_rename(book):
     accounts.rename(1, "Lloyd")
     assert accounts.login("Lloyd", b"pass", 2)[0] == 1
     accounts.rename(1, "LLOYD")                                         # 只改大小写也行
+
+
+def test_every_account_has_its_own_uid(book):
+    """客户端按 uid 存战斗模式等本机设置，uid 一样的话新账号会接着用上一个账号的。"""
+    accounts = book()
+    stores = [accounts.login(name, b"pass", 1)[1] for name in ("Lloyd", "Elie")]
+    assert [uid_of({ACCOUNT: store.number}) for store in stores] == ["uid-local-1", "uid-local-2"]
+    assert json.loads(general.sync_json({ACCOUNT: 2}))["uid"] == "uid-local-2"

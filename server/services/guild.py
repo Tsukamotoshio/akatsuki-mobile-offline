@@ -14,7 +14,7 @@ guild_donate {"day": 业务日, "n": 今天投资了几次}，退会也留着。
 import json
 import re
 
-from ..core.context import UID
+from ..core.context import ACCOUNT, uid_of
 from ..ids import C_GUILD
 from ..proto import MODULES
 from . import challenge as CH
@@ -22,7 +22,7 @@ from . import currency as CUR
 
 M = MODULES["guild"]
 KEY, DONATE = "guild", "guild_donate"
-KEYS, READ = (KEY, DONATE, "currencies"), ("player_name", "player_lv", CH.KEY)
+KEYS, READ = (KEY, DONATE, "currencies"), ("player_name", "player_lv", CH.KEY, ACCOUNT)
 QUEST, PRICE, NAME = 201, 1000000, (2, 10)
 PER_DAY, TEXT_MAX = 6, 200                           # 介绍客户端限 150 字
 HALL, MASTER = 1, 6                                  # group 1 是公会等级；役职 6 是会长
@@ -196,7 +196,7 @@ def _dumps(value):
 def info_json(design, s):
     g = s[KEY]
     labels = g.get("labels") or [text(design, i) for i in LABELS]
-    return _dumps({"uid": g["uid"], "name": g["name"], "owner_name": s.get("player_name") or "Player", "owner_uid": UID, "owner_pid": "", "owner_ptype": 0,
+    return _dumps({"uid": g["uid"], "name": g["name"], "owner_name": s.get("player_name") or "Player", "owner_uid": uid_of(s), "owner_pid": "", "owner_ptype": 0,
                    "ad_text": g.get("ad_text") or "", "comment": g.get("comment") or "", "editTime": int(g.get("editTime") or 0), "QQ": g.get("qq") or "", "Area": int(g.get("area") or 0),
                    "member_count": 1, "updatetime": int(g.get("updatetime") or 0), "log": {}, "rank_label": {str(i): label for i, label in enumerate(labels, 1)},
                    "build": {str(k): {"lv": b["lv"], "xp": b["xp"]} for k, b in builds(design, g).items()},
@@ -206,8 +206,9 @@ def info_json(design, s):
 def member_rpcs(s, now, power):
     """成员名单（只有自己）：[(模块, u32, strs)]，先报片数，再是那一片：成员 + 役职和贡献。challenge_point 是今天レイドバトル的公会分数。"""
     g = s[KEY]
-    member = {UID: {"uid": UID, "playername": s.get("player_name") or "Player", "pid": "", "ptype": 0, "alv": int(s.get("player_lv") or 1), "rbp": int(power)}}
+    uid = uid_of(s)
+    member = {uid: {"uid": uid, "playername": s.get("player_name") or "Player", "pid": "", "ptype": 0, "alv": int(s.get("player_lv") or 1), "rbp": int(power)}}
     score = CH.guild_score(CH.roll(s.get(CH.KEY), CH.business_day(now))["guild_damage"])
-    fill = {UID: {"rank": MASTER, "contribution": g.get("contribution", 0), "challenge_point": score, "ol_time": int(now.timestamp())}}
+    fill = {uid: {"rank": MASTER, "contribution": g.get("contribution", 0), "challenge_point": score, "ol_time": int(now.timestamp())}}
     cmd = M.down["members"]
     return [(C_GUILD, [[cmd], []], [["1"]]), (C_GUILD, [[cmd], [1, 0]], [[_dumps(member), _dumps(fill)]])]

@@ -85,6 +85,7 @@ def migrate(data, path=None):
 class Store:
     """一个账号的存档文件。owner：登录着这个账号的会话（net/session）。"""
     owner = None
+    number = 1                                       # 账号编号
     _swapped = False                                 # 文件被 overwrite 换过，会话里的还是旧状态
 
     def __init__(self, path, keys):

@@ -5,8 +5,13 @@ from dataclasses import dataclass, field
 from ..net.rpc import Rpc
 
 log = logging.getLogger(__name__)
-UID = "uid-local-1"                                  # 离线只有一个玩家
+UID = "uid-local-%d"                                 # 玩家 uid，按账号编号。客户端按它存战斗模式等本机设置，账号之间不能一样
+ACCOUNT = "_account"                                # 会话键：账号编号（登录时填，不进存档）
 SEGMENT = 50000
+
+
+def uid_of(s):
+    return UID % (s.get(ACCOUNT) or 1)
 
 
 def utf8_chunks(text):

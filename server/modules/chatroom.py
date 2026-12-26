@@ -8,7 +8,7 @@
 """
 import json
 
-from ..core.context import UID
+from ..core.context import uid_of
 from ..ids import C_CHATROOM, S_CHATROOM
 from ..proto import MODULES
 from ..services import profile as P
@@ -42,7 +42,7 @@ def register(router):
         if text(rpc):
             said = ctx.session.setdefault(SAID, [])
             now = max(int(ctx.clock.now().timestamp()), said[-1]["time"] + 1 if said else 0)
-            said.append({"uid": UID, "ptype": 0, "pid": "", "msg": text(rpc), "name": P.name(ctx.session), "time": now, "bbcode": "[FFFFFF]", "pname": "", "area": 0})
+            said.append({"uid": uid_of(ctx.session), "ptype": 0, "pid": "", "msg": text(rpc), "name": P.name(ctx.session), "time": now, "bbcode": "[FFFFFF]", "pname": "", "area": 0})
             del said[:-KEEP]
         since(ctx, rpc)
 

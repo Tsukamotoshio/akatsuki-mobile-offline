@@ -12,7 +12,7 @@
 import logging
 
 from ..core.clock import business_day
-from ..core.context import UID
+from ..core.context import uid_of
 from ..ids import C_GUILD, S_GUILD
 from ..proto import MODULES
 from ..services import currency as CUR
@@ -97,7 +97,7 @@ def register(router):
         group = ints[1]
         got = G.donate(ctx.design, work, business_day(ctx.clock.now()), group, list(zip(ints[2::2], ints[3::2])))
         paid(ctx, got["updates"])
-        send(ctx, "donate", [0, group, got["lv"], got["xp"], got["gained"], left(ctx, work)], [UID])
+        send(ctx, "donate", [0, group, got["lv"], got["xp"], got["gained"], left(ctx, work)], [uid_of(work)])
         progress(ctx, work, **{"guild_exp" if group == G.HALL else "guild_tech_exp": got["gained"]})
 
     @route("build_set")

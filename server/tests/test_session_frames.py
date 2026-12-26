@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.clock import FixedClock                           # noqa: E402
-from server.core.context import Ctx                                # noqa: E402
+from server.core.context import Ctx, uid_of                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
 from server.core.events import Events                              # noqa: E402
 from server.ids import C_SESSION, S_STATUS                         # noqa: E402
@@ -90,6 +90,19 @@ def test_login_restores_save_then_establishes_session(tmp_path):
     assert "junk" not in s.state
     assert s.state["login_times"] == {"first": 100, "last": 300, "login": now}
     assert store.load()["login_times"]["login"] == now                    # 登录时间落盘
+
+
+def test_login_tells_the_session_which_account_it_is(tmp_path):
+    store = Store(str(tmp_path / "save.json"), ["quests"])
+    store.number, seen, events = 2, [], Events()
+    events.on("login", lambda ctx: seen.append(uid_of(ctx.session)))
+
+    async def run():
+        s = Session(None, Writer(), Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), lambda *who: store, None, login.enter, events)
+        s.on_message(F.MSG_LOGIN, LOGIN)
+
+    asyncio.run(run())
+    assert seen == ["uid-local-2"]
 
 
 def test_new_save_starts_empty(tmp_path):

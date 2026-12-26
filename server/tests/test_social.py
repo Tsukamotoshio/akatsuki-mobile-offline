@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.clock import FixedClock                           # noqa: E402
-from server.core.context import UID, Ctx                           # noqa: E402
+from server.core.context import Ctx, uid_of                         # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_CHATROOM, C_FRIEND, C_LEVEL, C_RANKING, C_REFEREE, S_CHATROOM, S_FRIEND, S_LEVEL, S_RANKING, S_REFEREE   # noqa: E402
 from server.modules import chatroom, friend, level, ranking, referee                  # noqa: E402
@@ -20,6 +20,8 @@ from server.tests.squad import ENERGY, LEVEL                       # noqa: E402
 NOW = datetime(2026, 12, 23, 12, tzinfo=timezone(timedelta(hours=9)))
 ROLE = {"_levelGroup": 111, "_rarity": 3, "_avatarId": 0, "_roleGroup": 1}
 TABLES = {"role": {201: ROLE, 302: {**ROLE, "_rarity": 4}}, "level": {111: {"_lvMin": 1, "_lvMax": 40}}}
+
+UID = uid_of({})
 
 
 class Design:

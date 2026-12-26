@@ -18,7 +18,7 @@
 """
 import json
 
-from ..core.context import UID
+from ..core.context import ACCOUNT, uid_of
 from ..ids import C_GENERAL, S_GENERAL
 from ..services import dungeon as DG
 from ..services import resume as RS
@@ -37,7 +37,7 @@ def _dumps(v):
 def sync_json(s):
     p, t = s.get("personal") or {}, s.get("login_times") or {}
     return _dumps({
-        "acc": "", "uid": UID, "ptype": 0, "pid": "", "acc_platform": 0,
+        "acc": "", "uid": uid_of(s), "ptype": 0, "pid": "", "acc_platform": 0,
         "authority": {"acc_enabled": True, "gm_enabled": False, "console_enabled": False},
         "checkpoint_id": DUNGEON if RS.in_dungeon(s.get(DG.RUN)) else EXPLORATION,
         "name": s.get("player_name") or "Player",
@@ -54,7 +54,7 @@ def sync_json(s):
 
 
 def register(router):
-    keys = ("player_name", "change_name_cnt", "player_context", "tutorials", "personal", "login_times", DG.RUN)
+    keys = (ACCOUNT, "player_name", "change_name_cnt", "player_context", "tutorials", "personal", "login_times", DG.RUN)
 
     def push_sync(ctx):
         ctx.send(C_GENERAL, u32=[[SYNC_REPLY], []], strs=[[sync_json({k: ctx.state(k) for k in keys})]])

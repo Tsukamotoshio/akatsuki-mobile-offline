@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.core.clock import FixedClock                           # noqa: E402
-from server.core.context import UID, Ctx                           # noqa: E402
+from server.core.context import Ctx, uid_of                         # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_BACKPACK, C_CURRENCY, C_GUILD, C_MARKET, S_GUILD, S_MARKET   # noqa: E402
 from server.modules import guild, market                           # noqa: E402
@@ -20,6 +20,8 @@ from server.tests.counting import Counted  # noqa: E402
 
 JST = timezone(timedelta(hours=9))
 BC, MIRA, EARTH, MEDAL, TOKEN, STAR = 1, 16, 32, 86, 700, 1116
+
+UID = uid_of({})
 
 
 def level(group, lv, need, lock=0, skill=0, param=0):
