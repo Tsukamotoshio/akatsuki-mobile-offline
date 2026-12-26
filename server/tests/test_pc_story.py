@@ -122,7 +122,7 @@ def test_an_atlas_becomes_a_square_picture_and_its_transparency():
 
 def test_a_stage_whose_story_ends_in_an_unknown_trigger_is_reported():
     link = lambda t, *options: {"_trigger": t, "_optionTriggers": list(options)}
-    stages = [{"_id": i, "_action": avg} for i, avg in ((1, 10), (2, 11), (3, 12), (4, 13), (5, 0))]
+    stages = [{"_id": i, "_type": kind, "_action": avg} for i, kind, avg in ((1, 0, 10), (2, 0, 11), (3, 0, 12), (4, 0, 13), (5, 2, 0), (6, 1, 300048003))]
     assert P.dead_ends(stages, {10: link(0), 11: link(7), 12: link(0, 0, 8)}, {7}) == [3, 4]
 
 

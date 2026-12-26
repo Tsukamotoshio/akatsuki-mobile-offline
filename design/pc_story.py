@@ -199,7 +199,7 @@ def tiles(story, roles, faces):
 def dead_ends(stages, links, triggers):
     """放不出来或者播完客户端会卡住的剧情关。"""
     fired = lambda r: {r["_trigger"], *r["_optionTriggers"]} - {0}
-    return [r["_id"] for r in stages if r["_action"] and (r["_action"] not in links or fired(links[r["_action"]]) - set(triggers))]
+    return [r["_id"] for r in stages if not r["_type"] and (r["_action"] not in links or fired(links[r["_action"]]) - set(triggers))]
 
 
 def holder_paths(holder):
@@ -226,7 +226,7 @@ def build(a):
     bundles = read_mobile(a.bundles, schema)
     table = {name: rows for tables in bundles.values() for name, rows in tables.items()}
     mobile = {}
-    for name in ("quest", "trigger", "avg_replay", "background", "bgm", "sprite", "text", "district_event", "avg_role_jp", "avg_role_zh", "avg_face", "sfx"):
+    for name in ("quest", "trigger", "avg_replay", "background", "bgm", "sprite", "text", "district_event", "avg_role_jp", "avg_role_zh", "avg_face", "sfx", "text_zh", "role", "role_model_info"):
         source = "text_jp" if name == "text" else name
         mobile[name] = {r["_id"]: r for t in (source, name + "_JAPAN") for r in table.get(t, ())}
     rows = new_rows(pc, mobile, schema, story)
