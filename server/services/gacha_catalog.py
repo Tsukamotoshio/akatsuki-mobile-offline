@@ -31,10 +31,10 @@ WIDE = 5
 EVENT_COLUMN = "イベント"
 
 
-def role_name(design, rid):
+def role_name(design, rid, table="text"):
     row = design.row("role", rid)
     info = design.row("role_model_info", row["_modelInfo"]) if row else None
-    text = design.row("text", info["_name"]) if info else None
+    text = design.row(table, info["_name"]) if info else None
     return text["_text"] if text else None
 
 

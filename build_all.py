@@ -68,7 +68,8 @@ class Build:
         page = os.path.join(DATA, "gacha_wiki.html")
         self.run("design/gacha_wiki.py", *(["--no-fetch"] if self.a.no_fetch or os.path.exists(page) else []))
         self.run("design/gacha_extra.py")
-        self.run("design/gacha_covers.py", "--files", FILES, "--out", OVERLAY, "--obb", self.a.obb, *(["--no-fetch"] if self.a.no_fetch else []))
+        self.run("design/gacha_covers.py", "--files", FILES, "--out", OVERLAY, "--obb", self.a.obb, *(["--tw-obb", self.a.tw_obb] if self.a.tw_obb else []),
+                 *(["--no-fetch"] if self.a.no_fetch else []))
         shutil.move(os.path.join(OVERLAY, "gacha_box_JAPAN.json"), os.path.join(TABLES, "gacha_box_JAPAN.json"))
 
     def events(self):

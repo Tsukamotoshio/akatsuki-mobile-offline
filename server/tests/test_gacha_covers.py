@@ -80,3 +80,11 @@ def test_incomplete_casts_do_not_replace_a_cover_painted_before(tmp_path, monkey
 def test_bundle_versions_only_grow():
     versions = {"_keys": ["a", "b"], "_values": [{"_version": 100}, {"_version": 900}]}
     assert [G.next_version(versions, key, 500.7) for key in "abc"] == [500, 901, 500]
+
+
+def test_chinese_banners_go_to_groups_with_the_same_role_and_kind():
+    T = load("covers_tc")
+    items = [{"id": 1, "up_names": ["新選組・リィン"], "pool_names": ["新選組・リィン", "x"]}, {"id": 2, "up_names": [], "pool_names": ["新選組・リィン"]},
+             {"id": 3, "up_names": [], "pool_names": ["ヨシュア・ブライト"]}, {"id": 4, "up_names": ["ヨシュア・ブライト"], "pool_names": ["ヨシュア・ブライト"]},
+             {"id": 5, "up_names": ["新選組・リィン", "x"], "pool_names": ["新選組・リィン", "x"]}]
+    assert T.plan(items) == {1: ("gacha_2", "04"), 3: ("gacha_2", "205")}

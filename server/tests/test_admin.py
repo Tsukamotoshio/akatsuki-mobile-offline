@@ -1,4 +1,5 @@
 """管理页（server/admin）：目录筛选、保存配置、HTTP 的本机和格式限制。不依赖游戏数据，表是假的。"""
+import csv
 import json
 import os
 import sys
@@ -25,6 +26,14 @@ BOXES = [{"_id": 30100, "_gachaGroupId": 30100, "_endTime": "202301010000"}, {"_
 
 
 class Design(TC.Design):
+    lang = "zh"
+    CHINESE = {3: "情人節·亞妮拉絲"}
+
+    def row(self, name, rid):
+        if name == "text_zh":
+            return {"_text": self.CHINESE[rid]} if rid in self.CHINESE else None
+        return super().row(name, rid)
+
     def table(self, name):
         return {b["_id"]: b for b in BOXES} if name == "gacha_box" else super().table(name)
 
@@ -69,6 +78,27 @@ def test_search_merges_by_default_and_filters():
             assert [r["id"] for r in pools.search({"name": ["アネラス"], "merge": ["0"]})[1]] == [30100, 30101, 30102]
             assert pools.search({"status": ["none"]})[1][0]["id"] == 30120 and pools.search({"from": ["x"], "name": ["zzz"]})[0] == 0
             assert pools.search({"from": ["²"]})[0] == 3                                           # 上标数字不是数字，当没给（不抛异常）
+
+
+def test_chinese_names_and_banners_are_offered_where_they_exist():
+    with tempfile.TemporaryDirectory() as tmp:
+        pools, cfg = make(tmp)
+        open(os.path.join(tmp, "tc_30102.jpg"), "wb").close()
+        with isolated(cfg):
+            assert pools.names()["バレンタイン・アネラス"] == "情人節·亞妮拉絲"                                   # 官方表里按编号查得到的
+            assert pools.names()["カムバックキャンペーン"] == "回歸活動"                                           # rules/names_zh.json 里的
+            rows = pools.search({"name": ["亞妮拉絲"]})[1]
+            assert [(r["id"], r["cover_zh"]) for r in rows] == [(30102, "tc_30102.jpg")]
+            assert [r["cover_zh"] for r in pools.search({"from": ["30110"]})[1]] == [None, None]
+            assert "tc_30102.jpg" in pools.cover_files() and "../accounts.json" not in pools.cover_files()
+
+
+def test_activity_names_are_the_ones_the_game_shows():
+    path = os.path.join(admin.ROOT, "..", "loc_tc", "manual", "mobile_text_manual.csv")
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        game = {r["ja"]: r["zh"] for r in csv.DictReader(f)}
+    names = admin._rules("names_zh.json")["activities"]
+    assert names == {ja: game[ja] for ja in names}
 
 
 def test_save_writes_schedule_keeps_other_keys_and_rejects_unknown_boxes():
@@ -234,7 +264,7 @@ def test_http_saves_and_restart_need_a_supervisor(tmp_path):
     try:
         status, data = call(plain, "/api/saves/backup", {})
         assert status == 200 and data["saves"][0]["name"] == data["name"]
-        assert call(plain, "/api/info")[1] == {"supervised": False, "saves": True}
+        assert call(plain, "/api/info")[1] == {"supervised": False, "saves": True, "lang": "zh"}
         assert call(plain, "/api/restart", {})[0] == 400 and calls == []                                # 没人拉起就不自己退出
         status, data = call(plain, "/api/saves/restore", {"name": data["name"]})
         assert status == 400 and "手动重启" in data["error"]                                              # 回档做了，提示手动重启

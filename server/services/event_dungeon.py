@@ -42,9 +42,13 @@ def _text(design, text_id):
     return None
 
 
-def name(design, row):
+def name_id(design, row):
     inst = design.row("dgn_instance_info", row["_instanceId"])
-    text = _text(design, inst["_instNameId"]) if inst else None
+    return inst["_instNameId"] if inst else None
+
+
+def name(design, row):
+    text = _text(design, name_id(design, row))
     return None if not text or text.startswith(PLACEHOLDER) else text
 
 

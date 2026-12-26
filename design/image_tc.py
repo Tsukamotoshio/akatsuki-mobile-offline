@@ -34,9 +34,6 @@ PICKED = {"banner_JAPAN/ad_001": "banner_ZHTW/ad_001", "banner_JAPAN/ad_009": "b
 # 卡池横幅：教学招募、各章通关招募、主角招募、三个属性招募两边是同一个池；日服 14–19 和 00 一样是「现在没有活动」。
 PICKED |= {"gacha/banner_JP/ui_gacha_banner_%02d" % jp: "gacha/banner_ZHTW/ui_gacha_banner_%02d" % tc
            for jp, tc in [(0, 0), *((n, 0) for n in range(14, 20)), *((n, n) for n in range(20, 27)), (4, 3), (5, 203), (6, 202)]}
-# 历史卡池的封面（gacha_covers.py，h 后面是组号）：同一个角色的概率提升池，十连都送这个角色的介紹信。画上去的日期和张数是台服的。
-PICKED |= {"gacha/banner_JP/ui_gacha_banner_h30185": "gacha/banner_ZHTW/ui_gacha_banner_04",          # 新選組・リィン
-           "gacha/banner_JP/ui_gacha_banner_h30195": "gacha/banner_ZHTW/ui_gacha_banner_105"}         # パーティー・クロチルダ
 
 
 def _sibling(name):

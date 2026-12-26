@@ -30,6 +30,7 @@
   .chips { display:flex; flex-direction:column; gap:8px; }
   .chip { display:flex; gap:10px; align-items:center; border:1px solid var(--line); border-radius:8px; padding:6px 8px; }
   .chip .t { flex:1; min-width:0; } .chip .t div { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .tag { display:inline-block; font-size:12px; padding:0 6px; border-radius:4px; border:1px solid var(--line); color:var(--mute); margin-left:6px; } .tag:empty { display:none; } .tag.on { color:var(--ok); border-color:var(--ok); }
   .bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
   #msg { color:var(--mute); } #msg.err { color:var(--bad); } #msg.ok { color:var(--ok); }
   @media (max-width:560px) { .detail { flex-direction:column; } .detail img, .detail .noimg, .chip img, .chip .noimg { width:100%; max-width:210px; } }
@@ -49,6 +50,7 @@
 <main>
   <h1>账号、卡池和活动管理</h1>
   <p class="hint">注册账号，开放历史限定卡池和活动。卡池保存后重新登录生效。</p>
+  <div class="bar" style="margin-bottom:10px"><span class="meta">活动名、角色名、横幅</span><select id="lang" disabled aria-label="活动名、角色名、横幅的语言"><option value="zh">繁中</option><option value="jp">日文</option></select></div>
 
   <div class="tabs"><button id="tab-accounts" aria-pressed="false" hidden>账号</button><button id="tab-normal" aria-pressed="true">普通设置</button><button id="tab-advanced" aria-pressed="false">高级设置</button></div>
 
@@ -81,7 +83,7 @@
       <button id="pd-next" class="plain">下一期</button>
     </div>
     <div class="bar" style="margin-top:10px"><button id="pd-save" disabled>开放这一期</button><span id="pd-msg" class="meta">加载中…</span></div>
-    <h3>活动</h3><div id="pd-events" class="chips"></div>
+    <h3>活动<span id="pd-kind" class="tag"></span></h3><div id="pd-events" class="chips"></div>
     <h3>卡池</h3><div id="pd-pools" class="chips"></div>
     <p id="pd-missing" class="meta"></p>
   </section>
@@ -163,6 +165,15 @@ const ELEM = {0:'-',1:'地',2:'水',3:'火',4:'风',5:'时',6:'空',7:'幻'};
 const KIND = {single_up:'单 UP', multi_up:'多 UP', no_up:'没有 UP', six:'带 ★6'};
 const STATUS = {full:'全对上 wiki 同一期', partial:'对上一半以上', weak:'只对上一部分', event:'活动配的池', none:'wiki 里没有这些 UP', wide:'UP 太多，无法核对', unverifiable:'没有 UP，无法核对'};
 const $ = id => document.getElementById(id);
+let names = {}, chinese = false;          // names：日文名 → 繁中名；chinese：名字和横幅显示繁中
+const tr = n => chinese && names[n] || n;
+function keepLang(zh) { chinese = zh; $('lang').value = zh ? 'zh' : 'jp'; }
+async function loadNames() {
+  let chosen = null;
+  try { chosen = localStorage.getItem('names'); } catch (e) { /* 存不了就每次按游戏的语言 */ }
+  names = await (await fetch('/api/names')).json();
+  keepLang((chosen || (await (await fetch('/api/info')).json()).lang) === 'zh'); $('lang').disabled = false;
+}
 let active = [], saved = [], rows = [];   // active: 要保存的 [{id, boxes, ...}]（没保存的改动也在里面）；saved：上次保存的卡池号
 
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
@@ -173,9 +184,9 @@ function ask(text, value) {
   box.showModal();
   return new Promise(done => box.addEventListener('close', () => { const ok = box.returnValue === 'ok'; done(typed ? (ok ? $('ask-value').value.trim() : null) : ok); }, {once: true}));
 }
-function title(r) { return r.up_names.length ? r.up_names.join('、') : r.head ? r.head + '（BOX）' : '整池 ' + r.size + ' 人'; }
+function title(r) { return r.up_names.length ? r.up_names.map(tr).join('、') : r.head ? tr(r.head) + '（BOX）' : '整池 ' + r.size + ' 人'; }
 function label(r) { return r.id + ' · ' + title(r) + ' · ' + (ELEM[r.element] || '-') + ' · ' + (r.date || '无日期') + (r.merged.length ? '（合并 ' + r.merged.length + '）' : ''); }
-function img(r) { return r.cover ? '<img src="/cover/' + encodeURIComponent(r.cover) + '" alt="">' : '<div class="noimg">无封面图</div>'; }
+function img(r) { const file = chinese && r.cover_zh || r.cover; return file ? '<img src="/cover/' + encodeURIComponent(file) + '" alt="">' : '<div class="noimg">无封面图</div>'; }
 function detail(r) {
   if (!r) return '<span class="meta">没有符合条件的池</span>';
   return img(r) + '<div class="meta"><div><b>' + esc(r.id) + '</b> ' + esc(title(r)) + '</div>' +
@@ -206,8 +217,10 @@ function refresh() { clearTimeout(timer); timer = setTimeout(load, 250); }
 async function load() {
   $('count').textContent = '加载中…';
   const res = await (await fetch('/api/pools?' + query())).json();
+  const kept = (rows[$('pick').value] || {}).id;
   rows = res.rows;
   $('pick').innerHTML = rows.map((r, i) => '<option value="' + i + '"' + (r.active ? ' style="color:#177245"' : '') + '>' + esc(label(r)) + (r.active ? '  ✓ 已开放' : '') + '</option>').join('');
+  if (rows.some(r => r.id === kept)) $('pick').value = rows.findIndex(r => r.id === kept);
   $('count').textContent = '共 ' + res.total + ' 个' + (res.total > rows.length ? '，只列前 ' + rows.length + ' 个，请加筛选' : '');
   show();
 }
@@ -232,7 +245,6 @@ $('save').onclick = async () => {
   active = body.active; unknownBoxes = body.unknown; saved = active.flatMap(r => r.boxes).concat(unknownBoxes); drawActive(unknownBoxes); loadPeriods();
   $('msg').textContent = '已保存，客户端重新登录后生效'; $('msg').className = 'ok'; load();
 };
-loadState().then(load);
 
 async function post(path, body) {
   const res = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
@@ -333,21 +345,26 @@ $('account-list').addEventListener('click', async e => {
 initServerBox();
 
 let evState = {active: {}, items: [], dungeons: []};
-function evLabel(it) { return (it.book === 2 ? '[大乱闘] ' : '') + it.name + ' · ' + it.start + ' – ' + it.end + ' · ' + it.stages + ' 关' + (it.days ? '（逐日放 ' + it.days + ' 天）' : '') + ' · ' + it.key; }
+function evLabel(it) { return (it.book === 2 ? '[大乱闘] ' : '') + tr(it.name) + ' · ' + it.start + ' – ' + it.end + ' · ' + it.stages + ' 关' + (it.days ? '（逐日放 ' + it.days + ' 天）' : '') + ' · ' + it.key; }
 function inRange(start) {
   const from = $('ev-from').value, to = $('ev-to').value, m = (start || '').slice(0, 7);
   return (!from || (m && m >= from)) && (!to || (m && m <= to));
 }
+const picked = {};                       // 活动副本：勾了或去掉了、还没保存的
+$('dg-list').addEventListener('change', e => { if (e.target.dataset.dg) picked[e.target.dataset.dg] = e.target.checked; });
 function drawDungeons() {
-  const shown = evState.dungeons.filter(d => d.active || inRange(d.start));
-  $('dg-list').innerHTML = shown.length ? shown.map(d => '<label class="chip" style="flex-direction:row;color:var(--ink);font-size:14px"><input type="checkbox" data-dg="' + d.id + '"' + (d.active ? ' checked' : '') + '><div class="t"><b>' + esc(d.name) + '</b> <span class="meta">' + d.id + ' · ' + (d.start ? d.start + ' – ' + d.end : '无档期') + '</span></div></label>').join('') : '<span class="meta">这个档期范围里没有活动副本</span>';
+  const on = d => picked[d.id] === undefined ? d.active : picked[d.id];
+  const shown = evState.dungeons.filter(d => d.active || on(d) || inRange(d.start));
+  $('dg-list').innerHTML = shown.length ? shown.map(d => '<label class="chip" style="flex-direction:row;color:var(--ink);font-size:14px"><input type="checkbox" data-dg="' + d.id + '"' + (on(d) ? ' checked' : '') + '><div class="t"><b>' + esc(tr(d.name)) + '</b> <span class="meta">' + d.id + ' · ' + (d.start ? d.start + ' – ' + d.end : '无档期') + '</span></div></label>').join('') : '<span class="meta">这个档期范围里没有活动副本</span>';
 }
 function drawEvents() {
   drawDungeons();
-  const names = Object.fromEntries(evState.items.map(it => [it.key, it]));
+  const items = Object.fromEntries(evState.items.map(it => [it.key, it]));
   const keys = Object.keys(evState.active);
-  $('ev-active').innerHTML = keys.length ? keys.map(k => '<div class="chip"><div class="t"><b>' + esc(names[k] ? names[k].name : k) + '</b> <span class="meta">' + esc(k) + ' · 从 ' + esc(evState.active[k]) + ' 开放</span></div><button class="plain" data-evdel="' + esc(k) + '">关闭</button></div>').join('') : '<span class="meta">没有开放的历史活动关卡</span>';
+  $('ev-active').innerHTML = keys.length ? keys.map(k => '<div class="chip"><div class="t"><b>' + esc(items[k] ? tr(items[k].name) : k) + '</b> <span class="meta">' + esc(k) + ' · 从 ' + esc(evState.active[k]) + ' 开放</span></div><button class="plain" data-evdel="' + esc(k) + '">关闭</button></div>').join('') : '<span class="meta">没有开放的历史活动关卡</span>';
+  const kept = $('ev-pick').value;
   $('ev-pick').innerHTML = evState.items.filter(it => inRange(it.start)).map(it => '<option value="' + esc(it.key) + '">' + esc(evLabel(it)) + (evState.active[it.key] ? '  ✓ 已开放' : '') + '</option>').join('');
+  if ([...$('ev-pick').options].some(o => o.value === kept)) $('ev-pick').value = kept;
   $('brawl').textContent = evState.brawl_week;
 }
 async function saveEvents(active) {
@@ -357,13 +374,13 @@ async function saveEvents(active) {
 $('ev-add').onclick = () => { const k = $('ev-pick').value; if (k && $('ev-date').value) saveEvents(Object.assign({}, evState.active, {[k]: $('ev-date').value})); else $('ev-msg').textContent = '先选活动和开放日'; };
 $('ev-active').addEventListener('click', e => { const k = e.target.dataset.evdel; if (k) { const a = Object.assign({}, evState.active); delete a[k]; saveEvents(a); } });
 $('ev-from').addEventListener('input', drawEvents); $('ev-to').addEventListener('input', drawEvents);
+const forget = () => { for (const id in picked) delete picked[id]; };
 $('dg-save').onclick = async () => {
   const ids = [...document.querySelectorAll('[data-dg]')].filter(x => x.checked).map(x => +x.dataset.dg);   // 开着的总在列表里（不受筛选影响），所以列表就是全部
-  try { evState = await post('/api/dungeons/active', {active: ids}); drawEvents(); loadPeriods(); $('dg-msg').textContent = '已保存'; $('dg-msg').className = 'meta st-full'; }
+  try { evState = await post('/api/dungeons/active', {active: ids}); forget(); drawEvents(); loadPeriods(); $('dg-msg').textContent = '已保存'; $('dg-msg').className = 'meta st-full'; }
   catch (e) { $('dg-msg').textContent = e.message; $('dg-msg').className = 'meta st-none'; }
 };
 async function loadEvents() { evState = await (await fetch('/api/events')).json(); $('ev-date').value = evState.today; drawEvents(); }
-loadEvents();
 
 let pd = {current: '', pools: {}, periods: []}, pdAt = -1;   // pdAt：正在看的是第几期
 function showTab(name) {
@@ -372,9 +389,13 @@ function showTab(name) {
 $('tab-accounts').onclick = () => showTab('accounts');
 $('tab-normal').onclick = () => showTab('normal');
 $('tab-advanced').onclick = () => showTab('advanced');
+function pdMark(p) {                      // 这一期开的是什么
+  const has = kind => p.activities.some(a => a.kind === kind);
+  return p.activities.length ? [p.pools.length && '卡池', has('training') && '活动关卡', has('dungeon') && '活动副本'].filter(Boolean).join('＋') : '只有卡池';
+}
 function pdLabel(p) {
-  const names = p.activities.map(a => a.name).concat(p.pools.map(i => title(pd.pools[i])));
-  return p.start.slice(5) + ' · ' + [...new Set(names)].slice(0, 3).join('、') + (p.start === pd.current ? '  ✓ 已开放' : '');
+  const shown = p.activities.map(a => tr(a.name)).concat(p.pools.map(i => title(pd.pools[i])));
+  return p.start.slice(5) + ' 【' + pdMark(p) + '】 ' + [...new Set(shown)].slice(0, 3).join('、') + (p.start === pd.current ? '  ✓ 已开放' : '');
 }
 function drawPeriod() {
   const p = pd.periods[pdAt], now = pd.periods.find(x => x.start === pd.current);
@@ -384,9 +405,10 @@ function drawPeriod() {
   const year = p.start.slice(0, 4);
   $('pd-year').innerHTML = [...new Set(pd.periods.map(x => x.start.slice(0, 4)))].map(y => '<option' + (y === year ? ' selected' : '') + '>' + y + '</option>').join('');
   $('pd-pick').innerHTML = pd.periods.map((x, i) => x.start.startsWith(year) ? '<option value="' + i + '"' + (i === pdAt ? ' selected' : '') + '>' + esc(pdLabel(x)) + '</option>' : '').join('');
-  $('pd-events').innerHTML = p.activities.map(a => '<div class="chip"><div class="t"><b>' + esc(a.name) + '</b> <span class="meta">' + (a.kind === 'dungeon' ? '活动副本 · ' : '活动关卡 · ') + a.start + ' – ' + a.end + '</span></div></div>').join('') || '<span class="meta">这一期没有活动</span>';
+  $('pd-events').innerHTML = p.activities.map(a => '<div class="chip"><div class="t"><b>' + esc(tr(a.name)) + '</b> <span class="meta">' + (a.kind === 'dungeon' ? '活动副本 · ' : '活动关卡 · ') + a.start + ' – ' + a.end + '</span></div></div>').join('') || '<span class="meta">这一期没有活动</span>';
+  $('pd-kind').textContent = pdMark(p); $('pd-kind').className = 'tag' + (p.activities.length ? ' on' : '');
   $('pd-pools').innerHTML = p.pools.map(i => pd.pools[i]).map(r => '<div class="chip">' + img(r) + '<div class="t"><div><b>' + esc(title(r)) + '</b></div><div class="meta">' + r.id + ' · ' + (ELEM[r.element] || '-') + '</div></div></div>').join('') || '<span class="meta">这一期没有可开放的限定卡池</span>';
-  $('pd-missing').textContent = p.missing.length ? '没有对应卡池：' + p.missing.join('、') : '';
+  $('pd-missing').textContent = p.missing.length ? '没有对应卡池：' + p.missing.map(tr).join('、') : '';
 }
 async function loadPeriods() {
   const seen = pd.periods[pdAt];
@@ -407,10 +429,20 @@ $('pd-pick').onchange = () => goPeriod(+$('pd-pick').value);
 $('pd-save').onclick = async () => {
   if ((!pd.current || !$('save').disabled) && !await ask('高级设置里自选的卡池和活动会换成这一期的，继续？')) return;
   $('pd-save').disabled = true;
-  try { pd = await post('/api/period', {start: pd.periods[pdAt].start}); drawPeriod(); $('pd-msg').textContent = '已开放，重新登录后生效'; $('pd-msg').className = 'meta st-full'; loadState().then(load); loadEvents(); }
+  try { pd = await post('/api/period', {start: pd.periods[pdAt].start}); drawPeriod(); $('pd-msg').textContent = '已开放，重新登录后生效'; $('pd-msg').className = 'meta st-full'; forget(); loadState().then(load); loadEvents(); }
   catch (e) { drawPeriod(); $('pd-msg').textContent = e.message; $('pd-msg').className = 'meta st-none'; }
 };
-loadPeriods();
+$('lang').onchange = () => {
+  keepLang($('lang').value === 'zh');
+  try { localStorage.setItem('names', chinese ? 'zh' : 'jp'); } catch (e) { /* 只在这一次有效 */ }
+  redraw();
+};
+function redraw() {
+  drawActive(unknownBoxes); drawEvents(); refresh();
+  if (pd.periods.length) drawPeriod();
+}
+loadState().then(load); loadEvents(); loadPeriods();
+loadNames().then(redraw).catch(() => keepLang(false));
 </script>
 </body>
 </html>

@@ -8,12 +8,13 @@
      用设备上现成的 nguiatlases_gacha_3 当模板（预制件、材质、着色器照抄，只换名字和贴图）；
   3. 图集包要登记进 assetbundleHolder（路径 → 包名、包的版本和大小），sprite_JAPAN 加一行 id → 图集（id = 1110000 + 组号 - 30000），
      gacha_box_JAPAN 里补的池的 _boxCover 换成这个 id（design/gacha_history.build 的 covers 参数）。
+给了 --tw-obb（繁中版）时，台服自带同一角色横幅的组换成那张（covers_tc.py）。
 卡面和头像都取不到的组（没给 --obb 时设备拷贝里没有的那些）继续用中性的占位封面（「現在、イベントはありません」）。
 holder 读补丁服覆盖目录 data/overlay 里已有的（有的话），不冲掉地城背景、宝箱消失在里面的登记。
 输出目录（照设备上 files/ 的结构）：design/design_bin_1_*.unity3d、holder/assetbundleHolder.unity3d、ngui/atlases/nguiatlases_gachacv_*.unity3d，
   还有 gacha_box_JAPAN.json（服务器读，覆盖 data/design 里的同名文件）。全部装进去（设备上 files/ 对应目录，同名覆盖）才完整：设计包、holder、图集包、服务器 JSON 是一套。
 版权：横幅图本质上是游戏本体的图，可以进发布包；但仓库只放脚本，图和生成的包都不提交（data/ 和输出目录都在 .gitignore 里）。
-用法：python tools/jp_mobile/design/gacha_covers.py --files <设备 files/ 目录的拷贝（要有 design/ holder/ ngui/atlases/）> --out <输出目录> [--obb <日服 main.360.com.userjoy.brcmjp.obb>] [--covers data/covers] [--no-fetch]
+用法：python tools/jp_mobile/design/gacha_covers.py --files <设备 files/ 目录的拷贝（要有 design/ holder/ ngui/atlases/）> --out <输出目录> [--obb <日服 main.360.com.userjoy.brcmjp.obb>] [--tw-obb <台服 OBB>] [--covers data/covers] [--no-fetch]
   先跑 gacha_wiki.py 得到 data/gacha_wiki.json 和 data/gacha_banners.json，再跑 gacha_extra.py 把缺的池补进 data/design/gacha_JAPAN.json（export.py 会重写这个文件，重导后要再补）。
 """
 import argparse
@@ -355,7 +356,7 @@ def holder_source(files):
     return OVERLAY_HOLDER if os.path.exists(OVERLAY_HOLDER) else os.path.join(files, "holder", "assetbundleHolder.unity3d")
 
 
-def build(files, out, covers_dir, no_fetch=False, obb=None):
+def build(files, out, covers_dir, no_fetch=False, obb=None, tw_obb=None):
     sys.path.insert(0, ROOT)
     from server.data import Design
     from server.services import gacha_catalog
@@ -364,7 +365,8 @@ def build(files, out, covers_dir, no_fetch=False, obb=None):
     with open(os.path.join(DATA, "gacha_banners.json"), encoding="utf-8") as f:
         banners = json.load(f)
     design = Design()
-    chosen = plan(gacha_catalog.build(design, wiki, banners), banners)
+    items = gacha_catalog.build(design, wiki, banners)
+    chosen = plan(items, banners)
     template = sorted(glob.glob(os.path.join(files, "ngui", "atlases", "nguiatlases_gacha_3_*.unity3d")))[-1:]
     holder = holder_source(files)
     if not template or not os.path.exists(holder):
@@ -373,6 +375,7 @@ def build(files, out, covers_dir, no_fetch=False, obb=None):
     paths = {b["file"]: os.path.join(covers_dir, b["file"]) for _, b in chosen}
     if not no_fetch:
         fetch([b for _, b in chosen if "url" in b], covers_dir)
+    chinese = _sibling("covers_tc").extract(tw_obb, items, covers_dir) if tw_obb else {}
     atlas_dir = os.path.join(out, "ngui", "atlases")
     os.makedirs(atlas_dir, exist_ok=True)
     before = set(glob.glob(os.path.join(atlas_dir, "nguiatlases_gachacv_*.unity3d")))
@@ -382,7 +385,7 @@ def build(files, out, covers_dir, no_fetch=False, obb=None):
     registered, per, now = [], capacity(template[0]), time.time()
     for k in range(math.ceil(len(chosen) / per)):
         part = chosen[k * per:(k + 1) * per]
-        images = [(cover_name(g), sheet(paths[b["file"]])) for g, b in part]
+        images = [(cover_name(g), sheet(chinese.get(g) or paths[b["file"]])) for g, b in part]
         key = BUNDLE_KEY % (k + 1)
         version = next_version(versions, key, now)
         name = os.path.basename(key)[:-len(".unity3d")] + "_%d.unity3d" % version
@@ -406,9 +409,10 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--covers", default=os.path.join(DATA, "covers"))
     ap.add_argument("--obb", help="日服 OBB：设备拷贝里没有的角色卡面从这里取")
+    ap.add_argument("--tw-obb", help="台服 OBB：有繁中横幅的组用繁中的")
     ap.add_argument("--no-fetch", action="store_true", help="横幅不下载，用 --covers 里已有的")
     a = ap.parse_args()
-    chosen, added = build(a.files, a.out, a.covers, a.no_fetch, a.obb)
+    chosen, added = build(a.files, a.out, a.covers, a.no_fetch, a.obb, a.tw_obb)
     print("%d 个组配上了封面（共补 %d 个池）→ %s" % (len(chosen), len(added), a.out))
 
 

@@ -38,6 +38,8 @@ from .services import training_event as TE
 log = logging.getLogger(__name__)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
+RULES = os.path.join(ROOT, "rules")
+CHINESE_COVER = "tc_%d.jpg"                # 组的繁中横幅（design/covers_tc.py 从台服客户端裁出来的），多数组没有
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin_page.html")
 RESTART_CODE = 75                         # 管理页要求重启时游戏服进程的退出码；由 run_servers.py 拉起（环境变量 AKATSUKI_SUPERVISED）
 SAVE_KEYS = {"currencies": dict, "items": dict, "roles_owned": list}     # 拿来认导入的文件：有就得是这个类型（新号可能没有）；quests 一定有
@@ -60,6 +62,11 @@ def _json_file(name):
         return []
 
 
+def _rules(name):
+    with open(os.path.join(RULES, name), encoding="utf-8") as f:
+        return json.load(f)
+
+
 def _read(path):
     try:
         with open(path, "rb") as f:
@@ -78,7 +85,7 @@ class Pools:
         self.config_path = config_path or schedule.CONFIG_PATH
         self.covers_dir = covers_dir or os.path.join(DATA, "covers")
         self._items = None
-        self._periods = None
+        self._periods = self._names = None
         self._lock = threading.Lock()
 
     def items(self):
@@ -104,17 +111,33 @@ class Pools:
                 self._periods = PERIODS.build(items, self._banners(), activities)
             return self._periods
 
+    def names(self):
+        """{日文名: 繁中名}：卡池里的角色和活动。查不到译名的不在里面。"""
+        with self._lock:
+            if self._names is None:
+                design, given = self.design, _rules("names_zh.json")
+                roles = {r for row in design.table("gacha").values() for r in row["_role"] if r}
+                pairs = [(CATALOG.role_name(design, r), CATALOG.role_name(design, r, "text_zh")) for r in sorted(roles)]
+                pairs += Events(design).chinese()
+                self._names = {**given["others"], **{ja: zh for ja, zh in reversed(pairs) if ja and zh}, **given["activities"]}
+            return self._names
+
     def box_ids(self):
         return {b for it in self.items() for b in it["boxes"]}
 
     def active(self):
         return [int(i) for i in schedule.config()["gacha_limited"]]      # 读全局配置（schedule.CONFIG_PATH）：服务器用的就是它
 
+    def cover_files(self):
+        return {f for it in self.items() for f in (it["cover"], CHINESE_COVER % it["id"]) if f}
+
     def view(self, it, active):
         has_cover = bool(it["cover"]) and os.path.exists(os.path.join(self.covers_dir, it["cover"]))
+        chinese = CHINESE_COVER % it["id"]
         keep = {k: it[k] for k in ("id", "boxes", "up_names", "element", "klass", "kind", "status", "date", "column", "extra", "merged", "size")}
         head = it["pool_names"][0] if not it["up_names"] and len(it["pool_names"]) == 1 else None       # 没有 UP、最高稀有度只有一个角色：BOX 池的头奖
-        return dict(keep, head=head, cover=it["cover"] if has_cover else None, active=any(b in active for b in it["boxes"]))
+        return dict(keep, head=head, cover=it["cover"] if has_cover else None,
+                    cover_zh=chinese if os.path.exists(os.path.join(self.covers_dir, chinese)) else None, active=any(b in active for b in it["boxes"]))
 
     def search(self, query):
         """query 是 parse_qs 的结果。返回 (总数, 前 MAX_ROWS 个)；合并默认开。"""
@@ -127,8 +150,10 @@ class Pools:
         items = self.items()
         if one("merge") != "0":
             items = CATALOG.dedupe(items)
-        found = CATALOG.filter_items(items, one("name") or None, number("element"), number("klass"), one("kind") or None, number("from"), number("to"),
+        found = CATALOG.filter_items(items, None, number("element"), number("klass"), one("kind") or None, number("from"), number("to"),
                                      one("status") or None, one("hide_extra") == "1")
+        if one("name"):                                                         # 日文名、繁中名都能搜
+            found = [it for it in found if any(one("name") in n or one("name") in self.names().get(n, "") for n in it["up_names"] or it["pool_names"])]
         active = set(self.active())
         return len(found), [self.view(it, active) for it in found[:MAX_ROWS]]
 
@@ -189,6 +214,11 @@ class Events:
             if row and row["_text"] and not row["_text"].startswith("字符串编号错误"):
                 return row["_text"]
         return None
+
+    def chinese(self):
+        """[(日文名, 官方繁中名)]：活动关卡和活动副本。"""
+        ids = [a["name"] for a in TE.catalog(self.design).activities.values()] + [ED.name_id(self.design, row) for row, _ in ED.candidates(self.design)]
+        return [(self._name(i), (self.design.row("text_zh", i) or {}).get("_text")) for i in ids]
 
     def items(self):
         out = []
@@ -384,7 +414,9 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
             if url.path == "/api/periods":
                 return self._reply(200, Periods(pools, events()).state())
             if url.path == "/api/info":
-                return self._reply(200, {"supervised": supervised, "saves": saves is not None})
+                return self._reply(200, {"supervised": supervised, "saves": saves is not None, "lang": pools.design.lang})
+            if url.path == "/api/names":
+                return self._reply(200, pools.names())
             if url.path == "/api/saves" and saves:
                 number = parse_qs(url.query).get("account", [str(FIRST)])[0]
                 try:
@@ -405,7 +437,7 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
                     return self._reply(400, {"error": "账号文件读不了：%s" % e})
             if url.path.startswith("/cover/"):
                 name = unquote(url.path[len("/cover/"):])
-                data = _read(os.path.join(pools.covers_dir, name)) if name in {it["cover"] for it in pools.items() if it["cover"]} else None
+                data = _read(os.path.join(pools.covers_dir, name)) if name in pools.cover_files() else None
                 if data:
                     return self._reply(200, data, "image/png" if name.endswith(".png") else "image/jpeg")
             self._reply(404, {"error": "没有这个页面"})
