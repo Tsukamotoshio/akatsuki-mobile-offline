@@ -172,10 +172,11 @@ def add_classes(work, parts, java, tmp, run, number):
     shutil.move(os.path.join(dex, "classes.dex"), os.path.join(work, "classes%d.dex" % number))
 
 
-def add_files(apk, cache, obb):
+def add_files(apk, cache, obb, changed):
     """往还没签名的 APK 里加大文件（不经过 apktool，省得解出来再压一遍）。
     OBB 里的资源并进来：Unity 的资源在 OBB 里和在 APK 里路径一样，没有 OBB 时引擎直接从 APK 读，装一个文件就能玩。
-    资源包有更新的直接换成新的（连同登记它们的 holder），客户端第一次打开就是最新，不用下载。"""
+    资源包有更新的直接换成新的（连同登记它们的 holder），客户端第一次打开就是最新，不用下载。
+    changed：{OBB 里的路径: 换成的内容}。"""
     files = patch_files(cache)
     bundles = {rel: path for rel, path in files.items() if rel.endswith(".unity3d")}
     newer = {"assets/" + stem(rel) for rel in bundles}
@@ -188,7 +189,7 @@ def add_files(apk, cache, obb):
                 raise SystemExit("OBB 和 APK 里都有 %s" % info.filename)
             new = zipfile.ZipInfo(info.filename, info.date_time)
             new.compress_type = info.compress_type
-            z.writestr(new, src.read(info))
+            z.writestr(new, changed[info.filename] if info.filename in changed else src.read(info))
         for rel, path in files.items():
             bundle = rel in bundles
             z.write(path, ("assets/" if bundle else FILES) + rel, zipfile.ZIP_STORED if bundle else zipfile.ZIP_DEFLATED)
