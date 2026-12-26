@@ -110,6 +110,14 @@ def test_ten_pull_charges_price_b_and_the_last_slot_comes_only_from_marked_rows(
     assert any(draw(setup(), 21, 2, 0, seed)["rolled"][0] == 301 for seed in range(5))   # 前 9 格不限于带标记的行
 
 
+def test_some_boxes_add_an_item_for_every_role_of_a_rarity(monkeypatch):
+    monkeypatch.setattr(GD, "gifts", lambda: {20: {3: (TICKET, 50)}})
+    s = setup()
+    rolled = draw(s, 20, kind=2)["rolled"]
+    low = sum(rid in (301, 302) for rid in rolled)
+    assert 0 < low < 10 and GD.B.count(s, TICKET) == 50 * low
+
+
 def test_second_method_is_used_when_affordable_else_the_first():
     s = setup(items={str(TICKET): {"a": 10, "slot": 1, "bp": 3}}, item_slot_next=2)
     r = draw(s, 20, 2)
