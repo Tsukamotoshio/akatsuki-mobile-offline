@@ -159,6 +159,8 @@ class Ctx:
     def state(self, key, default=None):
         if key not in self._work:
             v = self.session.get(key, default)
+            if v is None:                            # 没有这个键：不留 None，后面带默认值的读取和工作副本才拿得到默认值
+                return None
             self._work[key] = copy.deepcopy(v)
         return self._work[key]
 

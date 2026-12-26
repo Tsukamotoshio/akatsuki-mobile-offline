@@ -127,3 +127,12 @@ def test_what_a_failure_did_not_touch_stays_the_same_object():
     mine.append(2)
     ctx.commit()
     assert ctx.session["mine"] == [1, 2]
+
+
+def test_reading_a_missing_key_does_not_hide_later_defaults():
+    ctx = Ctx(None, {})
+    assert ctx.state("quests") is None
+    assert ctx.state("quests", {}) == {}
+    ctx = Ctx(None, {})
+    ctx.state("items")
+    assert ctx.work(("items",)).get("items", {}) == {}
