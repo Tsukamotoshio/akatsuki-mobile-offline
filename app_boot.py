@@ -110,8 +110,7 @@ def main(apk, root):
         os.chdir(app)
         sys.path.insert(0, app)
         os.environ["AKATSUKI_SUPERVISED"] = "1"          # 进程退出后系统会把服务拉起来，管理页的重启按钮可用
-        from server import config, rowfile
-        json.load = rowfile.json_load                    # 旧战斗代码的大数据文件打包时换了格式，见 embed.compact
+        from server import config
         apply_app_config(app, config)
         from server import main as server
         sys.argv = ["server"]

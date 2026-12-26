@@ -244,9 +244,8 @@ def test_reset_box_charges_and_forgets_the_draws():
 def call(session, ints, at=NOW):
     router = Router()
     N.register(router)
-    providers = TS.Legacy().providers()
     log = Counted()
-    ctx = Ctx(FixedClock(at), session, design=D, legacy=providers, events=log)
+    ctx = Ctx(FixedClock(at), session, design=D, events=log)
     return router.dispatch(ctx, Rpc.make(S_GACHA, u32=[[1], list(ints)])), log
 
 
@@ -297,8 +296,7 @@ def test_routes_for_daily_price_last_one_reset_and_new_day():
     N.register(router)
 
     def go(session, cmd, box_id):
-        providers = TS.Legacy().providers()
-        return router.dispatch(Ctx(FixedClock(NOW), session, design=D, legacy=providers), Rpc.make(S_GACHA, u32=[[cmd], [box_id]]))
+        return router.dispatch(Ctx(FixedClock(NOW), session, design=D), Rpc.make(S_GACHA, u32=[[cmd], [box_id]]))
     t = setup()
     assert go(t, 7, 26)[0].u32 == ((8,), (0, 8, 26))                                     # 还没抽空
     draw(t, 26, 1, 3)

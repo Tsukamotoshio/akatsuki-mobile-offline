@@ -115,9 +115,8 @@ def test_use_potion_refusals_change_nothing():
 def call(session, cmd, ints=(), at=NOW):
     router = Router()
     N.register(router)
-    providers = TS.Legacy().providers()
     log = Counted()
-    ctx = Ctx(FixedClock(at), session, design=Design(), legacy=providers, events=log)
+    ctx = Ctx(FixedClock(at), session, design=Design(), events=log)
     out = router.dispatch(ctx, Rpc.make(S_SHOP, u32=[[cmd], list(ints)], strs=[[]]))
     return out, log
 

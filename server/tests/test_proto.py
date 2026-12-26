@@ -33,10 +33,10 @@ def test_coverage_status():
     spec.loader.exec_module(cov)
     energy, mall, raid = MODULES["energy"], MODULES["mall"], MODULES["raid"]
     cmd = min(energy.up.values())
-    table = cov.status({(energy.up_index, cmd)}, {mall.up_index})
-    assert (next(r for r in table["energy"] if r[1] == cmd)[2], table["mall"][0][2]) == ("新", "旧")
+    table = cov.status({(energy.up_index, cmd)})
+    assert (next(r for r in table["energy"] if r[1] == cmd)[2], table["mall"][0][2]) == ("有", "—")
     assert {r[2] for r in table["raid"]} == {"—"} and "apk_noti" not in table     # 只有下行的模块不列
-    assert cov.new_routes() and raid.bucket == "s32"
+    assert cov.routes() and raid.bucket == "s32"
 
 
 def test_every_client_module_has_a_file_or_a_reason():

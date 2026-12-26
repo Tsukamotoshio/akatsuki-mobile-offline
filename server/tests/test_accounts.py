@@ -13,9 +13,8 @@ from server.save import Store                                      # noqa: E402
 @pytest.fixture
 def book(tmp_path, monkeypatch):
     monkeypatch.setattr(A, "ROUNDS", 1)
-    main = Store(str(tmp_path / "save_state.json"), ["quests"])
-    main.save({"quests": {"1": 1}})
-    return lambda: A.Accounts(str(tmp_path / "accounts.json"), main, str(tmp_path / "saves"))
+    Store(str(tmp_path / "saves" / "1.json"), ["quests"]).save({"quests": {"1": 1}})
+    return lambda: A.Accounts(str(tmp_path / "accounts.json"), str(tmp_path / "saves"), ["quests"], str(tmp_path / "backups"))
 
 
 def test_first_account_takes_over_the_existing_save_and_others_get_their_own(book):
@@ -35,13 +34,17 @@ def test_the_session_gets_the_save_itself(book):
     assert accounts.open_save("Lloyd", b"pass").restore() == {"quests": {"1": 1}} and accounts.list()[0]["last_login"] > 0
 
 
-def test_keys_added_later_are_saved_for_every_account(book):
+def test_each_day_the_first_login_leaves_a_copy(book, tmp_path):
     accounts = book()
-    accounts.login("Lloyd", b"pass", 1)
-    second = accounts.login("Elie", b"pass", 1)[1]
-    accounts.store(1).add_keys(["items"])
-    second.save({"quests": {"1": 1}, "items": {"1": 2}})
-    assert second.restore()["items"] == {"1": 2}
+    store = accounts.open_save("Lloyd", b"pass")
+    accounts.open_save("Elie", b"pass").save({"quests": {"2": 2}})
+    assert len(os.listdir(tmp_path / "backups")) == 1                    # 新账号还没有存档可留
+    store.save({"quests": {"1": 9}})
+    accounts.open_save("Lloyd", b"pass")                                 # 同一天再登录：还是当天最早的那份
+    accounts.open_save("Elie", b"pass")
+    [name] = [n for n in os.listdir(tmp_path / "backups") if n != "2"]
+    assert json.loads((tmp_path / "backups" / name).read_text(encoding="utf-8"))["quests"] == {"1": 1}
+    assert os.listdir(tmp_path / "backups" / "2") == [name]
 
 
 @pytest.mark.parametrize("name,password", [("Lloyd", b"wrong"), ("abc", b"pass"), ("a" * 21, b"pass"), ("ロイドさん", b"pass"), ("../../x", b"pass"), ("Randy", b"123"), ("Randy", b"1" * 65)])

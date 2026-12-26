@@ -97,9 +97,8 @@ class Build:
         self.run("design/event_spots.py", "--bundles", design, "--out", design)
 
     def server(self):
-        """旧战斗代码读的数据、地城楼层"""
-        self.run("legacy_data/build.py", "--install")
-        self.run("legacy_data/floors.py", "--obb", self.a.obb)
+        """地城楼层"""
+        self.run("design/dungeon_floors.py", "--obb", self.a.obb)
 
     def config(self):
         """电脑上起服务器用的 config/server.json：下载缓存在哪、界面语言、客户端看到的电脑地址"""

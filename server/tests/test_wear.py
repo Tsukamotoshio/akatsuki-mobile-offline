@@ -80,7 +80,7 @@ class Game:
         N.subscribe(self.events)
 
     def ctx(self):
-        return Ctx(None, self.session, design=Design(), events=self.events, legacy={"role_extra": None})
+        return Ctx(None, self.session, design=Design(), events=self.events)
 
     def wear(self, eq_type, slot, iid, uid="role-local-201"):
         ctx = self.ctx()

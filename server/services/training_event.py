@@ -265,7 +265,7 @@ def rush(design, s, rules, rewards, te, times, now_ts):
     服务器再核一遍：能进（startable）、今天剩的次数够 times 回、通关过且评价星都拿到（星是旧实现的判法，客户端有没有这条没核对）。
     每回 _rushGift 抽一次（池子是随机的），分队经验 _rewardExp 每回一份；放不下就拒绝（抛 Refused，s 可能改了一半，调用方丢弃整份工作副本）。
     旧实现的扫荡还会发奖励编辑器的追加奖励、说明文食材、礼盒缺失时退回 _rewardType，这里都不做：表里可扫荡的 2121 关礼盒都在、都有内容、没有食材关；
-    奖励编辑器是原作者的功能，战斗通关走旧代码还发，扫荡不发。
+    奖励编辑器是原作者的功能，不搬。
     返回 {"ap_updates", "changes", "updates": 货币更新, "got": 得到的东西, "exp": 总分队经验, "entrance": 现在的进入次数}。"""
     row = startable(design, s, te, now_ts)
     if not 1 <= times <= RUSH_MAX:

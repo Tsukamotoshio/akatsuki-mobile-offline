@@ -1,5 +1,5 @@
 """RPC 模块哈希（rpc.index）。上行 S_*（客户端 → 服务器），下行 C_*。用到哪个加哪个。
-数值和原作者 legacy/rpc_ids.py 一致（手游和 PC 的 40 个共有模块哈希相同，见本地 docs/findings/06-jp-mobile.md）。
+手游和 PC 的 40 个共有模块哈希相同（见本地 docs/findings/06-jp-mobile.md）。
 """
 S_SESSION, C_SESSION = -1862137685, -1867675843
 S_STATUS, C_STATUS = -1278837488, -1301679482
@@ -14,7 +14,7 @@ S_ORBMENT, C_ORBMENT = 1311801784, 1335823918
 S_ROLE_SHOP, C_ROLE_SHOP = 730053871, 707539833
 S_STAR_PLATE, C_STAR_PLATE = -1876946172, -1852859246
 S_STAR_STONE, C_STAR_STONE = -1490219975, -1501396049
-# 手游独有模块（PC 的 rpc_ids.py 里没有）
+# 手游独有模块（PC 版没有）
 S_BEGINNER_CARNIVAL, C_BEGINNER_CARNIVAL = -1932202340, -1921294070
 S_MAIL, C_MAIL = -1839576377, -1812609711
 S_LOGIN_BONUS, C_LOGIN_BONUS = -32111316, -4617542

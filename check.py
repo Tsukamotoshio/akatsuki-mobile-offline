@@ -1,4 +1,4 @@
-"""新服务器（server/）的代码规则检查，不查 legacy/（原作者代码，只读）。
+"""新服务器（server/）的代码规则检查。
 
   1. 不吞异常：禁止裸 except，禁止 except 块里只有 pass（错误边界只在 core/dispatch）。
   2. 模块之间不互相 import：server/modules/<甲>/ 或 <甲>.py 里不能 import 别的模块（跨模块走核心接口）；
@@ -6,7 +6,7 @@
   3. 服务不依赖模块：server/services/ 里不能 import server.modules（服务是模块共用的下层）。
   4. 测试里没有空断言：assert 里不能有 `or True`、恒真的条件表达式、`assert True` 这类怎么都成立的写法（审查反复抓到过）。
   5. 引用的名字要存在：`from ..services import energy as EN` 这种把 server 里的模块绑成别名后，`EN.xxx` 读的 xxx
-     必须是那个文件顶层定义或导入的名字（规则搬家后桥还在用旧位置的名字，运行到那里才抛 AttributeError——审查抓到过）。
+     必须是那个文件顶层定义或导入的名字（规则搬了家、别处还在用旧位置的名字，运行到那里才抛 AttributeError——审查抓到过）。
      只查 server 里能找到文件的模块；模块有 __getattr__ 的不查；赋值（打补丁）不查。
 路由重复不在这里查：Router 注册时已经直接报错。
 

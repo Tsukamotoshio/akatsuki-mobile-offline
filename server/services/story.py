@@ -377,7 +377,7 @@ def play(ctx, ask, *args, tell=True):
     tell：假的时候不发任务和触发器的消息（接下来有整份任务同步），送的东西照发。"""
     work, now = ctx.work((*KEYS, PUSHED), READ), ctx.clock.now().timestamp()
     story = Story(ctx.design, work, Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop")), now,
-                  lambda qid: Q.closed(ctx.design, work, qid, now), ctx.legacy["skip_quests"]())
+                  lambda qid: Q.closed(ctx.design, work, qid, now), ctx.design.skip_quests)
     result = getattr(story, ask)(*args)
     moved = work.get("quests") != ctx.state("quests")
     ctx.put_work(work)

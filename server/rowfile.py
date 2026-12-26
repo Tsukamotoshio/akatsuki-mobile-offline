@@ -3,14 +3,13 @@
 文件 = MAGIC + 目录长度（4 字节）+ marshal((编号列表, 每行长度列表, 列名组合列表)) + 各行，行的顺序和 JSON 里一样。
 每行是 marshal((列名组合的下标, 值…))：列名只存一份。
 """
-import json
 import marshal
 import mmap
 import struct
 from collections.abc import Mapping
 from itertools import accumulate
 
-MAGIC, WHOLE = b"ORPR", b"ORPM"
+MAGIC = b"ORPR"
 EXT = ".rows"
 FORMAT = 4                   # marshal 的格式版本：打包用的 Python 比手机里的新也读得出
 
@@ -20,29 +19,6 @@ def dump(rows):
     blobs = [marshal.dumps((columns.setdefault(tuple(r), len(columns)), *r.values()), FORMAT) for r in rows]
     head = marshal.dumps(([r["_id"] for r in rows], [len(b) for b in blobs], list(columns)), FORMAT)
     return b"".join((MAGIC, struct.pack("<I", len(head)), head, *blobs))
-
-
-def share(value, seen):
-    """相同的字符串、数字、列表只留一份（表里大量重复），内容不变。"""
-    if isinstance(value, dict):
-        return {share(k, seen): share(v, seen) for k, v in value.items()}
-    if isinstance(value, list):
-        value = [share(v, seen) for v in value]
-        return seen.setdefault((list, *map(id, value)), value)
-    return seen.setdefault((type(value), value), value)
-
-
-def dump_whole(value):
-    """整个读进来的 JSON 换成 marshal：读得快，相同的值在内存里只有一份。读的人不能改里面的列表。"""
-    return WHOLE + marshal.dumps(share(value, {}), FORMAT)
-
-
-def json_load(f, **kw):
-    """替换 json.load：文件内容是 dump_whole 写的就按它读，否则照常。"""
-    raw = getattr(f, "buffer", f)
-    if hasattr(raw, "peek") and raw.peek(4)[:4] == WHOLE:
-        return marshal.loads(raw.read()[4:])
-    return json.loads(f.read(), **kw)
 
 
 class RowFile(Mapping):

@@ -90,4 +90,4 @@ python -m venv .venv
 .venv\Scripts\python tools\jp_mobile\run_servers.py --stop     停掉
 ```
 
-管理页在 <http://127.0.0.1:22711/>，第一个账号的存档是 `tools\jp_mobile\legacy\save_state.json`，其他账号的在 `tools\jp_mobile\data\saves\`，账号表是 `tools\jp_mobile\data\accounts.json`。日志在 `tools\jp_mobile\logs\`，设置在 `tools\jp_mobile\config\server.json`（改完要重启服务器）。
+管理页在 <http://127.0.0.1:22711/>，存档在 `tools\jp_mobile\data\saves\`（文件名是账号编号），每天第一次登录自动留一份备份在 `tools\jp_mobile\data\backups\`，账号表是 `tools\jp_mobile\data\accounts.json`。不要装回旧版本：旧版读不到新版的进度，两边会各存各的。日志在 `tools\jp_mobile\logs\`，设置在 `tools\jp_mobile\config\server.json`（改完要重启服务器）。

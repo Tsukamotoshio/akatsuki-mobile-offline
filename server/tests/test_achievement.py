@@ -16,7 +16,7 @@ from server.modules import achievement as N                        # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import achievement as A                       # noqa: E402
 from server.tests.squad import ENERGY, LEVEL                    # noqa: E402
-from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
+from server.tests.test_role_training import Design as Base, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
 
 TABLES = copy.deepcopy(BASE_TABLES)
 POTION = 700
@@ -59,7 +59,7 @@ def test_rewards_points_and_unclaimed_come_from_the_mobile_table():
     assert A.total_point(D, s) == 15 and A.unclaimed(D, s) == [1, 2, 3, 6, 7]
 
 
-def test_claim_pays_currency_item_role_and_asks_the_legacy_side_for_level_and_energy():
+def test_claim_pays_currency_item_role_and_sends_level_and_energy():
     s = setup()
     assert A.claim(D, s, 1)["updates"] and s["currencies"]["16"] == [500, 0]
     assert A.claim(D, s, 2)["changes"] and sum(r["a"] for r in s["items"].values()) == 3
@@ -119,11 +119,10 @@ def test_poll_returns_the_queue_once():
     assert A.poll(s) is None and s["achv_pending"] == []
 
 
-def call(session, cmd, ints=(), legacy=None):
+def call(session, cmd, ints=()):
     router = Router()
     N.register(router)
-    providers = (legacy or Legacy()).providers()
-    ctx = Ctx(FixedClock(datetime(2026, 12, 23, 12, tzinfo=timezone.utc)), session, design=Design(), legacy=providers)
+    ctx = Ctx(FixedClock(datetime(2026, 12, 23, 12, tzinfo=timezone.utc)), session, design=Design())
     return router.dispatch(ctx, Rpc.make(S_ACHIEVEMENT, u32=[[cmd], list(ints)], u64=[[88]]))
 
 

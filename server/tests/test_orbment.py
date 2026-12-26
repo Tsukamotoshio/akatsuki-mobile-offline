@@ -103,11 +103,10 @@ class Game:
                         "currencies": {"32": money, "33": money}}
         self.router = Router()
         N.register(self.router)
-        self.legacy = {"role_extra": None}
         self.calls = Counted()
 
     def call(self, cmd, *ints, uid=UID):
-        ctx = Ctx(None, self.session, design=Design(), legacy=self.legacy, events=self.calls)
+        ctx = Ctx(None, self.session, design=Design(), events=self.calls)
         return self.router.dispatch(ctx, Rpc.make(S_ORBMENT, u32=[[cmd], list(ints)], strs=[[uid]]))
 
     @property

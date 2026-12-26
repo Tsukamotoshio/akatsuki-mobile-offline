@@ -214,7 +214,7 @@ class World:
         before = {o: (u["pos"], u["attrs"][11]) for o, u in (self.fight or {"units": {}})["units"].items()}
         closed = lambda ctx: self.over and ctx.send(C_BATTLE, u32=[[209], []], s32=[[]], strs=[[]])
         with patch.multiple(BF, over=self._settle, closed=closed, force_quit=lambda ctx, battle: self.quit.append(battle)):
-            out = self.router.dispatch(Ctx(None, self.session, design=Design(), events=self, legacy={}), rpc)
+            out = self.router.dispatch(Ctx(None, self.session, design=Design(), events=self), rpc)
             if self.session.pop(RS.NOW, None):
                 self.agains.append(1)
         encode_rpcs(out)                                               # 参数放错位置的，编码时才报错
@@ -751,7 +751,7 @@ def test_messages_that_do_not_fit_between_waves_are_ignored(waiting, index):
     world = World(3)
     if waiting:
         world.fight["waiting"] = True
-    ctx = Ctx(None, world.session, design=Design(), legacy={})
+    ctx = Ctx(None, world.session, design=Design())
     before = copy.deepcopy(world.fight)
     assert world.router.dispatch(ctx, Rpc.make(S_BATTLE, u32=[[index]], s32=[[]], strs=[[]])) == [] and world.session[module.FIGHT] == before
 

@@ -41,7 +41,7 @@ def fit(design, s):
 
 
 def messages(design, s, orbments=False):
-    """[(模块哈希, u32, strs)]。orbments：角色有增减，跟着重发导力器（否则新角色没有导力器）；旧代码发的角色看 _orbment_dirty。"""
+    """[(模块哈希, u32, strs)]。orbments：角色有增减，跟着重发导力器（否则新角色没有导力器）；别处发的角色看 _orbment_dirty。"""
     teams = TM.load(s)
     data = {"roles_data": RoleData(design).payload(s, AS.behaviors(s)), "craft_data": craft_data(design, s),
             "max_number": capacity(s) - ADDITIONAL, "additional_number": ADDITIONAL,

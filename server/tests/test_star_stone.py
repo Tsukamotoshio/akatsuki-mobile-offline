@@ -183,7 +183,7 @@ def test_routes_push_the_stone_then_the_plate_and_failures_push_the_current_stat
     assert json.loads(out[0].strs[0][1])["open_slot_skill_group_list"] == {} and "2" not in session["star_plates"][U]["open_slot_skill_group_list"]
 
 
-def test_new_plates_carry_the_version_the_legacy_login_expects_and_open_line_is_idempotent():
+def test_new_plates_carry_their_version_and_open_line_is_idempotent():
     s = setup()
     s["items"]["3067"] = {"a": 5, "slot": 50, "bp": 9, "loc": 3}
     st = S.Stones(Design())

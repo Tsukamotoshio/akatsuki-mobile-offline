@@ -16,7 +16,7 @@ from server.services import kizuna as K                            # noqa: E402
 from server.services import role_training as T                     # noqa: E402
 from server.services.role_data import RoleData                     # noqa: E402
 from server.services.role_instances import consume                 # noqa: E402
-from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
+from server.tests.test_role_training import Design as Base, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
 
 TABLES = copy.deepcopy(BASE_TABLES)
 for rid, group, rarity in ((501, 5, 5), (601, 6, 4), (602, 6, 4), (701, 7, 4), (801, 8, 4)):
@@ -90,7 +90,7 @@ def test_blocked_roles_cannot_be_training_materials():
 def call(session, texts, cmd=N.MODIFY_KIZUNA):
     router = Router()
     N.register(router)
-    ctx = Ctx(None, session, design=Design(), legacy=Legacy().providers())
+    ctx = Ctx(None, session, design=Design())
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(N, "attrs", lambda design, s, uid, rid: ATTRS)
         return router.dispatch(ctx, Rpc.make(S_ROLE, u32=[[cmd], []], strs=[list(texts)]))

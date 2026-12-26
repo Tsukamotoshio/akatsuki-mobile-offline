@@ -47,7 +47,7 @@ def call():
 
     def send(cmd, *args, now, index=S_OFFLINE_REWARD):
         ints = {"s32": [list(args)], "u32": [[cmd]]} if index == S_OFFLINE_REWARD else {"u32": [[cmd], list(args)], "u64": [[9]]}
-        return router.dispatch(Ctx(FixedClock(now), s, design=Design(), legacy={}), Rpc.make(index, **ints))
+        return router.dispatch(Ctx(FixedClock(now), s, design=Design()), Rpc.make(index, **ints))
     send.s = s
     return send
 

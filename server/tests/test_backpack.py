@@ -157,46 +157,6 @@ def test_exchange_refuses_when_target_full():
     assert replies(run_rpc(s, 25, [2, 1, slot, 1]), 26) == [(0, 34)] and s["items"][str(POTION)]["bp"] == 3
 
 
-def test_bridge_keeps_legacy_signatures():
-    """旧调用方按关键字传 push= / attr=，返回值语义：grant 返回持有数、take 返回是否成功、remove 返回删掉的数量。"""
-    try:
-        from server import legacy_bridge as B
-        import items as IT
-        import quests as Q
-    except Exception as e:                                         # CI 没有旧实现的运行数据
-        import pytest
-        pytest.skip("旧实现导入失败：%r" % e)
-
-    class Conn:
-        def __init__(self):
-            self.state, self.pushed = {}, []
-
-        def push(self, index, **kw):
-            self.pushed.append(kw)
-
-    saved = {n: getattr(IT, n) for n in ("grant", "take", "remove", "take_slot", "count", "bag_for_item",
-                                          "push_types", "sync_json", "move_rucksack_to_storage", "migrate_bags")}
-    persist = Q.persist
-    try:
-        B.install_backpack(Design())
-        Q.persist = lambda conn: None
-        c = Conn()
-        assert IT.grant(c, POTION, 3, push=False) == 3 and c.pushed == []
-        assert IT.grant(c, SWORD, 1, push=True, attr={"x": 1}) == 1 and len(c.pushed) == 1
-        assert IT.take(c, POTION, 5) is False and IT.take(c, POTION, 2) is True
-        assert IT.remove(c, POTION, push=False) == 1 and IT.count(c, POTION) == 0
-        c.state["bag_v2_migrated"] = True                          # 登录时的整理不动リュック
-        split = "%d@2" % POTION
-        for first, second in ((3, 2), (2, 3), (2, 2)):             # 首条、拆出来的那条各在哪个包
-            c.state["items"] = {str(POTION): {"a": 50, "slot": 1, "bp": first}, split: {"a": 5, "slot": 2, "bp": second}}
-            IT.migrate_bags(c)
-            assert sorted((r["slot"], r["a"], r["bp"]) for r in c.state["items"].values()) == [(1, 50, first), (2, 5, second)]
-    finally:
-        for n, f in saved.items():
-            setattr(IT, n, f)
-        Q.persist = persist
-
-
 def test_exchange_merges_even_when_target_over_capacity():
     s = {"items": {str(9000 + i): {"a": 1, "slot": 100 + i, "bp": 3} for i in range(151)}}  # 倉庫 151 / 150
     N.grant(s, R, POTION, 2, in_dungeon=False)                                  # 倉庫已有一叠

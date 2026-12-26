@@ -19,10 +19,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from server.data import Design  # noqa: E402
-from server.save import Store  # noqa: E402
+from server.save import Store, migrate  # noqa: E402
 from server.services import trigger as T  # noqa: E402
 
-SAVE = os.environ.get("AKATSUKI_SAVE_PATH") or os.path.join(HERE, "legacy", "save_state.json")    # 和 legacy/server_config 一致
+SAVE = os.path.join(HERE, "data", "saves", "1.json")
 
 GATES = {
     # 据点「イベント」→「場所選択」
@@ -132,7 +132,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     store = Store(a.save, [])
-    state = store.load()
+    state = migrate(store.load())
     done, closed = unlock(state, Design())
     for qid in done:
         print("完成任务 %d" % qid)

@@ -15,7 +15,7 @@ from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import arena as AR, expedition as EX, login_bonus as LB, offline_reward as OFF  # noqa: E402
 from server.services import mail as M                              # noqa: E402
 from server.services.rewards import Rewards                        # noqa: E402
-from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
+from server.tests.test_role_training import Design as Base, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
 
 TABLES = copy.deepcopy(BASE_TABLES)
 POTION, SEPITH = 700, 701
@@ -100,11 +100,10 @@ def test_receive_all_skips_invites_and_mails_that_do_not_fit():
     assert (errno, uids) == (M.ROLE_FULL, ["a", "b"]) and s["currencies"]["16"] == [15, 0] and [m["read"] for m in s["mails"]] == [True, False, False, True]
 
 
-def call(session, cmd, texts=(), legacy=None):
+def call(session, cmd, texts=()):
     router = Router()
     N.register(router)
-    providers = (legacy or Legacy()).providers()
-    ctx = Ctx(None, session, design=Design(), legacy=providers)
+    ctx = Ctx(None, session, design=Design())
     return router.dispatch(ctx, Rpc.make(S_MAIL, u32=[[cmd], []], u64=[[77]], strs=[list(texts)]))
 
 

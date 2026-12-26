@@ -150,19 +150,10 @@ def test_materials_wearing_things_give_them_back_to_the_storage():
     assert {c[1] for c in r["changes"]} >= {9}                                                          # 石英那一格重新在倉庫出现
 
 
-class Legacy:
-    """旧实现的替身：角色模块只向它要羁绊成员的能力值。counted 是报上来的成就计数。"""
-    def __init__(self):
-        self.counted = Counted()
-
-    def providers(self):
-        return {}
-
-
-def call(session, legacy, texts):
+def call(session, counted, texts):
     router = Router()
     N.register(router)
-    ctx = Ctx(None, session, design=Design(), legacy=legacy.providers(), events=legacy.counted)
+    ctx = Ctx(None, session, design=Design(), events=counted)
     return router.dispatch(ctx, Rpc.make(S_ROLE, u32=[[N.TRAIN], []], strs=[list(texts)]))
 
 
@@ -171,29 +162,29 @@ def cmds(out):
 
 
 def test_route_replies_success_then_resyncs_roles_and_levels():
-    session, legacy = state(role_lv={BASE: {"lv": 1, "xp": 0}}), Legacy()
-    out = call(session, legacy, [BASE + "," + MAT])
+    session, counted = state(role_lv={BASE: {"lv": 1, "xp": 0}}), Counted()
+    out = call(session, counted, [BASE + "," + MAT])
     order = cmds(out)
     assert order.index((C_ROLE, 517)) < order.index((C_ROLE, 513)) < order.index((C_LEVEL, 512)) and out[order.index((C_ROLE, 517))].u32[1] == (1,)
     assert session["role_lv"][BASE] == {"lv": 1, "xp": 30} and session["currencies"]["16"] == [995, 0] and 204 not in session["roles_owned"]
-    assert legacy.counted == [{"train": 1}]
+    assert counted == [{"train": 1}]
     sync = [r.strs[0][0] for r in out if r.index == C_ROLE and r.u32[0][0] == 513][1:]            # 第一条是片数
     roles = json.loads("".join(sync))["roles_data"]
     assert "104" in roles and "204" not in roles and "205" in roles                                 # 吃掉的不在了，没动的还在
 
 
 def test_route_failure_replies_zero_and_keeps_the_session():
-    session, legacy = state(role_locked=[MAT]), Legacy()
+    session, counted = state(role_locked=[MAT]), Counted()
     before = copy.deepcopy(session)
-    out = call(session, legacy, [BASE + "," + MAT])
-    assert cmds(out) == [(C_ROLE, 517)] and out[0].u32[1] == (0,) and session == before and legacy.counted == []
+    out = call(session, counted, [BASE + "," + MAT])
+    assert cmds(out) == [(C_ROLE, 517)] and out[0].u32[1] == (0,) and session == before and counted == []
 
 
 def test_route_replies_zero_when_something_unexpected_blows_up(monkeypatch):
     monkeypatch.setattr(N, "train", lambda *a: 1 / 0)
-    session, legacy = state(), Legacy()
+    session, counted = state(), Counted()
     before = copy.deepcopy(session)
-    out = call(session, legacy, [BASE + "," + MAT])
+    out = call(session, counted, [BASE + "," + MAT])
     assert cmds(out) == [(C_ROLE, 517)] and out[0].u32[1] == (0,) and session == before
 
 
@@ -201,14 +192,14 @@ def test_route_refuses_a_duplicate_that_holds_a_team_slot():
     dupe = "role-local-204#1"
     session = state(role_dupes={"204": [dupe]}, deploy=[204], deploy_uids=[dupe])
     before = copy.deepcopy(session)
-    out = call(session, Legacy(), [BASE + "," + dupe])
+    out = call(session, Counted(), [BASE + "," + dupe])
     assert out[0].u32[1] == (0,) and session == before
 
 
 def test_training_away_a_material_clears_its_star_plate_and_kizuna_links_in_the_save():
     stone = {"a": 1, "slot": 9, "bp": 3, "attr": {"star_stone": {"insert_plate_role_uid": MAT}}}
     session = state(role_lv={BASE: {"lv": 1, "xp": 0}}, star_plates={MAT: {"_v": 2}}, items={"900": stone}, item_slot_next=10)
-    out = call(session, Legacy(), [FIRE + "," + MAT])               # 修之前：星盘、星石的解除写进了副本却没写回
+    out = call(session, Counted(), [FIRE + "," + MAT])               # 修之前：星盘、星石的解除写进了副本却没写回
     reply = out[cmds(out).index((C_ROLE, 517))]
     assert reply.u32[1] == (1,)
     assert MAT not in session["star_plates"] and session["items"]["900"]["attr"]["star_stone"]["insert_plate_role_uid"] == ""
@@ -217,5 +208,5 @@ def test_training_away_a_material_clears_its_star_plate_and_kizuna_links_in_the_
 def test_a_material_tied_by_kizuna_is_refused():
     session = state(kizuna={BASE: {"members": [MAT], "scores": [1]}})
     before = copy.deepcopy(session)
-    out = call(session, Legacy(), [FIRE + "," + MAT])               # 修之前：工作副本里没有 kizuna，读成空的，素材照吃
+    out = call(session, Counted(), [FIRE + "," + MAT])               # 修之前：工作副本里没有 kizuna，读成空的，素材照吃
     assert out[0].u32[1] == (0,) and session == before

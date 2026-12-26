@@ -1,51 +1,10 @@
 .tools/
 .hypothesis/
 
-# 手游离线服务器（legacy/，分叉自 servers/）：导出的运行数据和运行产物不进仓库，规则同根目录 .gitignore 的 servers/
-legacy/*.json
-legacy/*.tsv
-!legacy/battle_spec.json
-!legacy/bscene_override.json
-!legacy/deploy_positions.json
-!legacy/dungeon_arts.json
-!legacy/event_sections.json
-!legacy/gacha_aria_pools.json
-!legacy/explore_unlock.json
-!legacy/mishi_roles.json
-!legacy/section_achv_map.json
-!legacy/tutorials.json
-!legacy/tower_floor_lineups.json
-!legacy/mob_overrides.json
+# 旧服务器留在本地的数据和存档（代码已经删掉）
+/legacy/
 logs/
-legacy/*.jsonl*
-legacy/*.sqlite3
-save_state.json.bak
-save_state.json.before_unlock_*
-# 存档快照（启动时写 backups_rescue/）、DEV_MULTI 模式的按账号存档
-legacy/backups_rescue/
-legacy/saves/
-legacy/backups/
-legacy/world/
-legacy/online_data/
-legacy/peek_*.py
-legacy/probe_*.py
-legacy/check_*.py
-legacy/verify_*.py
-legacy/dump_*.py
-legacy/inspect_*.py
-legacy/scan_*.py
-legacy/find_*.py
-legacy/list_*.py
-legacy/why_*.py
-legacy/poke_*.py
-legacy/poke2_*.py
-!legacy/peek_quest.py
-# 分叉的 BASEDIR 是 tools/jp_mobile/：服务器在这里写的触发文件、GM 写的 battle_spec.json、导出时的资源副本
-/*_now.txt
-/battle_spec.json
-/webroot*/
-/_incoming/
-# 新服务器的运行配置（首次运行按默认值生成，见 server/config.py）
+# 服务器的运行配置（首次运行按默认值生成，见 server/config.py）
 /config/
-# 手游设计表导出的运行数据（design/export.py 生成）
+# 生成的运行数据（build_all.py）、存档、账号
 /data/

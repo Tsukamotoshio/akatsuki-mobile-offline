@@ -55,9 +55,7 @@ MIN_API = "24"
 COMPONENTS = ('<provider android:authorities="com.userjoy.brcmjp.orpheus.server" android:exported="false" android:name="orpheus.ServerStarter"/>\n'
               '        <service android:exported="false" android:name="orpheus.ServerService" android:process=":server"/>')
 # 不进包的：个人的存档和日志、只有生成数据时才用的、测试
-DATA_SKIP = {"overlay", "build", "backups", "saves", "legacy_build", "legacy_json", "legacy_pc_backup",
-             "accounts.json", "accounts.json.bak", "gacha_wiki.html"}
-LEGACY_SKIP = ("save_state.json", "chatroom_state.json", "live_stats.json", "dev_", "_")
+DATA_SKIP = {"overlay", "build", "backups", "saves", "accounts.json", "accounts.json.bak", "gacha_wiki.html"}
 BIG = 500_000                      # 字节
 FIXED_TIME = (2020, 1, 1, 0, 0, 0)
 
@@ -92,8 +90,6 @@ def server_files():
     add("server", lambda rel: not rel.startswith(os.path.join("server", "tests")))
     add("rules", lambda rel: True)
     add("data", lambda rel: rel.split(os.sep)[1] not in DATA_SKIP)
-    add("legacy", lambda rel: rel.count(os.sep) == 1 and not os.path.basename(rel).startswith(LEGACY_SKIP)
-        and rel.endswith((".py", ".json", ".tsv")))
     return out
 
 
@@ -114,15 +110,12 @@ def patch_files(cache):
 
 
 def compact(name, path):
-    """大的数据文件换成占内存少的格式：设计表按需读，旧战斗代码的整个读但合并相同的值。返回 (包里的名字, 内容)。"""
+    """大的数据文件换成占内存少的格式：设计表按需读。返回 (包里的名字, 内容)。"""
     folder = name.rpartition("/")[0]
-    if not name.endswith(".json") or folder not in ("data/design", "legacy") or os.path.getsize(path) < BIG:
+    if not name.endswith(".json") or folder != "data/design" or os.path.getsize(path) < BIG:
         return name, path
     with open(path, encoding="utf-8") as f:
-        data = json.load(f)
-    if folder == "legacy":
-        return name, rowfile.dump_whole(data)
-    return name[:-len(".json")] + rowfile.EXT, rowfile.dump(data)
+        return name[:-len(".json")] + rowfile.EXT, rowfile.dump(json.load(f))
 
 
 def write_zip(path, entries):

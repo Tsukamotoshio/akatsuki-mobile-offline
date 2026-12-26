@@ -75,8 +75,8 @@ def test_package_skips_hidden_folders(tmp_path, monkeypatch):
 
 def test_package_leaves_out_saves_and_tests():
     names = {name for name, _ in embed.server_files()}
-    assert {"server/main.py", "legacy/battle_log.py"} <= names
-    bad = ("server/tests/", "data/saves/", "data/accounts", "data/backups/", "data/overlay/", "legacy/save_state.json", "legacy/_test_", "config/", "logs/")
+    assert {"server/main.py", "server/net/session.py"} <= names
+    bad = ("server/tests/", "data/saves/", "data/accounts", "data/backups/", "data/overlay/", "legacy/", "config/", "logs/")
     assert not [n for n in names if n.startswith(bad)]
 
 

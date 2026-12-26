@@ -1,8 +1,7 @@
-"""录制（回放对照用）：设环境变量 JPM_RECORD=<目录>，每条连接写一个 JSONL，每个上行消息一行
+"""录制（查问题用）：设环境变量 JPM_RECORD=<目录>，每条连接写一个 JSONL，每个上行消息一行
   {"t": 时间, "in": 手游发来的, "out": [发回手游的], "state": {变了的会话状态键: [之前, 之后]}}
-不在处理请求时发出的消息（旧代码定时器、GM 线程推的）单独一行 {"t", "push"}。
-新路由和旧实现桥处理的都录；登录那行的状态变化包含读回的全部存档键，回放从它开始累加就能还原完整状态。
-两边都是手游格式；登录只记用户名。录制只是辅助：出错记日志、跳过这一条，不影响连接。
+不在处理请求时发出的消息（定时器推的）单独一行 {"t", "push"}。
+登录那行的状态变化包含读回的全部存档键，从它开始累加就能还原完整状态。登录只记用户名。录制只是辅助：出错记日志、跳过这一条，不影响连接。
 """
 import copy
 import json
@@ -42,7 +41,7 @@ class Recorder:
         os.makedirs(DIR, exist_ok=True)
         name = "%s_%d.jsonl" % (time.strftime("%Y%m%d_%H%M%S"), addr[1])
         self._f = open(os.path.join(DIR, name), "a", encoding="utf-8")
-        self._lock = threading.Lock()                # 旧代码的定时器、GM 线程也会发消息
+        self._lock = threading.Lock()                # 定时器在别的线程，也会发消息
         self._sent = None                            # 处理请求期间发出的消息
 
     def request(self, mtype, body, state, handle):
@@ -72,7 +71,7 @@ class Recorder:
 
     def _write(self, entry):
         with self._lock:
-            if not self._f:                          # 断线后旧代码的定时器还会推消息
+            if not self._f:                          # 断线后定时器还会推消息
                 return
             try:
                 self._f.write(json.dumps(jsonable(entry()), ensure_ascii=False, default=repr) + "\n")

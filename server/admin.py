@@ -41,7 +41,7 @@ DATA = os.path.join(ROOT, "data")
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin_page.html")
 RESTART_CODE = 75                         # 管理页要求重启时游戏服进程的退出码；由 run_servers.py 拉起（环境变量 AKATSUKI_SUPERVISED）
 SAVE_KEYS = {"currencies": dict, "items": dict, "roles_owned": list}     # 拿来认导入的文件：有就得是这个类型（新号可能没有）；quests 一定有
-BACKUP_NAME = re.compile(r"^(save|before_restore)_\d{8}_\d{6}\.json$")
+BACKUP_NAME = re.compile(r"^(save|before_restore|daily)_\d{8}_\d{6}\.json$")
 MAX_ROWS = 600
 MAX_BODY = 64 * 1024
 MAX_SAVE = 32 * 1024 * 1024                # 导入的存档
@@ -343,7 +343,7 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
             return saves
         if accounts is None or type(number) is not int or number not in {a["id"] for a in accounts.list()}:
             raise ValueError("没有这个账号")
-        return Saves(accounts.store(number), os.path.join(saves.folder, str(number)))
+        return Saves(accounts.store(number), accounts.backups(number))
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -471,7 +471,7 @@ def start(cfg, design, accounts=None):
     if not port:
         return None
     try:
-        saves = Saves(accounts.store(FIRST), os.path.join(DATA, "backups")) if accounts else None
+        saves = Saves(accounts.store(FIRST), accounts.backups(FIRST)) if accounts else None
         hosts = (*LOCAL, cfg["game_host"]) if cfg.get("game_host") else LOCAL
         server = ThreadingHTTPServer(("127.0.0.1", port), handler(Pools(design), saves, hosts=hosts, accounts=accounts))
     except OSError as e:                                   # 可选功能，不能拖垮游戏服

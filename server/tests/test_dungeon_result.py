@@ -14,7 +14,7 @@ from server.services import dungeon_result as DR                   # noqa: E402
 from server.services import energy as EN                           # noqa: E402
 from server.services import event_dungeon as ED                    # noqa: E402
 from server.tests import test_dungeon as T                         # noqa: E402
-from server.tests.test_dungeon import D, FLOORS, NOW, NOW_TS, Legacy, call, state, setup  # noqa: E402,F401
+from server.tests.test_dungeon import D, FLOORS, NOW, NOW_TS, Fights, call, state, setup  # noqa: E402,F401
 
 RULES = {"rank": [["A", 0.7], ["B", 0.4]], "below": "C", "ko_cap": "A", "first_s": {"currency": {"1": 100}}}
 DAY = "2026-11-24"                                                 # NOW 的业务日
@@ -63,9 +63,9 @@ def test_old_saves_cleared_without_a_rank_count_as_s():
 
 def test_first_s_bc_shows_what_was_actually_given(monkeypatch):
     monkeypatch.setattr(DR, "rank", lambda configured, counts, ko: "S")
-    s, legacy = state(), Legacy()
+    s, fights = state(), Fights()
     s["currencies"] = {"1": [CUR.BC_CAP - 30, 0]}                               # 离上限只差 30
-    out = clear_run(s, legacy)
+    out = clear_run(s, fights)
     assert CUR.get(s, CUR.BC) == CUR.BC_CAP and out[-2].s32[1][7] == 30
     assert json.loads(out[-2].strs[0][1])["91"] == {"1": 30}
 
@@ -96,18 +96,18 @@ def test_result_data_has_the_counts_and_the_dictionaries():
     assert data["91"] == {"32": 4} and data["92"] == {"30002": 2} and data["93"] == {}
 
 
-def clear_run(s, legacy, events=None):
-    call(s, 0, (101, 101), legacy)
-    call(s, 22, (), legacy)
-    call(s, 2, (10400155, 4, 51, 41), legacy)                        # 去最后一层
-    return call(s, 2, (10400195, 4, 0, 0), legacy, events)                    # 最后一层的出口
+def clear_run(s, fights, events=None):
+    call(s, 0, (101, 101), fights)
+    call(s, 22, (), fights)
+    call(s, 2, (10400155, 4, 51, 41), fights)                        # 去最后一层
+    return call(s, 2, (10400195, 4, 0, 0), fights, events)                    # 最后一层的出口
 
 
 def test_clearing_records_the_pass_grants_exp_and_sends_success(monkeypatch):
     monkeypatch.setitem(T.TABLES["dgn_section_info"], 101, dict(T.TABLES["dgn_section_info"][101], _expValue=200))
-    s, legacy = state(), Legacy()
+    s, fights = state(), Fights()
     emitted = []
-    out = clear_run(s, legacy, SimpleNamespace(emit=lambda name, ctx, **data: emitted.append((name, data.get("what")))))
+    out = clear_run(s, fights, SimpleNamespace(emit=lambda name, ctx, **data: emitted.append((name, data.get("what")))))
     assert ("combat", {"dungeon": 1}) in emitted and out[0].s32 == ((258,), (10400195, 4, 0, 1)) and [o.index for o in out[-2:]] == [C_ENERGY, C_LEVEL]
     assert out[-3].s32 == ((262,), (101,))
     assert json.loads(out[-3].strs[0][0])[0]["9"] is True                              # 通关后主动推新的选关列表
@@ -115,27 +115,27 @@ def test_clearing_records_the_pass_grants_exp_and_sends_success(monkeypatch):
     assert out[-4].s32[0] == (259,) and ints[:3] == (101, 101, DR.SUCCESS) and ints[6] == 200 and strs[0] in "ABC"
     assert json.loads(strs[1])["50"] == [2, 0] and (s["player_lv"], s["player_xp"]) == (2, 0)
     assert s[DR.CLEARED] == [101] and s[DR.PASSES]["count"] == {"101": 1} and s["dungeon_run"]["cleared"] is True
-    assert call(s, 2, (10400195, 4, 0, 0), legacy)[0].s32[0] == (2457,)  # 结算过了，再碰出口不再结算
+    assert call(s, 2, (10400195, 4, 0, 0), fights)[0].s32[0] == (2457,)  # 结算过了，再碰出口不再结算
     assert s[DR.PASSES]["count"] == {"101": 1}
 
 
 def test_first_s_gives_the_bc_once(monkeypatch):
     monkeypatch.setattr(DR, "rank", lambda configured, counts, ko: "S")
-    s, legacy = state(), Legacy()
-    out = clear_run(s, legacy)
+    s, fights = state(), Fights()
+    out = clear_run(s, fights)
     ints = out[-2].s32[1]
     assert CUR.get(s, CUR.BC) == 100 and ints[3] == 1 and ints[7] == 100
     assert json.loads(out[-2].strs[0][1])["91"] == {"1": 100}
     assert json.loads(out[-1].strs[0][0])[0]["11"] == "S"
-    call(s, 5, (), legacy)
-    out = clear_run(s, legacy)
+    call(s, 5, (), fights)
+    out = clear_run(s, fights)
     assert CUR.get(s, CUR.BC) == 100 and out[-2].s32[1][7] == 0               # 第二次 S 不再给
 
 
 def test_flop_gift_from_the_result_row_is_given_and_shown(monkeypatch):
     monkeypatch.setitem(T.TABLES, "dgn_result", {101: {"_id": 101, "_giftString": "5004", "_giftCardName": "BonusCard_Water"}})
-    s, legacy = state(), Legacy()
-    out = clear_run(s, legacy)
+    s, fights = state(), Fights()
+    out = clear_run(s, fights)
     ints, strs = out[-2].s32[1], out[-2].strs[0]
     assert ints[4] == 1 and json.loads(strs[2]) == {"currency": {"32": 4}, "item": {}, "role": {}}
     assert CUR.get(s, 32) == 4 and json.loads(strs[1])["91"]["32"] == 4

@@ -15,7 +15,7 @@ from server.services import role_power as P                        # noqa: E402
 from server.services import role_training as T                     # noqa: E402
 from server.services.role_data import instances                    # noqa: E402
 from server.tests.ship import aboard                               # noqa: E402
-from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
+from server.tests.test_role_training import Design as Base, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
 
 ORE = 700
 TABLES = copy.deepcopy(BASE_TABLES)
@@ -108,7 +108,7 @@ def test_inherit_clears_kizuna_and_refuses_bad_pairs():
 def call(session, cmd, texts):
     router = Router()
     N.register(router)
-    ctx = Ctx(None, session, design=Design(), legacy=Legacy().providers())
+    ctx = Ctx(None, session, design=Design())
     return router.dispatch(ctx, Rpc.make(S_ROLE, u32=[[cmd], []], strs=[list(texts)]))
 
 

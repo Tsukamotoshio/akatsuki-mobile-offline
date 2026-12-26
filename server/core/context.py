@@ -10,7 +10,7 @@ SEGMENT = 50000
 
 
 def utf8_chunks(text):
-    """按 UTF-8 切成 ≤50000 字节的片，不切断多字节字符（和旧实现一致，回放能逐条对上）。空文本也给一片。"""
+    """按 UTF-8 切成 ≤50000 字节的片，不切断多字节字符。空文本也给一片。"""
     data, chunks = text.encode("utf-8"), []
     while data:
         n = min(SEGMENT, len(data))
@@ -95,13 +95,10 @@ class Ctx:
     失败就丢弃，所以出错不会留下改了一半的状态。
     """
     clock: object
-    session: dict                                    # 这条连接的会话状态（和旧实现共用 conn.state，旧存档在里面）
+    session: dict                                    # 这条连接的会话状态（存档读进来的也在里面）
     store: object = None                             # save.Store；测试里可以不给
     design: object = None                            # data.Design（设计表，只读）
     out: list = field(default_factory=list)         # 本次请求要发出的 RPC，处理器成功后统一发
-    # 还没重写的部分由旧实现提供的函数（legacy_bridge.LegacyConn.providers）。它们直接改会话状态：
-    # 调用前不要对它们会改的存档键取工作副本，否则提交时会把它们的修改盖掉
-    legacy: dict = field(default_factory=dict)
     events: object = None                            # core.events.Events；测试里可以不给（emit 就什么都不做）
     timer: object = None                             # 会话层给的 fn(秒, fn, key)，见 after；测试里可以不给（after 就什么都不做）
     _work: dict = field(default_factory=dict)
@@ -111,13 +108,12 @@ class Ctx:
         self.out.append(Rpc.make(index, u32, u64, s32, strs))
 
     def defer(self, fn):
-        """排一段要等提交之后才拼的消息：fn() 返回 [(模块哈希, u32, strs)]（可以空）。旧实现的函数读的是会话状态，
-        在这里拼就能看到这次请求提交后的样子；顺序和别的 send 一样（排在哪就发在哪）。出错只记日志，别的消息照发。
+        """排一段要等提交之后才拼的消息：fn() 返回 [(模块哈希, u32, strs)]（可以空）。在这里拼就能看到这次请求提交后的样子；顺序和别的 send 一样（排在哪就发在哪）。出错只记日志，别的消息照发。
         fn 也可以拿来做提交后的善后（返回空列表）。"""
         self.out.append(_Later(fn))
 
     def after_send(self, fn):
-        """提交、消息都发出去以后再做 fn()：旧实现的连带自己推包，先推的话会被这次请求里更早算好的旧值盖掉（例：任务奖励之后又加的 BC）。"""
+        """提交、消息都发出去以后再做 fn()。"""
         self.later.append(fn)
 
     def attempt(self, what, fn, *args):

@@ -1,7 +1,7 @@
-"""一条客户端连接：解帧；登录在这里做（应答、读档、旧实现的存档自愈、on_login），
-有新路由的 RPC 走分发层，其余交给旧实现桥。设了 JPM_RECORD 就录下每个上行消息（record.py）。
+"""一条客户端连接：解帧；登录在这里做（应答、读档、on_login），
+RPC 走分发层。设了 JPM_RECORD 就录下每个上行消息（record.py）。
 
-所有发送都排到事件循环里按顺序做（loop.call_soon_threadsafe）：旧代码的 GM 线程也会推消息，
+所有发送都排到事件循环里按顺序做（loop.call_soon_threadsafe）：定时器的线程也会推消息，
 RC4 流必须按顺序加密、写出。
 """
 import asyncio
@@ -19,8 +19,9 @@ from .frame import KEY_C2S, KEY_S2C, MSG_LOGIN, MSG_RPC, FrameDecoder, FrameEnco
 from .rpc import decode_client, encode_login_reply, encode_rpcs
 
 log = logging.getLogger(__name__)
+LOCK = threading.RLock()         # 会话状态锁：请求和定时器排队执行，不然定时器改的会被请求的工作副本盖掉。单机一把就够，同一个账号换连接时也靠它
 LOGIN_WRONG = 16                 # 「IDまたはパスワード」不对
-LOGIN_SERVER_ERROR = 5            # LoginErrno 没有"服务器出错"，旧实现服务器侧失败也回 5（LoginLimitReached）
+LOGIN_SERVER_ERROR = 5            # LoginErrno 没有"服务器出错"，借 5（LoginLimitReached）
 
 
 def login_event(ctx):
@@ -29,7 +30,7 @@ def login_event(ctx):
 
 
 class Session:
-    def __init__(self, reader, writer, router, clock, open_save, design, make_legacy, on_login, events=None, on_request=None):
+    def __init__(self, reader, writer, router, clock, open_save, design, on_login, events=None, on_request=None):
         self._reader, self._writer = reader, writer
         self._router, self._clock, self._store, self._design = router, clock, None, design       # 存档要登录了才知道是哪个账号的
         self._open_save = open_save                   # fn(用户名, 密码) → Store（accounts.Accounts.open_save）
@@ -41,11 +42,7 @@ class Session:
         self._loop = asyncio.get_running_loop()
         self._enc = FrameEncoder(KEY_S2C)
         self.addr = writer.get_extra_info("peername")[:2]
-        self.legacy = make_legacy(self.addr, self.send)
-        self.legacy.runner = self._run
-        self.legacy.teller = self.story
-        self.legacy.timer = self.timer
-        self.legacy.checkpoint = self.checkpoint
+        self.state = {}                               # 会话状态，登录时装进存档
         self._rec = record.Recorder(self.addr) if record.DIR else None
 
     def send(self, msgs):
@@ -71,23 +68,21 @@ class Session:
             log.info("%s:%d 断开：%r", *self.addr, e)
         finally:
             self._closed = True
-            self.legacy.close()
             if self._rec:
                 self._rec.close()
             self._writer.close()
             log.info("%s:%d 关闭", *self.addr)
 
     def on_message(self, mtype, body):
-        """同一连接的消息本来就按到达顺序一个一个处理；再持旧实现桥的状态锁，和旧代码的定时器、GM 命令排队。"""
-        with self.legacy.lock:
+        """同一连接的消息本来就按到达顺序一个一个处理；再持状态锁，和定时器排队。"""
+        with LOCK:
             if self._rec:
-                self._rec.request(mtype, body, self.legacy.state, lambda: self._handle(mtype, body))
+                self._rec.request(mtype, body, self.state, lambda: self._handle(mtype, body))
             else:
                 self._handle(mtype, body)
 
     def _ctx(self):
-        return Ctx(self._clock, self.legacy.state, self._store, self._design, legacy=self.legacy.providers(),
-                   events=self._events, timer=self.timer)
+        return Ctx(self._clock, self.state, self._store, self._design, events=self._events, timer=self.timer)
 
     def _run(self, fn):
         """在一个事务里跑 fn(ctx)，成功就提交并发出它排的消息；出错记日志、什么都不留（和分发层的规矩一样）。
@@ -106,12 +101,12 @@ class Session:
     def timer(self, seconds, fn, key=None, always=False):
         """过几秒在自己的事务里跑 fn(ctx)（Ctx.after）。和请求排队；断线、強制終了之后不跑（always 的照跑），被顶掉的都不跑：存档归新连接了。"""
         def run():
-            with self.legacy.lock:
+            with LOCK:
                 if key is not None:
                     if self._timers.get(key) is not timer:     # 等锁的时候又重排了
                         return
                     del self._timers[key]
-                if self._store is None or not always and (self._closed or self.legacy.state.get(BF.QUIT)):
+                if self._store is None or not always and (self._closed or self.state.get(BF.QUIT)):
                     return
                 self._run(fn)
                 self.checkpoint()                              # 改的状态也要进断线续玩的快照
@@ -128,8 +123,8 @@ class Session:
         if not self._logged_in or self._store is None:
             return
         try:
-            if keep(self.legacy.state, self._store.keys, *args):
-                self._store.save(self.legacy.state)
+            if keep(self.state, self._store.keys, *args):
+                self._store.save(self.state)
         except Exception:
             log.exception("断线续玩的状态没存下")
 
@@ -144,13 +139,13 @@ class Session:
         self.send([(MSG_LOGIN, encode_login_reply(False, errno))])
 
     def retire(self):
-        """同一个账号从别的连接登录了：这条断开，不再落盘（旧实现的定时器还会用旧状态调存档，会盖掉新连接的进度）。"""
+        """同一个账号从别的连接登录了：这条断开，不再落盘（还没到点的定时器会用旧状态存档，盖掉新连接的进度）。"""
         log.info("%s:%d 被同一账号的新登录顶掉", *self.addr)
-        self._store = self.legacy.store = None
+        self._store = None
         self._writer.close()
 
     def login(self, who):
-        """验账号，读它的存档装进会话状态，旧实现的存档自愈，再进游戏（on_login）。
+        """验账号，读它的存档装进会话状态，再进游戏（on_login）。
         账号文件或存档坏了回登录失败：不能当新号开始，下次落盘会冲掉它。"""
         if self._logged_in:                                  # 一条连接只登录一次：状态里装着上一个账号的东西
             self._writer.close()
@@ -166,14 +161,13 @@ class Session:
         except (OSError, ValueError):
             log.exception("账号文件或存档读不了，拒绝登录")
             return self._refuse(LOGIN_SERVER_ERROR)
-        self._store = self.legacy.store = store
+        self._store = store
         store.owner = self
         self.send([(MSG_LOGIN, encode_login_reply(True))])
-        self.legacy.state.update(saved)
+        self.state.update(saved)
         log.info("%s:%d 登录，已读档：%s", *self.addr, who.username)
-        self.legacy.after_login()
-        self.legacy.state[RS.OFFER] = RS.wanted(self.legacy.state, self.legacy.state.get(DG.RUN))
-        self._store.save(self.legacy.state)               # 自愈改的东西先落盘（旧实现也是改了就存）
+        self.state[RS.OFFER] = RS.wanted(self.state, self.state.get(DG.RUN))
+        self._store.save(self.state)               # 改过版本的存档先落盘
         self._logged_in = True
         if self._on_request:
             self._run(self._on_request)                   # 跨日检查单独一个事务：订阅者出错不连累进游戏
@@ -193,21 +187,20 @@ class Session:
             self._run(self._on_request)
         rpcs = decode_client(body).rpcs if mtype == MSG_RPC else ()
         self.checkpoint(RS.before, rpcs)
-        mira = CUR.get(self.legacy.state, CUR.MIRA)
+        mira = CUR.get(self.state, CUR.MIRA)
         self._requests(mtype, body, rpcs)
-        spent = mira - CUR.get(self.legacy.state, CUR.MIRA)                # 花米拉的地方很多，统一在这里看这次请求少了多少
+        spent = mira - CUR.get(self.state, CUR.MIRA)                # 花米拉的地方很多，统一在这里看这次请求少了多少
         if spent > 0:
-            self.legacy.mira_spent(spent)
+            self._run(lambda ctx: ctx.emit("count", what={"mira_spent": spent}))
         self.checkpoint()
 
     def _requests(self, mtype, body, rpcs):
-        if not any(self._router.handles(r, self.legacy.state) for r in rpcs):
-            self.legacy.feed(mtype, body)                     # 排队，以及还没重写的 RPC
-            return
+        if mtype != MSG_RPC:
+            log.info("消息 %d（排队之类）不用处理", mtype)
         for r in rpcs:
-            if self._router.handles(r, self.legacy.state):
+            if self._router.handles(r, self.state):
                 ctx = self._ctx()
                 self._send_rpcs(self._router.dispatch(ctx, r))
                 ctx.run_later()
             else:
-                self.legacy.feed(MSG_RPC, encode_rpcs([r]))
+                log.warning("没有处理的请求：%r", r)

@@ -65,7 +65,7 @@ def test_open_cities(s, cities):
 def call(s, command, *args):
     router, calls, counted = Router(), [], Counted()
     exploration.register(router)
-    ctx = Ctx(FixedClock(datetime(2026, 12, 23, tzinfo=timezone.utc)), s, design=D(), legacy={}, events=counted)
+    ctx = Ctx(FixedClock(datetime(2026, 12, 23, tzinfo=timezone.utc)), s, design=D(), events=counted)
     out = router.dispatch(ctx, Rpc.make(S_EXPLORATION, u32=[[command], list(args)], strs=[[]]))
     return [r.u32 for r in out if r.index == C_EXPLORATION], calls + counted
 

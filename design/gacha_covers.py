@@ -37,7 +37,7 @@ BUNDLE_KEY = "ngui/atlases/nguiatlases_gachacv_%d.unity3d"
 
 
 def _sibling(name):
-    """同目录的脚本。不按包导入：tools/jp_mobile/design 这个名字会和旧实现的 design.py 撞。"""
+    """同目录的脚本。不按包导入：design 目录不是包，各脚本单独能跑。"""
     import importlib.util
     spec = importlib.util.spec_from_file_location("gacha_covers_" + name, os.path.join(HERE, name + ".py"))
     module = importlib.util.module_from_spec(spec)

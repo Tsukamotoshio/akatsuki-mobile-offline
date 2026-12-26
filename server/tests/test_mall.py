@@ -18,7 +18,7 @@ from server.services import bag as B                               # noqa: E402
 from server.services import mall as M                              # noqa: E402
 from server.services.bag import Rules                             # noqa: E402
 from server.services.rewards import Rewards                        # noqa: E402
-from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, role, state  # noqa: E402
+from server.tests.test_role_training import Design as Base, TABLES as BASE_TABLES, role, state  # noqa: E402
 
 JST = timezone(timedelta(hours=9))
 NOW = datetime(2026, 11, 20, 12, 0, tzinfo=JST)                     # 周五的中午
@@ -163,8 +163,7 @@ def test_role_goods_need_room_and_give_the_role():
 def call(session, cmd, ints=()):
     router = Router()
     N.register(router)
-    providers = Legacy().providers()
-    ctx = Ctx(FixedClock(NOW), session, design=Design(), legacy=providers)
+    ctx = Ctx(FixedClock(NOW), session, design=Design())
     return router.dispatch(ctx, Rpc.make(S_MALL, s32=[[cmd], list(ints)], strs=[[]]))
 
 

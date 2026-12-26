@@ -15,7 +15,6 @@
   - 561：角色的属性、EP 上限只在收到角色数据时重算。
 开槽 / 强化槽在手游上没找到入口：按钮在 panel_orbment 里（Button_1Socket / Button_2Socket → OpenSubPanelOrbmentSlots），
 角色画面的导力器页、所持物都进不去那个画面。规则照客户端实现，只有单元测试。装核心回路时顺带推 530（它现在的经验，客户端据此判断能不能强化）。
-核心回路的经验（战斗得）和 530 的其他推送还在旧实现（战斗收口时迁）。
 """
 from ..ids import C_BACKPACK, C_ORBMENT, S_ORBMENT
 from ..services import bag as B

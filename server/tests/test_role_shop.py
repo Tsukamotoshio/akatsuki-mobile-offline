@@ -14,7 +14,7 @@ from server.modules import role_shop as N                          # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services.role_data import instances                    # noqa: E402
 from server.services.role_training import Failed                   # noqa: E402
-from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
+from server.tests.test_role_training import Design as Base, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
 
 TABLES = copy.deepcopy(BASE_TABLES)
 SOUL, COMMON, PRO = 1110, 1000, 999
@@ -70,8 +70,7 @@ def test_exchange_refusals_change_nothing():
 def call(session, cmd, ints=()):
     router = Router()
     N.register(router)
-    legacy = Legacy().providers()
-    ctx = Ctx(None, session, design=Design(), legacy=legacy)
+    ctx = Ctx(None, session, design=Design())
     return router.dispatch(ctx, Rpc.make(S_ROLE_SHOP, u32=[[cmd], list(ints)]))
 
 

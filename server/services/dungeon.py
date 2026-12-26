@@ -1,7 +1,7 @@
 """地城（活动副本）的进出（6b）：开一局、楼层信息、撤退的结算、离开。纯函数。
 
 一局的状态存在存档键 dungeon_run：{"instance", "section", "floors": [普通层, 头目层], "floor": 第几层（0 起）, "ap": 进本 AP, "paid": 扣过没有}。
-楼层来自 data/dungeon_floors.json（legacy_data/floors.py 从 OBB 的楼层文本生成，手游自己的 Kind 编号）：普通层 5 个变体里抽一个，第二层是头目层。
+楼层来自 data/dungeon_floors.json（design/dungeon_floors.py 从 OBB 的楼层文本生成，手游自己的 Kind 编号）：普通层 5 个变体里抽一个，第二层是头目层。
 
 客户端的规则（反汇编手游 PlayerDungeon / EnterDungeonHandler / SectionFloorInfoConverter / RewardHolder / ErrorHandler）：
   - 进本 ENTER_DUNGEON 0 [实例, section] → REPLY_ENTER_DUNGEON 256 [实例, 是否重连, 0] + strs[0] = SectionFloorInfo 的 JSON：
@@ -72,7 +72,7 @@ class Refused(Exception):
 
 def floors(path=None):
     """data/dungeon_floors.json（读到了就缓存）。没有文件或读不出来就是空的（进本会被拒，data_check 会报），不缓存：生成之后不用重启。
-    生成：python tools/jp_mobile/legacy_data/floors.py --obb <手游 OBB>。"""
+    生成：python tools/jp_mobile/design/dungeon_floors.py --obb <手游 OBB>。"""
     path = path or FLOORS_PATH
     if path not in _cache:
         try:
@@ -155,7 +155,7 @@ def reconnect_strings(data, run, team, condition, done):
     """重连进本 256 [实例, 1, 0] 的字符串（反汇编手游 EnterDungeonHandler / ReconnectBuilder）：
     [楼层信息, 交互物 [[uid, Kind, isLock, status], …], 队伍, 位置 x, 位置 y, 传送目标 uid, 要接着打的敌人]。
     位置是格子坐标：这一层上次交互时队长站的格子（run["at"]），没交互过的给出生点；一定要给，不给会站到房间外面。交互物只列变了样子的：打掉的敌人、用过的宝箱和破坏箱、开了的门。
-    condition：每人现在的血量、EP、CP（legacy_resume.condition），没有的照进本时的样子；done：这一层打掉的敌人 uid。"""
+    condition：每人现在的血量、EP、CP（services/resume），没有的照进本时的样子；done：这一层打掉的敌人 uid。"""
     interacts = [[int(uid), MOB, 1, 0] for uid in done]
     floor = data["floors"][run["floors"][run["floor"]]]
     for uid, kind, *_ in (*floor["interacts"], *(run.get("dynamic") or ())):

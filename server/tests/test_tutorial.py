@@ -131,7 +131,7 @@ def test_restarting_a_tutorial_does_not_give_the_gift_again():
 
 
 def test_skipping_all_tutorials_and_catching_up_quietly_at_login():
-    skip = {"skip_quests": lambda: TU.guides(TS.D)}
+    skip = {"skip_quests": TU.guides(TS.D)}
     s = done(102, 103, 41001, 41006)
     TS.play(s, "force_accept", 9018)
     router = Router()
@@ -150,7 +150,7 @@ def test_guides_the_client_starts_itself_are_only_finished_for_a_player_who_skip
     TS.play(s, "refresh")
     TS.play(s, "client_trigger", TU.start_trigger(9083) + 8)
     assert "9085" not in s["quests"]                                                                # 等玩家点「所持物」，客户端自己接
-    TS.play(s, "refresh", skip_quests=lambda: TU.guides(TS.D))
+    TS.play(s, "refresh", skip_quests=TU.guides(TS.D))
     assert Q.get(s, 9085)["status"] == Q.get(s, 9086)["status"] == Q.COMPLETED
 
 

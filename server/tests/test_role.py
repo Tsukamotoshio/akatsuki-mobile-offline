@@ -160,35 +160,10 @@ def test_select_out_of_range_is_clamped():
 
 
 def test_orbments_follow_the_role_sync_only_when_roles_changed():
-    g = Game(_orbment_dirty=True)                                            # 旧代码发的角色
+    g = Game(_orbment_dirty=True)                                            # 别处发的角色
     out = g.sync()[2]
     assert [r.u32 for r in out[-2:]] == [((RSY.ORBMENT_SYNC,), ())] * 2 and out[-1].index == C_ORBMENT
     assert not [r for r in g.sync()[2] if r.index == C_ORBMENT]
-
-
-def test_bridge_push_sends_the_whole_sync_at_once():
-    """旧代码中途重推角色同步（handlers.push_role_sync）。"""
-    try:
-        from server import legacy_bridge as B
-        import handlers as H
-    except Exception as e:                                                  # 旧实现要它自己的数据文件，CI 上没有
-        pytest.skip("旧实现导入失败：%r" % e)
-
-    class Conn:
-        silent = False
-
-        def __init__(self):
-            self.state, self.sent = {"_orbment_dirty": True}, []
-            self.out = self.sent.append
-
-    old_push = H.push_role_sync
-    try:
-        B.install_role(design())
-        conn = Conn()
-        H.push_role_sync(conn)
-        assert len(conn.sent) == 1 and len(conn.sent[0]) == 4               # 片数、一片、导力器片数、一片：一次发出
-    finally:
-        H.push_role_sync = old_push
 
 
 def test_formation_is_per_set_and_only_the_main_one_is_used():

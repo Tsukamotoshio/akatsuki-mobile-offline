@@ -7,7 +7,7 @@
   new_day(day, previous)      业务日变了（JST 06:00 换日）。day / previous 是 ISO 日期串，previous 可能是 None（第一次登录）。
                               每日次数、登录奖励在这里重置（成就的在 services/achievement_count）。发出点：modules/login.py 的 tick。
   story(ask, args, tell)      剧情引擎做一件事（modules/quest），没有客户端请求的时候用：打赢战斗、训练关和无限之塔的任务……ask 是 services/story.Story 的方法名，tell 假 = 只改状态不发消息。
-                              发出点：net/session.py，旧实现那边。
+                              发出点：net/session.py。
   count(what, best)           成就计数：{事件: 次数}，事件名见 rules/achievement_counts.json；best（可省）{计数: 值} 只记历来最高的。发出点：各玩法模块。
   arrived()                   客户端到了街区、换了城市。发出点：modules/exploration。
   quests_moved(finished)      任务有变化（接了、走了一步、完成了），或者因为任务升了级；finished 是这次完成的。发出点：services/story。

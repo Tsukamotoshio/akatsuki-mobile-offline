@@ -1,4 +1,4 @@
-"""会话：心跳。登录和 NotifySessionEstablished 还在旧实现里（K5 第 1 组和存档层一起挪过来）。
+"""会话：心跳。登录在 net/session 和 modules/login。
 
 上行 PlayerSessionServerCmd(uint cmd, ulong id)；下行 PlayerSessionClientCmd.Invoke(uint cmd, ulong id, List<uint>, List<string>)。
 """

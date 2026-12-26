@@ -30,7 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def _sibling(name):
-    """同目录的 export.py / pack.py。不按包导入：tools/jp_mobile/design 这个名字会和旧实现的 design.py 撞（旧实现按顶层 design 找）。"""
+    """同目录的 export.py / pack.py。不按包导入：design 目录不是包，各脚本单独能跑。"""
     import importlib.util
     spec = importlib.util.spec_from_file_location("gacha_history_" + name, os.path.join(HERE, name + ".py"))
     module = importlib.util.module_from_spec(spec)

@@ -2,7 +2,6 @@
 import asyncio
 import os
 import sys
-import threading
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -83,26 +82,6 @@ class Writer:
         return False
 
 
-class Legacy:
-    def __init__(self, addr, out):
-        self.state, self.lock, self.fed = {}, threading.RLock(), []
-
-    def before(self, rpcs):
-        pass
-
-    def after(self):
-        pass
-
-    def feed(self, mtype, body):
-        self.fed.append(mtype)
-
-    def providers(self):
-        return {}
-
-    def after_login(self):
-        pass
-
-
 def test_session_checks_the_day_before_each_request_after_login(tmp_path):
     ev, days = Events(), []
     ev.on("new_day", lambda c, day, previous: days.append(day))
@@ -111,7 +90,7 @@ def test_session_checks_the_day_before_each_request_after_login(tmp_path):
     store.save({"quests": {"1": 1}})                               # 没有任务进度的状态不落盘（Store 的保护）
 
     async def run():
-        s = Session(None, Writer(), Router(), clock, lambda *who: store, None, Legacy, login.enter, ev, login.tick)
+        s = Session(None, Writer(), Router(), clock, lambda *who: store, None, login.enter, ev, login.tick)
         s.on_message(F.MSG_RPC, b"")                               # 登录之前的消息：不检查（存档还没读）
         assert days == []
         s.on_message(F.MSG_LOGIN, LOGIN)
@@ -123,7 +102,7 @@ def test_session_checks_the_day_before_each_request_after_login(tmp_path):
         return s
 
     s = asyncio.run(run())
-    assert days == ["2026-11-03", "2026-11-04"] and s.legacy.state["business_day"] == "2026-11-04"
+    assert days == ["2026-11-03", "2026-11-04"] and s.state["business_day"] == "2026-11-04"
     assert store.restore()["business_day"] == "2026-11-04"
 
 
@@ -139,13 +118,13 @@ def test_session_survives_a_failing_subscriber_and_drops_a_failed_login(tmp_path
 
     async def run(on_login):
         w = Writer()
-        s = Session(None, w, Router(), FixedClock(at(3, 12)), lambda *who: store, None, Legacy, on_login, ev, login.tick)
+        s = Session(None, w, Router(), FixedClock(at(3, 12)), lambda *who: store, None, on_login, ev, login.tick)
         s.on_message(F.MSG_LOGIN, LOGIN)
         s.on_message(F.MSG_RPC, b"")
         return s, w
 
-    s, w = asyncio.run(run(login.enter))                           # 跨日出错：照样进游戏，请求照样交给旧实现
-    assert not w.closed and s.legacy.fed == [F.MSG_RPC] and s.legacy.state["login_times"]["login"]
+    s, w = asyncio.run(run(login.enter))                           # 跨日出错：照样进游戏
+    assert not w.closed and s.state["login_times"]["login"]
     assert store.restore()["business_day"] == "2026-11-01"         # 日期没记：下一个请求再试
 
     def broken_login(ctx):

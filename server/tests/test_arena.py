@@ -63,7 +63,7 @@ def game(monkeypatch):
     N.register(router)
 
     def send(name, ints=(), texts=(), mode=0, at=NOW):
-        ctx = Ctx(FixedClock(at), s, design=Design(), legacy={})
+        ctx = Ctx(FixedClock(at), s, design=Design())
         return router.dispatch(ctx, Rpc.make(S_ARENA, u32=[[N.M.up[name]], [mode]], s32=[list(ints)], strs=[list(texts)]))
     return send, s, opened
 

@@ -18,7 +18,7 @@ from server.services import role_training as T                     # noqa: E402
 from server.services.role_data import instances                    # noqa: E402
 from server.services.role_instances import transform               # noqa: E402
 from server.tests.ship import aboard                               # noqa: E402
-from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
+from server.tests.test_role_training import Counted, Design as Base, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
 
 TABLES = copy.deepcopy(BASE_TABLES)
 UP, UP_SPECIAL = 9001, 9002
@@ -192,19 +192,19 @@ def test_a_new_104_after_the_old_one_awakened_does_not_touch_the_awakened_role()
     assert grant(d, 104) == "new" and d["role_lv"]["role-local-104"] == {"lv": 9}      # 觉醒进来的複製体也一样
 
 
-def call(session, legacy, texts, flags=(0, 1)):
+def call(session, counted, texts, flags=(0, 1)):
     router = Router()
     N.register(router)
-    ctx = Ctx(None, session, design=Design(), legacy=legacy.providers(), events=legacy.counted)
+    ctx = Ctx(None, session, design=Design(), events=counted)
     return router.dispatch(ctx, Rpc.make(S_ROLE, u32=[[N.ADVANCE], list(flags)], strs=[list(texts)]))
 
 
 def test_route_success_replies_then_resyncs_roles_and_levels():
-    legacy, session = Legacy(), setup(role_dupes={"104": [DUPE]})
-    out = call(session, legacy, [BASE + "," + DUPE + "," + M1], (0, 1))                 # 同名素材：成功率 100，必成功
+    counted, session = Counted(), setup(role_dupes={"104": [DUPE]})
+    out = call(session, counted, [BASE + "," + DUPE + "," + M1], (0, 1))                 # 同名素材：成功率 100，必成功
     order = cmds(out)
     assert order.index((C_ROLE, 518)) < order.index((C_ROLE, 513)) < order.index((C_LEVEL, 512))
-    assert out[order.index((C_ROLE, 518))].u32[1] == (1,) and legacy.counted[0]["awaken"] == 1
+    assert out[order.index((C_ROLE, 518))].u32[1] == (1,) and counted[0]["awaken"] == 1
     sync = [r.strs[0][0] for r in out if r.index == C_ROLE and r.u32[0][0] == 513][1:]       # 第一条是片数
     roles = json.loads("".join(sync))["roles_data"]
     assert roles["105"]["uid"] == BASE and roles["105"]["level"] == 1 and "104" not in roles and "204" not in roles
@@ -214,13 +214,13 @@ def test_route_success_replies_then_resyncs_roles_and_levels():
 def test_route_failure_replies_zero_and_keeps_the_session():
     session = setup(role_locked=[M2])
     before = copy.deepcopy(session)
-    out = call(session, Legacy(), [BASE + "," + M1 + "," + M2])
+    out = call(session, Counted(), [BASE + "," + M1 + "," + M2])
     assert cmds(out) == [(C_ROLE, 518)] and out[0].u32[1] == (0,) and session == before
 
 
 def test_route_special_flag_is_the_second_number_zero():
-    legacy, session = Legacy(), setup(roles_owned=[105, 86], role_lv={SPECIAL_BASE: {"lv": 3, "xp": 0}})
-    out = call(session, legacy, [SPECIAL_BASE + ",role-local-86"], (0, 0))
+    counted, session = Counted(), setup(roles_owned=[105, 86], role_lv={SPECIAL_BASE: {"lv": 3, "xp": 0}})
+    out = call(session, counted, [SPECIAL_BASE + ",role-local-86"], (0, 0))
     assert out[cmds(out).index((C_ROLE, 518))].u32[1] == (1,) and session["roles_owned"] == [107]
 
 
@@ -231,12 +231,12 @@ def test_a_duplicate_holding_a_team_slot_cannot_be_a_material():
 
 
 def test_failed_roll_through_the_route_still_resyncs_and_reports_zero(monkeypatch):
-    legacy, session = Legacy(), setup()
+    counted, session = Counted(), setup()
     monkeypatch.setattr(A._random, "randint", lambda a, b: 100)                       # 成功率 50：必失败
-    out = call(session, legacy, [BASE + "," + M1 + "," + M2], (0, 1))
+    out = call(session, counted, [BASE + "," + M1 + "," + M2], (0, 1))
     order = cmds(out)
     assert out[order.index((C_ROLE, 518))].u32[1] == (0,)
-    assert (C_ROLE, 513) in order and (C_LEVEL, 512) in order and legacy.counted == [{"awaken_fail": 1}]
+    assert (C_ROLE, 513) in order and (C_LEVEL, 512) in order and counted == [{"awaken_fail": 1}]
     assert session["currencies"]["16"] == [1500, 0] and session["roles_owned"] == [104, 206, 86, 88]     # 素材没了、角色还是原样
 
 
@@ -245,19 +245,19 @@ def test_missing_flags_are_refused_not_guessed():
     before = copy.deepcopy(session)
     router = Router()
     N.register(router)
-    ctx = Ctx(None, session, design=Design(), legacy=Legacy().providers())
+    ctx = Ctx(None, session, design=Design())
     out = router.dispatch(ctx, Rpc.make(S_ROLE, u32=[[N.ADVANCE], [1]], strs=[[BASE + "," + M1 + "," + M2]]))
     assert cmds(out) == [(C_ROLE, 518)] and out[0].u32[1] == (0,) and session == before
 
 
 def test_an_error_after_validation_is_not_committed():
-    legacy = Legacy()
+    counted = Counted()
     session = setup(role_dupes={"104": [DUPE]})
     before = copy.deepcopy(session)
     original = A.Crafts.train
     A.Crafts.train = lambda *a, **k: 1 / 0                                            # 校验之后才出错
     try:
-        out = call(session, legacy, [BASE + "," + DUPE + "," + M1], (0, 1))
+        out = call(session, counted, [BASE + "," + DUPE + "," + M1], (0, 1))
     finally:
         A.Crafts.train = original
-    assert cmds(out) == [(C_ROLE, 518)] and out[0].u32[1] == (0,) and session == before and legacy.counted == []
+    assert cmds(out) == [(C_ROLE, 518)] and out[0].u32[1] == (0,) and session == before and counted == []

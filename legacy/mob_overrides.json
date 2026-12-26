@@ -1,5 +1,0 @@
-{
- "version": 1,
- "_note": "战斗设置工具（tools/battle_cfg/battle_tool.py）维护的怪物覆盖表：floors[<楼层文件名>][<地图怪uid>] = {role/lv/hp/spd/def/adf/atk}。服务器按 mtime 热载入，下一场战斗生效。",
- "floors": {}
-}

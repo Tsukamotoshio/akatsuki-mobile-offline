@@ -2,7 +2,7 @@
 
 编成按数据定，不写在代码里：
   - rules/dungeon_battles.json（入库，按攻略 wiki 配）：{"groups": {mob_group: {"enemies": [[角色, 只数], …], "lv": 等级}}}；
-  - 没配的组用 data/dungeon_floors.json 的 groups（legacy_data/floors.py 生成：同战斗模型 HP 最低的角色 × 1，Lv1，自定的占位）。
+  - 没配的组用 data/dungeon_floors.json 的 groups（design/dungeon_floors.py 生成：同战斗模型 HP 最低的角色 × 1，Lv1，自定的占位）。
 输出是一场战斗的 spec（services/battle_flow.begin）：
   {"roles", "uids"（第一只用地图上那只怪的 uid，其余加后缀）, "group", "lv",
    "cls"（mob_group._mobClass，≥2 是头目）, "deployment"（战场布局和音乐用哪一套，客户端 GetDeploymentCheckValue：_deployment，没有的话敵先制是 1）, "scene"（和楼层信息 "4" 同一个战斗场景）}。

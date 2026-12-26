@@ -1,20 +1,24 @@
 """账号库：用户名 + 密码，第一次登录自动注册（客户端没有注册界面），每个账号一份存档。
 
 data/accounts.json：{"accounts": [{"id", "name", "salt", "hash", "rounds", "created", "last_login"}]}
-存档：1 号账号用原来的 save_state.json（加账号之前的存档归第一个登录的人），之后的是 data/saves/<编号>.json。
+存档：data/saves/<编号>.json。每天第一次登录留一份备份，在 data/backups/（1 号账号）、data/backups/<编号>/。
 用户名不分大小写（登录框里首字母容易被输入法改成大写）；密码只存 PBKDF2 的结果。没有 hash 的账号（管理页重设过）用下一次登录输入的密码。
 """
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
 import threading
 import time
+from datetime import datetime, timezone
 
-from .save import write_json
+from .core.clock import business_day
+from .save import Store, keep_copy, write_json
 
+log = logging.getLogger(__name__)
 NAME = re.compile(r"[A-Za-z0-9_-]{4,20}")
 PASSWORD = range(4, 65)                                  # 长度；客户端按 ASCII 发
 ROUNDS = 200_000
@@ -43,10 +47,10 @@ def _numbered(accounts, number):
 
 
 class Accounts:
-    def __init__(self, path, first, folder):
-        """path：账号文件；first：1 号账号的 Store（它的存档键大家共用）；folder：别的账号的存档目录。"""
-        self.path, self.folder = path, folder
-        self._first, self._stores, self._lock = first, {FIRST: first}, threading.RLock()       # 游戏服和管理页是两个线程
+    def __init__(self, path, folder, keys, backups):
+        """path：账号文件；folder：存档目录；keys：存档键；backups：备份目录。"""
+        self.path, self.folder, self._keys, self._backups = path, folder, keys, backups
+        self._stores, self._lock = {}, threading.RLock()       # 游戏服和管理页是两个线程
 
     def _load(self):
         """没有文件 = 还没有账号。文件坏了，或者文件不见了而别的账号的存档还在，都抛 ValueError：当成没有账号的话，存档会认错主人。"""
@@ -57,11 +61,15 @@ class Accounts:
                 raise ValueError("账号文件里有缺项的账号")
             return accounts
         except FileNotFoundError:
-            if os.path.exists(self.path + ".bak") or (os.path.isdir(self.folder) and os.listdir(self.folder)):
+            if os.path.exists(self.path + ".bak") or self._others():
                 raise ValueError("账号文件 %s 不见了，用同目录的 .bak 恢复" % self.path) from None
             return []
         except (KeyError, TypeError) as e:
             raise ValueError("账号文件的格式不对：%r" % e) from None
+
+    def _others(self):
+        """1 号以外的账号的存档。只有 1 号的：账号库出现之前的存档，归第一个登录的人。"""
+        return os.path.isdir(self.folder) and any(name.split(".")[0] != str(FIRST) for name in os.listdir(self.folder))
 
     def _save(self, accounts):
         write_json(self.path, {"accounts": accounts})
@@ -81,7 +89,7 @@ class Accounts:
     def store(self, number):
         with self._lock:
             if number not in self._stores:
-                self._stores[number] = self._first.beside(self._path(number))
+                self._stores[number] = Store(self._path(number), self._keys)
             return self._stores[number]
 
     def login(self, name, password, now):
@@ -108,7 +116,15 @@ class Accounts:
 
     def open_save(self, name, password):
         """会话层登录用：验证 → 这个账号的 Store。"""
-        return self.login(name, password, int(time.time()))[1]
+        number, store = self.login(name, password, int(time.time()))
+        try:
+            keep_copy(store.path, self.backups(number), business_day(datetime.now(timezone.utc)))
+        except OSError:
+            log.exception("每日备份没留下")
+        return store
+
+    def backups(self, number):
+        return self._backups if number == FIRST else os.path.join(self._backups, str(number))
 
     def list(self):
         with self._lock:

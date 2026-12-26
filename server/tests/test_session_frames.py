@@ -1,6 +1,6 @@
 """会话层：新路由的每条输出单独一个帧（客户端每帧只执行第一条 RPC，合进一帧会丢）；登录。"""
 import asyncio
-import threading
+import time
 import os
 import sys
 from datetime import datetime, timezone
@@ -10,12 +10,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from server.core.clock import FixedClock                           # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
+from server.core.events import Events                              # noqa: E402
 from server.ids import C_SESSION, S_STATUS                         # noqa: E402
 from server.modules import login, status                           # noqa: E402
 from server.net import frame as F                                  # noqa: E402
 from server.net.rpc import Rpc, decode_client, encode_login, encode_login_reply, encode_rpcs   # noqa: E402
 from server.save import Store                                      # noqa: E402
-from server.net.session import Session                             # noqa: E402
+from server.net.session import LOCK, Session                             # noqa: E402
 from server.accounts import Refused                                # noqa: E402
 
 LOGIN = encode_login("Lloyd", b"pass")
@@ -35,36 +36,12 @@ class Writer:
         return False
 
 
-class Legacy:
-    def __init__(self, addr, out):
-        self.state = {}
-        self.lock = threading.RLock()
-        self.healed = False
-        self.quitting = False
-
-    def before(self, rpcs):
-        pass
-
-    def after(self):
-        pass
-
-    def feed(self, mtype, body):
-        raise AssertionError("有路由的请求和登录不该交给旧实现")
-
-    def providers(self):
-        return {}
-
-    def after_login(self):
-        assert self.state.get("quests"), "旧实现的存档自愈要在读档之后"
-        self.healed = True
-
-
 def test_each_rpc_in_its_own_frame():
     async def run():
         r = Router()
         status.register(r)
         w = Writer()
-        s = Session(None, w, r, FixedClock(datetime(2026, 11, 3, tzinfo=timezone.utc)), None, None, Legacy, login.enter)
+        s = Session(None, w, r, FixedClock(datetime(2026, 11, 3, tzinfo=timezone.utc)), None, None, login.enter)
         s.on_message(F.MSG_RPC, encode_rpcs([Rpc.make(S_STATUS, u32=[[256]])]))
         await asyncio.sleep(0)                                     # 让排进事件循环的写出执行
         return w.data
@@ -76,23 +53,21 @@ def test_each_rpc_in_its_own_frame():
 def test_mira_spent_by_a_request_is_reported():
     spent, r = [], Router()
 
-    class Counting(Legacy):
-        def __init__(self, addr, out):
-            super().__init__(addr, out)
-            self.state = {"currencies": {"16": [500, 0]}}
-            self.mira_spent = spent.append
+    events = Events()
+    events.on("count", lambda ctx, what, best=None: spent.append(what))
 
     @r.route(S_STATUS, 999)
     def change(ctx, rpc):
         ctx.put("currencies", {"16": [rpc.u32[1][0], 0]})
 
     async def run():
-        s = Session(None, Writer(), r, FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), None, None, Counting, login.enter)
+        s = Session(None, Writer(), r, FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), None, None, login.enter, events)
+        s.state["currencies"] = {"16": [500, 0]}
         for left in (380, 380, 900):                               # 花了 120、没变、得了 520
             s.on_message(F.MSG_RPC, encode_rpcs([Rpc.make(S_STATUS, u32=[[999], [left]])]))
 
     asyncio.run(run())
-    assert spent == [120]
+    assert spent == [{"mira_spent": 120}]
 
 
 def test_login_restores_save_then_establishes_session(tmp_path):
@@ -101,8 +76,7 @@ def test_login_restores_save_then_establishes_session(tmp_path):
 
     async def run():
         w = Writer()
-        s = Session(None, w, Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), lambda *who: store, None, Legacy,
-                    login.enter)
+        s = Session(None, w, Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), lambda *who: store, None, login.enter)
         s.on_message(F.MSG_LOGIN, LOGIN)
         await asyncio.sleep(0)
         return s, w.data
@@ -113,8 +87,8 @@ def test_login_restores_save_then_establishes_session(tmp_path):
     established = decode_client(frames[1][1]).rpcs[0]
     assert established.index == C_SESSION and established.u32[0] == (1,)
     now = int(datetime(2026, 11, 4, tzinfo=timezone.utc).timestamp())
-    assert s.legacy.healed and "junk" not in s.legacy.state
-    assert s.legacy.state["login_times"] == {"first": 100, "last": 300, "login": now}
+    assert "junk" not in s.state
+    assert s.state["login_times"] == {"first": 100, "last": 300, "login": now}
     assert store.load()["login_times"]["login"] == now                    # 登录时间落盘
 
 
@@ -136,19 +110,19 @@ def test_wrong_password_can_be_retried_on_the_same_connection(tmp_path):
     async def run():
         w = Writer()
         w.close = lambda: setattr(w, "closed", True)
-        s = Session(None, w, Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), open_save, None, Legacy, login.enter)
+        s = Session(None, w, Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), open_save, None, login.enter)
         s.on_message(F.MSG_LOGIN, b"")                                        # 没带用户名
         s.on_message(F.MSG_LOGIN, encode_login("Lloyd", b"nope"))
         await asyncio.sleep(0)
-        refused, healed = w.data, s.legacy.healed
+        refused, early = w.data, s._store
         s.on_message(F.MSG_LOGIN, LOGIN)
-        assert not hasattr(w, "closed") and s.legacy.healed and s.legacy.store
+        assert not hasattr(w, "closed") and s._store is store
         s.on_message(F.MSG_LOGIN, LOGIN)                                      # 已经登录了：断线，不在旧状态上再装一份
-        return refused, healed, w.closed
+        return refused, early, w.closed
 
-    refused, healed, closed = asyncio.run(run())
+    refused, early, closed = asyncio.run(run())
     assert F.FrameDecoder(F.KEY_S2C).feed(refused) == [(F.MSG_LOGIN, encode_login_reply(False, 16))] * 2
-    assert not healed and closed and asked == [("Lloyd", b"nope"), ("Lloyd", b"pass")]
+    assert early is None and closed and asked == [("Lloyd", b"nope"), ("Lloyd", b"pass")]
 
 
 def test_a_new_login_retires_the_old_connection_of_the_same_account(tmp_path):
@@ -160,13 +134,13 @@ def test_a_new_login_retires_the_old_connection_of_the_same_account(tmp_path):
         for _ in range(2):
             w = Writer()
             w.close = lambda w=w: setattr(w, "closed", True)
-            sessions.append(Session(None, w, Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), lambda *who: store, None, Legacy, login.enter))
+            sessions.append(Session(None, w, Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), lambda *who: store, None, login.enter))
             sessions[-1].on_message(F.MSG_LOGIN, LOGIN)
         return sessions
 
     old, new = asyncio.run(run())
-    assert old.legacy.store is None and old._store is None and old._writer.closed
-    assert new.legacy.store is store and store.owner is new and not hasattr(new._writer, "closed")
+    assert old._store is None and old._writer.closed
+    assert new._store is store and store.owner is new and not hasattr(new._writer, "closed")
 
 
 def test_corrupt_save_rejects_login(tmp_path):
@@ -175,59 +149,64 @@ def test_corrupt_save_rejects_login(tmp_path):
 
     async def run():
         w = Writer()
-        s = Session(None, w, Router(), None, lambda *who: Store(str(path), ["quests"]), None, Legacy, login.enter)
+        s = Session(None, w, Router(), None, lambda *who: Store(str(path), ["quests"]), None, login.enter)
         s.on_message(F.MSG_LOGIN, LOGIN)
         await asyncio.sleep(0)
         return s, w.data
 
     s, data = asyncio.run(run())
     frames = F.FrameDecoder(F.KEY_S2C).feed(data)
-    assert len(frames) == 1 and frames[0][0] == F.MSG_LOGIN and not s.legacy.healed
+    assert len(frames) == 1 and frames[0][0] == F.MSG_LOGIN and s._store is None and s.state == {}
     assert path.read_text(encoding="utf-8") == "{"                       # 坏档原样留着
 
 
-def test_legacy_timer_waits_for_request():
-    """请求处理中途旧代码的定时器改同一个存档键：要等请求提交完再改，两边的修改都在（不加锁时请求的工作副本会盖掉定时器的修改）。"""
-    try:
-        from server import legacy_bridge as B
-    except Exception as e:                                         # CI 没有旧实现的运行数据
-        import pytest
-        pytest.skip("旧实现导入失败：%r" % e)
-    import time
-    from server.core.dispatch import command
+def test_a_timer_waits_for_the_request_in_progress():
+    """请求处理中途定时器到点：等请求提交完再改，两边的修改都在。"""
+    r, fired = Router(), []
 
-    class Locked(Legacy):
-        def __init__(self, addr, out):
-            super().__init__(addr, out)
-            self.lock = B.STATE_LOCK
-
-    r, timers = Router(), []
+    def late(ctx):
+        ctx.put("items", {**ctx.state("items", {}), "timer": 1})
+        fired.append(1)
 
     @r.route(S_STATUS, 999)
     def slow(ctx, rpc):
         items = ctx.state("items", {})
-        timers[0].start()
-        time.sleep(0.2)                                            # 定时器在这期间到点
-        items["request"] = 1
-        ctx.put("items", items)
+        s.timer(0.02, late)
+        time.sleep(0.1)
+        assert not fired
+        ctx.put("items", {**items, "request": 1})
 
     async def run():
-        s = Session(None, Writer(), r, FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), None, None, Locked,
-                    login.enter)
-        timers.append(B._LockedTimer(0.05, lambda: s.legacy.state.setdefault("items", {}).update(timer=1)))
+        nonlocal s
+        s = Session(None, Writer(), r, FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), None, None, login.enter)
+        s._store = SimpleNamespace(keys=(), save=lambda state: None)
         s.on_message(F.MSG_RPC, encode_rpcs([Rpc.make(S_STATUS, u32=[[999]])]))
-        timers[0].join()
-        return s.legacy.state["items"]
+        while not fired:
+            await asyncio.sleep(0.01)
 
-    assert command(Rpc.make(S_STATUS, u32=[[999]])) == 999
-    assert asyncio.run(run()) == {"request": 1, "timer": 1}
+    s = None
+    asyncio.run(asyncio.wait_for(run(), 5))
+    assert s.state["items"] == {"request": 1, "timer": 1}
+
+
+def test_a_request_nobody_handles_is_logged_and_the_rest_still_runs(caplog):
+    r = Router()
+    status.register(r)
+
+    async def run():
+        w = Writer()
+        s = Session(None, w, r, FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), None, None, login.enter)
+        s.on_message(F.MSG_RPC, encode_rpcs([Rpc.make(S_STATUS, u32=[[999]]), Rpc.make(S_STATUS, u32=[[256]])]))
+        await asyncio.sleep(0)
+        return w.data
+    assert len(F.FrameDecoder(F.KEY_S2C).feed(asyncio.run(run()))) == 2 and "没有处理的请求" in caplog.text
 
 
 def test_after_runs_once_per_key_and_not_when_the_player_has_left():
     ran = []
 
     async def run():
-        s = Session(None, Writer(), Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), None, None, Legacy, login.enter)
+        s = Session(None, Writer(), Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), None, None, login.enter)
         s._store = SimpleNamespace(keys=(), save=lambda state: None)
 
         def ask(ctx):
@@ -239,7 +218,7 @@ def test_after_runs_once_per_key_and_not_when_the_player_has_left():
         await asyncio.sleep(0.1)
         s._closed = True
         await asyncio.sleep(0.1)
-        return s.legacy.state
+        return s.state
     assert asyncio.run(run()) == {"done": True} and ran == ["new"]
 
 
@@ -275,9 +254,9 @@ def test_a_timer_replaced_while_it_waits_for_the_lock_does_not_run():
     ran = []
 
     async def run():
-        s = Session(None, Writer(), Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), None, None, Legacy, login.enter)
+        s = Session(None, Writer(), Router(), FixedClock(datetime(2026, 11, 4, tzinfo=timezone.utc)), None, None, login.enter)
         s._store = SimpleNamespace(keys=(), save=lambda state: None)
-        with s.legacy.lock:
+        with LOCK:
             s.timer(0, lambda ctx: ran.append("old"), "k")
             await asyncio.sleep(0.05)                              # 到点了，在等锁
             s.timer(0.05, lambda ctx: ran.append("new"), "k")

@@ -1,4 +1,4 @@
-"""net/ 的测试：帧、RPC 编解码。和原作者 titan.py 的对照只在测试里用（确认线格式一致）。"""
+"""net/ 的测试：帧、RPC 编解码。FIXED 里的字节是原作者的 titan.py（和客户端通过的编码器）算出来的，确认线格式不变。"""
 import os
 import sys
 
@@ -7,10 +7,8 @@ from hypothesis import given, settings, strategies as st
 
 JPM = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # tools/jp_mobile
 sys.path.insert(0, JPM)
-sys.path.insert(0, os.path.join(JPM, "legacy"))
 from server.net import frame as F                                    # noqa: E402
 from server.net import rpc as P                                      # noqa: E402
-import titan as T                                                    # noqa: E402
 
 buckets = lambda el: st.lists(st.lists(el, max_size=5), max_size=4)
 rpcs = st.builds(P.Rpc.make, st.integers(-2**31, 2**31 - 1), buckets(st.integers(0, 2**32 - 1)),
@@ -40,42 +38,39 @@ def test_frame_bad_checksum_raises():
         F.FrameDecoder(F.KEY_C2S).feed(F.RC4(F.KEY_C2S).crypt(bytes([0, 131, 0, 0, 0, 0])))
 
 
-def test_rc4_matches_legacy():
-    data = bytes(range(256)) * 3
-    assert F.RC4(F.KEY_C2S).crypt(data) == T.RC4(T.KEY_C2S).crypt(data)
+def test_rc4_output():
+    assert F.RC4(F.KEY_C2S).crypt(bytes(range(16))).hex() == "1bc430bc7908dacb7fe31fbdc50fbabd"
 
 
 @settings(deadline=None)
 @given(rpcs)
-def test_rpc_roundtrip_and_matches_legacy(r):
-    body = r.encode()
-    assert P.Rpc.decode(body) == r
-    assert body == T.encode_rpc(r.index, uint32=r.u32, uint64=r.u64, sint32=r.s32, strings=r.strs)
+def test_rpc_roundtrip(r):
+    assert P.Rpc.decode(r.encode()) == r
 
 
-def test_negative_unsigned_encodes_like_legacy():
-    r = P.Rpc.make(5, u32=[[-750, 3]], u64=[[-1]])
-    assert r.encode() == T.encode_rpc(5, uint32=[[-750, 3]], uint64=[[-1]])
-    assert P.Rpc.decode(r.encode()).u32 == ((2**32 - 750, 3),)
+R = P.Rpc.make(-1643874574, u32=[[18], [0, 300]], u64=[[505]], s32=[[-6, 7]], strs=[["", "あ"]])
+SMALL = P.Rpc.make(5, u32=[[1]])
+
+
+@pytest.mark.parametrize("got,want", [
+    (R.encode(), "089ba4dc9f0c5a030a01125a050a0300ac0262040a02f9037a040a020b0e72070a000a03e38182"),
+    (P.Rpc.make(5, u32=[[-750, 3]], u64=[[-1]]).encode(), "080a5a080a0692faffff0f03620c0a0affffffffffffffffff01"),       # 负数按无符号写
+    (P.encode_rpcs([SMALL]), "fa0107080a5a030a0101"),
+    (P.encode_login_reply(True, 0), "620408011000"), (P.encode_queue_reply(1, 2, 3), "6a06080110021803")])
+def test_wire_format(got, want):
+    assert got.hex() == want
+
+
+def test_negative_unsigned_reads_back_as_unsigned():
+    assert P.Rpc.decode(P.Rpc.make(5, u32=[[-750, 3]]).encode()).u32 == ((2**32 - 750, 3),)
 
 
 def test_decodes_client_style_rpc():
     """客户端（TitanProtoRT）逐个元素写数值，可能带 2 uid、13 double 桶；后面的桶不能错位。"""
-    each = lambda vals, f=int: b"".join(T.f_varint(1, f(v)) for v in vals)
-    body = (T.f_varint(1, T.zz32(-2**31)) + T.f_bytes(2, b"uid")
-            + T.f_bytes(11, each([5, 2**32 - 1])) + T.f_bytes(11, b"")
-            + T.f_bytes(13, T.tag(1, 1) + b"\0" * 8)
-            + T.f_bytes(15, each([-6, 7], T.zz32))
-            + T.f_bytes(14, T.f_bytes(1, b"") + T.f_bytes(1, "あ".encode())))
+    body = bytes.fromhex("08ffffffff0f12037569645a08080508ffffffff0f5a006a090900000000000000007a04080b080e72070a000a03e38182")
     assert P.Rpc.decode(body) == P.Rpc.make(-2**31, u32=[[5, 2**32 - 1], []], s32=[[-6, 7]], strs=[["", "あ"]])
 
 
-def test_client_message_and_replies_match_legacy():
-    login = T.f_bytes(11, T.f_bytes(1, b"ujtest23") + T.f_bytes(2, b"pw") + T.f_bytes(3, b"{}"))
-    assert P.decode_client(T.f_varint(1, 4) + login).login == P.Login("ujtest23", b"pw", "{}")
-    r = P.Rpc.make(-1643874574, u32=[[18], [0]], u64=[[505]])
-    m = P.decode_client(T.f_varint(1, 3) + T.encode_client_rpc(r.encode()) * 2)
-    assert m.rpcs == (r, r)
-    assert P.encode_rpcs([r]) == T.encode_client_rpc(r.encode())
-    assert P.encode_login_reply(True, 0) == T.encode_client_login_reply(True, 0)
-    assert P.encode_queue_reply(1, 2, 3) == T.encode_client_queue_reply(1, 2, 3)
+def test_client_message():
+    assert P.decode_client(bytes.fromhex("08045a120a08756a746573743233120270771a027b7d")).login == P.Login("ujtest23", b"pw", "{}")
+    assert P.decode_client(bytes.fromhex("0803fa0107080a5a030a0101fa0107080a5a030a0101")).rpcs == (SMALL, SMALL)

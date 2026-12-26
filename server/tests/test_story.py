@@ -78,6 +78,7 @@ class Design:
             "world_event": {1: {"_questID": 1, "_stepNpcEnabled": 0, "_stepNpcClosed": 0, "_actionTime": 1},
                             2: {"_questID": 4, "_stepNpcEnabled": 1, "_stepNpcClosed": 2, "_actionTime": 2}}, "giftbox": {}, "itemdrop": {}, "role": {r: {"_modelInfo": m, "_element": e} for r, (m, e) in ROLES.items()},
             "energy": ENERGY, **LEVEL}
+        self.skip_quests = frozenset()
         self.story_links = SL.Links(self, {"after": {}, "scenes": {}})
 
     def table(self, name):
@@ -90,22 +91,21 @@ class Design:
 D = Design()
 
 
-def ctx(session, **legacy):
+def ctx(session, story_battle=None, skip_quests=frozenset()):
     """story_battle：要开战时调 fn(触发器)，不真开。"""
-    battle = legacy.pop("story_battle", None)
-    given = {"skip_quests": lambda: frozenset(), **legacy}
-    out = Ctx(FixedClock(datetime(2026, 12, 23, tzinfo=timezone.utc)), session, design=D, legacy=given)
+    out = Ctx(FixedClock(datetime(2026, 12, 23, tzinfo=timezone.utc)), session, design=D)
+    D.skip_quests = skip_quests
 
     def timer(seconds, fn, key, always):
-        with patch.object(ST.BF, "open_story", lambda ctx, tid: battle(tid)):
+        with patch.object(ST.BF, "open_story", lambda ctx, tid: story_battle(tid)):
             fn(out)
-    out.timer = timer if battle else None
+    out.timer = timer if story_battle else None
     return out
 
 
-def play(session, ask, *args, **legacy):
+def play(session, ask, *args, **opts):
     """返回 [(任务消息或触发器, 参数…)]。"""
-    c = ctx(session, **legacy)
+    c = ctx(session, **opts)
     ST.play(c, ask, *args)
     c.commit()
     c.run_later()
@@ -237,7 +237,7 @@ def test_loose_gifts_are_given_once_and_skipped_quests_finish_on_accept():
     for _ in range(2):
         assert play(s, "client_trigger", 50) == [(512, 1, 50)]
     assert CUR.get(s, GOLD) == 7
-    play(s, "force_accept", 41, skip_quests=lambda: {41})
+    play(s, "force_accept", 41, skip_quests={41})
     assert state(s, 41)[0] == Q.COMPLETED
 
 
@@ -250,11 +250,11 @@ def test_rules_file_only_names_known_shapes():
     assert set(rules) == {"_说明", "after", "scenes"} and all(len(k.split(",")) == 3 for k in rules["scenes"]) and links
 
 
-def call(session, index, cmd, arg, **legacy):
+def call(session, index, cmd, arg, **opts):
     router = Router()
     for m in (quest_module, trigger_module, exploration):
         m.register(router)
-    c = ctx(session, **legacy)
+    c = ctx(session, **opts)
     out = router.dispatch(c, Rpc.make(index, [[cmd], [arg]], (), (), ()))
     c.run_later()
     return [(r.index, *map(list, r.u32)) for r in out]

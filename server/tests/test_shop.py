@@ -14,7 +14,7 @@ from server.modules import shop as N                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import shop as SH                             # noqa: E402
 from server.services.role_training import Failed                   # noqa: E402
-from server.tests.test_role_training import Design as Base, Legacy, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
+from server.tests.test_role_training import Design as Base, TABLES as BASE_TABLES, cmds, role, state  # noqa: E402
 from server.tests.counting import Counted  # noqa: E402
 
 TABLES = copy.deepcopy(BASE_TABLES)
@@ -100,9 +100,8 @@ def test_sell_sepith_uses_the_proportion_and_the_per_unit_mira():
 def call(session, cmd, ints=(), texts=()):
     router = Router()
     N.register(router)
-    providers = Legacy().providers()
     bought = Counted()
-    ctx = Ctx(None, session, design=Design(), legacy=providers, events=bought)
+    ctx = Ctx(None, session, design=Design(), events=bought)
     out = router.dispatch(ctx, Rpc.make(S_SHOP, u32=[[cmd], list(ints)], strs=[list(texts)]))
     return out, bought
 

@@ -280,8 +280,8 @@ def test_save_can_be_exported_and_imported(tmp_path):
 
 def test_http_accounts_have_separate_backups_and_resettable_passwords(tmp_path, monkeypatch):
     monkeypatch.setattr(accounts_module, "ROUNDS", 1)
-    store = Store(str(tmp_path / "save_state.json"), ["quests"])
-    accounts = accounts_module.Accounts(str(tmp_path / "accounts.json"), store, str(tmp_path / "saves"))
+    accounts = accounts_module.Accounts(str(tmp_path / "accounts.json"), str(tmp_path / "saves"), ["quests"], str(tmp_path / "b"))
+    store = accounts.store(1)
     accounts.login("Lloyd", b"pass", 1)[1].save({"quests": {"1": 1}})
     accounts.login("Elie", b"pass", 2)[1].save({"quests": {"2": 2}})
     pools, _ = make(str(tmp_path))
@@ -298,11 +298,11 @@ def test_http_accounts_have_separate_backups_and_resettable_passwords(tmp_path, 
     try:
         assert [a["name"] for a in call("/api/accounts")["accounts"]] == ["Lloyd", "Elie"]
         name = call("/api/saves/backup", {"account": 2})["name"]
-        assert json.loads((tmp_path / "b" / "2" / name).read_text(encoding="utf-8")) == {"quests": {"2": 2}}
+        assert json.loads((tmp_path / "b" / "2" / name).read_text(encoding="utf-8"))["quests"] == {"2": 2}
         assert call("/api/saves")["saves"] == [] and [s["name"] for s in call("/api/saves?account=2")["saves"]] == [name]
         accounts.store(2).save({"quests": {"3": 3}})
         call("/api/saves/restore", {"account": 2, "name": name})
-        assert accounts.store(2).load() == {"quests": {"2": 2}} and store.load() == {"quests": {"1": 1}}          # 只动选中的账号
+        assert accounts.store(2).load()["quests"] == {"2": 2} and store.load()["quests"] == {"1": 1}          # 只动选中的账号
         assert call("/api/saves/backup", {"account": 9}) == call("/api/saves?account=x") == call("/api/accounts/reset", {"account": 9}) == 400
         assert call("/api/accounts/rename", {"account": 2, "name": "Lloyd"}) == 400 and call("/api/accounts/rename", {"account": 2, "name": "Tio1"})["accounts"][1]["name"] == "Tio1"
         call("/api/accounts/reset", {"account": 2})

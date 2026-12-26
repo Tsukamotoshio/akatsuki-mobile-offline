@@ -86,24 +86,10 @@ def test_every_event_the_code_reports_is_in_the_rules_and_every_counter_is_fed()
     assert set(rules["events"]) - used - made == set()
 
 
-def test_everything_asked_of_the_old_side_is_provided():
-    source = ""
-    for folder, _, files in os.walk(os.path.join(HERE, "server")):
-        for f in files if "tests" not in folder else ():
-            if f.endswith(".py"):
-                with open(os.path.join(folder, f), encoding="utf-8") as fh:
-                    text = fh.read()
-                source += text if f != "legacy_bridge.py" else ""
-                bridge = text if f == "legacy_bridge.py" else locals().get("bridge")
-    given = set(re.findall(r'^            "(\w+)": ', bridge[bridge.index("def providers"):], re.M))
-    asked = set(re.findall(r'legacy(?:\[|\.get\()"(\w+)"', source))
-    assert asked and asked <= given
-
-
-def test_the_old_code_and_a_request_can_count_in_the_same_go():
+def test_counts_from_before_and_in_a_request_add_up():
     session = {}
     AN.count(session, NOW, {"arena": 1})
-    ctx = Ctx(FixedClock(NOW), session, design=D, legacy={})
+    ctx = Ctx(FixedClock(NOW), session, design=D)
     M.count(ctx, {"arena": 1})
     ctx.commit()
     AN.count(session, NOW, {"arena": 1})
@@ -165,7 +151,7 @@ def test_a_shared_notification_stays_until_nothing_waits():
     s = {}
     AN.grant(D, s, NOW, [9710, 9711, 0, 9710])
     assert set(s["achievements"]) == {"9710", "9711"} and set(s[NT.KEY]) == {"88"}
-    ctx = Ctx(FixedClock(NOW), dict(s, achv_rewarded=[9710]), design=D, legacy={})
+    ctx = Ctx(FixedClock(NOW), dict(s, achv_rewarded=[9710]), design=D)
     AN.claimed(ctx, [9710])
     assert set(ctx.state(NT.KEY)) == {"88"}
     ctx.put("achv_rewarded", [9710, 9711])
@@ -224,7 +210,7 @@ def test_draws_and_awakenings():
 
 def test_the_count_event_writes_the_save():
     session = {}
-    ctx = Ctx(FixedClock(NOW), session, design=D, legacy={})
+    ctx = Ctx(FixedClock(NOW), session, design=D)
     M.count(ctx, {"arena": 1}, best={"cum_guild_lv": 2})
     ctx.commit()
     assert session["achv_daily"]["counts"] == {"d_tournament": 1} and session["achv_cum"]["cum_guild_lv"] == 2

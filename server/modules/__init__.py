@@ -2,9 +2,7 @@
 模块之间不互相 import（check.py 检查），要通知别的模块就发事件（core/events.py），共用的规则放 services/。
 
 客户端的每个 RPC 模块在这里都有一个文件，或者列在 NOT_PLANNED 里说明为什么不做（测试检查没有漏的）。
-还没开始的模块是骨架：文件开头写了手册里的步骤和要点，register 还没有路由，请求仍由旧实现处理。
-接管一条命令 = 在那个模块的 register 里加一条路由（有路由的请求就不再交给旧实现）；
-哪些命令已经接管，运行 tools/jp_mobile/rpc_coverage.py 看。
+接一条命令 = 在那个模块的 register 里加一条路由；没有路由的请求只记一条日志。哪些命令有路由，运行 tools/jp_mobile/rpc_coverage.py 看。
 """
 from . import (achievement, airship, arena, backpack, battle, beginner_carnival, challenge, chatroom, conquering, currency,
                dungeon, endless_tower, energy, equipment, event_dungeon, expedition, exploration, friend, gacha, general, guild,
@@ -12,8 +10,9 @@ from . import (achievement, airship, arena, backpack, battle, beginner_carnival,
                offline_reward, orbment, progressive_data, quest, raid, ranking, referee, role, role_shop, session,
                shop, star_plate, star_stone, status, training_event, trigger)
 
+from ..save import SHARED_KEYS
+
 ALL = (session, general, status, energy, currency, notification, monster_book, backpack, equipment, role, beginner_carnival,
-       # 以下是骨架，按手册的步骤顺序
        orbment, star_stone, star_plate, role_shop, level, mail, login_bonus, achievement, shop, gacha, mall,
        quest, trigger, exploration, event_dungeon, dungeon, battle, endless_tower, challenge,
        airship, expedition, training_event, arena, conquering,
@@ -39,5 +38,5 @@ def subscribe_all(events):
 
 
 def save_keys():
-    """新模块自己加的存档键（沿用旧实现的键已经在旧 SAVE_KEYS 里）。"""
-    return [k for m in (*ALL, login) for k in getattr(m, "SAVE_KEYS", ())]
+    """全部存档键：共用的和各模块自己的。"""
+    return tuple(dict.fromkeys((*SHARED_KEYS, *(k for m in (*ALL, login) for k in getattr(m, "SAVE_KEYS", ())))))

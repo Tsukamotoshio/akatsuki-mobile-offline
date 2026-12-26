@@ -135,7 +135,7 @@ def check_event_dungeons(d):
         elif any(d.row("dgn_section_info", s) is None for s in secs):
             problem("活动副本配的 section 不存在", eid)
         elif row["_id"] in listed and any(str(s) not in floors["sections"] for s in secs):
-            problem("会列出的活动副本没有楼层（data/dungeon_floors.json：python tools/jp_mobile/legacy_data/floors.py --obb <手游 OBB>）", eid)
+            problem("会列出的活动副本没有楼层（data/dungeon_floors.json：python tools/jp_mobile/design/dungeon_floors.py --obb <手游 OBB>）", eid)
     return len(shown)
 
 
@@ -150,7 +150,7 @@ def check_dungeon_battles(d):
                 problem("地城战斗配的敌人不是 role 表里的敌方角色", (group, role))
     for name, floor in floors["floors"].items():
         if len(floor.get("born_at") or ()) != 2:
-            problem("楼层没有出生点坐标，断线重连进不去（重新跑 legacy_data/floors.py）", name)
+            problem("楼层没有出生点坐标，断线重连进不去（重新跑 design/dungeon_floors.py）", name)
     groups = {it[2] for floor in floors["floors"].values() for it in floor["interacts"] if it[1] == DG.MOB}
     for group in sorted(groups):
         if DB.spec(d, group, 0, configured, floors.get("groups") or {}, DG.BATTLE_SCENE) is None:

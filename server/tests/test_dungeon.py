@@ -142,10 +142,9 @@ def test_retreat_reply_is_eight_ints_and_four_strings():
 S_MAX_HP, S_MAX_EP = 2, 4
 
 
-class Legacy(dict):
+class Fights:
     """记下开的战斗。"""
     def __init__(self, busy=False):
-        super().__init__()
         self.battles, self.busy = [], busy
 
     def battle(self, ctx, spec):
@@ -153,14 +152,14 @@ class Legacy(dict):
         return not self.busy
 
 
-def call(session, cmd, args=(), legacy=None, events=None):
+def call(session, cmd, args=(), fights=None, events=None):
     router = Router()
     N.register(router, rng=random.Random(1))
-    legacy = legacy if legacy is not None else Legacy()
-    ctx = Ctx(FixedClock(NOW), session, design=D, legacy=legacy, events=events)
+    fights = fights if fights is not None else Fights()
+    ctx = Ctx(FixedClock(NOW), session, design=D, events=events)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(N, "roles", lambda design, s, members: [{"id": rid, "uid": uid} for rid, uid in members])
-        patch.setattr(N.BF, "begin", getattr(legacy, "battle", None))
+        patch.setattr(N.BF, "begin", fights.battle)
         return router.dispatch(ctx, Rpc.make(S_DUNGEON, s32=[[cmd], list(args)], strs=[[]]))
 
 
@@ -239,22 +238,22 @@ def test_interaction_follows_the_kind_table_and_the_floor_data():
 
 
 def test_routes_mob_battle_next_floor_and_leaving():
-    s, legacy = {**state(), "battle_condition": {"a": {"1": 37}}, "dungeon_mob_done": {"x": ["1"]}, "dungeon_ko": 1}, Legacy()
-    call(s, 0, (101, 101), legacy)
+    s, fights = {**state(), "battle_condition": {"a": {"1": 37}}, "dungeon_mob_done": {"x": ["1"]}, "dungeon_ko": 1}, Fights()
+    call(s, 0, (101, 101), fights)
     assert not any(s[key] for key in ("battle_condition", "dungeon_mob_done", "dungeon_ko"))            # 上一局、上一场的不带进来
     s["battle_condition"] = {"a": {"1": 50}}
-    [reply] = call(s, 2, (10100226, 1, 30, 51, 4), legacy)
-    assert reply.s32 == ((258,), (10100226, 1, 0, 1)) and legacy.battles[0][0] == 10100226 and legacy.battles[0][1]["roles"] == [100108] * 3
-    assert legacy.battles[0][1]["source"] == "dungeon" and legacy.battles[0][1]["cp"] == 50
-    [busy] = call(s, 2, (10100226, 1, 30, 51, 4), Legacy(busy=True))
+    [reply] = call(s, 2, (10100226, 1, 30, 51, 4), fights)
+    assert reply.s32 == ((258,), (10100226, 1, 0, 1)) and fights.battles[0][0] == 10100226 and fights.battles[0][1]["roles"] == [100108] * 3
+    assert fights.battles[0][1]["source"] == "dungeon" and fights.battles[0][1]["cp"] == 50
+    [busy] = call(s, 2, (10100226, 1, 30, 51, 4), Fights(busy=True))
     assert busy.s32 == ((2457,), (DG.ERR_INTERACT,)) and busy.strs == (("10100226",),)          # 正在打：只解锁这个 uid 的输入
-    opened, nxt = call(s, 2, (10400155, 4, 51, 41), legacy)
+    opened, nxt = call(s, 2, (10400155, 4, 51, 41), fights)
     assert opened.s32 == ((258,), (10400155, 4, 0, 1)) and nxt.s32 == ((257,), (1, 101))
     assert json.loads(nxt.strs[0][0])["3"] == "20002_00000" and s["dungeon_run"]["floor"] == 1 and s["battle_condition"]                    # 下一层：血量接着用
-    *_, result, _ = call(s, 2, (10400195, 4, 0, 0), legacy)
+    *_, result, _ = call(s, 2, (10400195, 4, 0, 0), fights)
     assert result.s32[0] == (259,) and result.s32[1][2] == 1 and s["dungeon_run"]["floor"] == 1    # 最后一层的出口：通关结算
     s["items"] = {"112": {"a": 2, "slot": 1, "bp": 2}, "7": {"a": 1, "slot": 2, "bp": 2}}
-    assert [r.index for r in call(s, 5, (), legacy)] == [C_BACKPACK, C_DUNGEON]
+    assert [r.index for r in call(s, 5, (), fights)] == [C_BACKPACK, C_DUNGEON]
     assert not s["dungeon_run"] and not s["battle_condition"] and list(s["items"]) == ["7"]            # 古ぼけた鍵收回
 
 
@@ -455,15 +454,15 @@ def test_enemies_do_not_stand_on_each_other(sizes):
 
 
 def test_route_team_order_only_changes_this_run():
-    s, legacy = state(), Legacy()
+    s, fights = state(), Fights()
     s.update(roles_owned=[1, 2, 3], role_uid_override={"1": "a", "2": "b", "3": "c"}, deploy=[1, 2], team_sub=[3])
-    call(s, 0, (101, 101), legacy)
-    [reply] = call(s, 23, (2, 0, 1), legacy)
+    call(s, 0, (101, 101), fights)
+    [reply] = call(s, 23, (2, 0, 1), fights)
     assert reply.s32 == ((532,), (2, 0, 1)) and s["dungeon_run"]["team"] == ["c", "a", "b"]
-    [again] = call(s, 23, (1, 0), legacy)                                                        # 下标是换过之后的
+    [again] = call(s, 23, (1, 0), fights)                                                        # 下标是换过之后的
     assert again.s32[1] == (1, 0) and s["dungeon_run"]["team"] == ["a", "c"]
     for bad in ((0, 0), (0, 5), ()):
-        [same] = call(s, 23, bad, legacy)
+        [same] = call(s, 23, bad, fights)
         assert same.s32 == ((532,), (0, 1)) and s["dungeon_run"]["team"] == ["a", "c"]
     assert DG.team_uids({"team": list("abcde")}, []) == [list("abcd"), ["e"]]
 
@@ -487,16 +486,15 @@ def test_healing_between_battles_uses_what_the_last_battle_left(monkeypatch):
     assert cast("a", ["a"], 161) == ([], left) == cast("?", ["a"])
     skill["_costDungeon"] = 60
     assert cast("a", ["b"]) == ([], left)                                                        # EP 不够
-    s, legacy = state(), Legacy()
-    legacy.update(team_condition=lambda: left)
+    s, fights = state(), Fights()
     monkeypatch.setattr(N, "craft_data", lambda design, session: {})
     s.update(roles_owned=[1, 2, 3], role_uid_override={"1": "a", "2": "b", "3": "c"}, deploy=[1], team_sub=[2, 3])
-    call(s, 0, (101, 101), legacy)
+    call(s, 0, (101, 101), fights)
     skill["_costDungeon"] = 20
     router = Router()
     N.register(router)
     ask = Rpc.make(S_DUNGEON, s32=[[16], [160]], strs=[['[["a"],["b"]]']])
-    [reply] = router.dispatch(Ctx(FixedClock(NOW), s, design=D, legacy=legacy), ask)
+    [reply] = router.dispatch(Ctx(FixedClock(NOW), s, design=D), ask)
     assert reply.s32 == ((272,), ()) and json.loads(reply.strs[0][0])[0] == {"ep": 30} and s[BS.CONDITION]["b"] == {"1": 1000}
     s["dungeon_run"] = None
-    assert router.dispatch(Ctx(FixedClock(NOW), s, design=D, legacy=legacy), ask)[0].strs == (("[]",),)
+    assert router.dispatch(Ctx(FixedClock(NOW), s, design=D), ask)[0].strs == (("[]",),)

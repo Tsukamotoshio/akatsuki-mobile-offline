@@ -14,6 +14,7 @@ OVERLAYS = ("_jp", "_JAPAN")
 
 class Design:
     lang = "jp"                   # 发给客户端的文字用哪种语言（配置 lang）；规则一律读日文表，和它无关
+    skip_quests = frozenset()     # 不做的教学任务，接到就完成（配置 skip_tutorials）
 
     def __init__(self, data_dir=DATA_DIR):
         self._dir = data_dir

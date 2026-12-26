@@ -13,8 +13,7 @@
 Lv73 以后（等级上限后来到 105）wiki 没有，按同一规律延伸（自定）。旧实现每级只 +1，存的 energy_cap 不再用。
 升级时 AP 回满：客户端升级会弹「AP 全回復、MAX AP アップ！」。
 
-旧实现的训练、副本、成就等还在调 legacy/energy.py 的函数，桥把它们换成调这里（legacy_bridge.install_energy），
-规则只有这一份。下面的函数都只操作一个装着这三个键的字典 s，返回 (值, [要推的 513 更新 JSON])。
+下面的函数都只操作一个装着这三个键的字典 s，返回 (值, [要推的 513 更新 JSON])。
 
 上行 PlayerEnergyServerCmd(uint cmd)；下行 Invoke(uint cmd, List<uint>, List<string>)：512 同步全部、513 更新一种。
 """

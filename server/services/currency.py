@@ -15,7 +15,6 @@ BC 分有偿和无偿（2026-11-24 用户定，恢复；规则来自游戏内文
 DMM 版点数（10）、充值点数兑换抽卡货币不实现。
 
 货币账是多个模块共用的（背包卖却得米拉、扩容扣 BC，商店、扭蛋……），所以放在服务层；同步请求的处理在 modules/currency.py。
-旧实现的商店、扭蛋、训练、副本等还在调 legacy/currency.py，桥把它们换成调这里（legacy_bridge.install_currency）。
 下面的函数只操作装着 currencies 的字典 s，返回 (结果, [要推的 513 更新 JSON])；推送用 update_rpc。
 
 上行 PlayerCurrencyServerCmd(uint cmd)；下行 Invoke(uint cmd, List<int>, List<string>)：512 同步、513 更新一种。

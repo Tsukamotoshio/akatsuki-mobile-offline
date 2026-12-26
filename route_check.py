@@ -2,7 +2,6 @@
 
   1. 有应答：每个请求至少回一条消息（不回客户端就一直转圈）。没有应答是原版行为的列在 NO_REPLY 里，写明原因。
   2. 不崩：没有走到分发层的「出错」（未预料的异常，包括工作副本读写了没声明的存档键）。
-     旧实现的函数在这里换成什么都不做的替身（返回值形状和真的一样）。
   3. 乱填的请求不改存档：请求的形状和客户端一样（参数个数够），但 id 都是不存在的（999999 这类）或数值乱填，处理器应该拒绝，存档原样。
      空值和没有这个键视为相同（存档层也不存空值）。本来就会改的（同步时按时间推进、接受任意文本的改名等）列在 MAY_CHANGE 里，写明原因。
 
@@ -28,7 +27,7 @@ from server.modules import register_all                          # noqa: E402
 from server.net.rpc import Rpc                                   # noqa: E402
 from server.proto import MODULES                                 # noqa: E402
 
-SAVE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "legacy", "save_state.json")
+SAVE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "saves", "1.json")
 INTS = (0, 1, 2, 3, 999999, 4294967295)
 TEXTS = ("", "x", "1,2", "999999", "{}", "[]", "role-local-999999")
 # 乱填的请求也会改存档的路由："模块/命令号" → 原因（整条路由豁免：这些路由的乱填值里 999999 改了存档也不会报，加路由前想清楚）
@@ -91,21 +90,10 @@ NO_REPLY = {
     "trigger/257": "新手教学的 Skip：应答就是各教学完成的消息，没有说到教学的什么都不做",
     "dungeon/22": "BEGIN_TRIGGER 只是告诉服务器楼层建好了，原版没有应答；没有进行中的一局什么都不扣",
     "guild/306": "没有公会时不回（客户端登录后不看有没有公会就问，回错误会弹窗）", "guild/307": "同上",
-    "exploration/144": "断线续玩的选择：放弃没有应答；继续时没有可续的，由旧实现重发一次探索同步（这里是替身，看不到）",
-    "exploration/16": "同步由旧实现的连接推（这里是替身，看不到）",
+    "exploration/144": "断线续玩的选择：放弃没有应答；继续时没有可续的，提交之后重发一次探索同步（这里看不到）",
+    "exploration/16": "同步在提交之后推（这里看不到）",
     "exploration/96": "上报位置：原版没有应答，客户端不等",
 }
-
-
-class Providers(dict):
-    """旧实现的函数换成什么都不做的替身，返回值的形状和真的一样（乱填的请求应该在用到它们之前就被拒绝）。"""
-
-    def __init__(self):
-        super().__init__(
-            event_shop=lambda event: 0)
-
-    def __missing__(self, key):
-        return lambda *a, **k: []
 
 
 class Errors(logging.Handler):
@@ -137,7 +125,7 @@ def check(per_route, part, parts):
     register_all(router)
     # 先做一次登录时的角色、任务、成就同步：按现有角色整理编成（去掉已经不在的实例）、补上该开的教学、结算成就，这是存档本身的整理，不算乱填请求改的
     for module, cmd in (("role", 257), ("quest", 256), ("achievement", 17)):
-        router.dispatch(Ctx(SystemClock(), save, design=design, legacy=Providers()), Rpc.make(MODULES[module].up_index, u32=[[cmd], []], strs=[[]]))
+        router.dispatch(Ctx(SystemClock(), save, design=design), Rpc.make(MODULES[module].up_index, u32=[[cmd], []], strs=[[]]))
     blob = pickle.dumps(save)                                       # 每个请求还原一份，比深拷贝快
     buckets = {m.up_index: m.bucket for m in MODULES.values()}
     names = {m.up_index: n for n, m in MODULES.items()}
@@ -156,7 +144,7 @@ def check(per_route, part, parts):
             if not router.handles(rpc, session):                   # 不归这个处理器的（没有在打的战斗），真的不会送到
                 break
             errors.records.clear()
-            out = router.dispatch(Ctx(SystemClock(), session, design=design, legacy=Providers()), rpc)
+            out = router.dispatch(Ctx(SystemClock(), session, design=design), rpc)
             if errors.records:
                 exc = errors.records[0].exc_info[1] if errors.records[0].exc_info else None
                 found.setdefault("出错：%s" % (("%s: %s" % (type(exc).__name__, exc)) if exc else errors.records[0].getMessage())[:160], rpc)

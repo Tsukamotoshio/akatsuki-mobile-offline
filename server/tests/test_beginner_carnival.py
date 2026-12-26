@@ -45,14 +45,14 @@ def patch(monkeypatch):
 
 
 def setup(**session):
-    router, legacy = Router(), {}
+    router = Router()
     monkey.setattr(N.AN, "run", lambda ctx: None)                    # 成就的结算在 test_achievement_count
     claimed = []
     monkey.setattr(N.AN, "claimed", lambda ctx, ids: claimed.extend(ids))
     N.register(router)
 
     def call(cmd, *ints, at=T0):
-        ctx = Ctx(FixedClock(at), session, design=Design(), legacy=legacy)
+        ctx = Ctx(FixedClock(at), session, design=Design())
         return router.dispatch(ctx, Rpc.make(S_BEGINNER_CARNIVAL, u32=[[cmd], list(ints)], u64=[[283]]))
     return call, session, claimed
 

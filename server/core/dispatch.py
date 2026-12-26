@@ -25,7 +25,7 @@ class Router:
         self._when = {}
 
     def route(self, index, cmd, when=None):
-        """when(会话状态)：返回假时这条请求不归这个处理器，照没有路由的走（交给旧实现）。"""
+        """when(会话状态)：返回假时这条请求不归这个处理器，照没有路由的走。"""
         def register(fn):
             if (index, cmd) in self._routes:
                 raise ValueError("路由重复：%d/%d 已由 %s 处理" % (index, cmd, self._routes[index, cmd].__qualname__))
