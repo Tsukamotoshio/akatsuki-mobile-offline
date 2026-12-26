@@ -32,11 +32,15 @@ def show_new(ctx, before):
 
 
 def fill_data(ctx):
-    """以前发的星石有的没带星石数据，登录时补上。"""
+    """以前发的星石有的没带星石数据、属性是按旧规则算的，登录时补上，镶着星石的星盘重算合计。"""
     stones = Stones(ctx.design)
     for key, rec in (ctx.state("items") or {}).items():
         if stones.is_stone(B.key_iid(key)):
             stones.data(rec, B.key_iid(key))
+    book = {"items": ctx.state("items") or {}, "star_plates": ctx.state("star_plates") or {}}
+    for uid, plate in book["star_plates"].items():
+        if isinstance(plate, dict) and plate.get("star_stone_list"):
+            stones.recalc(book, uid, plate.get("role_group_id") or 0)
 
 
 def register(router):

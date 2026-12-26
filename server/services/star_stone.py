@@ -35,13 +35,13 @@ from .role_data import instances
 from .role_training import Failed
 
 STONE_CLASS, BP_STONE = 16, 16
-ATTR_VER = 2
-_ATTR_IDS = (1, 3, 6, 7, 8, 9)                  # HP / EP / STR / DEF / ATS / ADF
-_RANK_BASE = {r: {1: hp, 3: ep, 6: ep, 7: df, 8: ep, 9: df} for r, hp, ep, df in
+ATTR_VER = 3                                    # 3：HP / EP 从当前值（1、3）改成上限（2、4），和石英、装备一样，角色属性才加得上
+_ATTR_IDS = (2, 4, 6, 7, 8, 9)                  # 最大 HP / 最大 EP / STR / DEF / ATS / ADF
+_RANK_BASE = {r: {2: hp, 4: ep, 6: ep, 7: df, 8: ep, 9: df} for r, hp, ep, df in
               ((1, 50, 5, 15), (2, 100, 10, 30), (3, 150, 15, 45), (4, 200, 20, 60), (5, 250, 25, 75), (6, 300, 30, 90), (7, 500, 50, 150))}
-_RANK_A = {r: {1: hp, 3: ep, 6: ep, 7: df, 8: ep, 9: df} for r, hp, ep, df in
+_RANK_A = {r: {2: hp, 4: ep, 6: ep, 7: df, 8: ep, 9: df} for r, hp, ep, df in
            ((1, 100, 10, 30), (2, 150, 15, 45), (3, 200, 20, 60), (4, 250, 25, 75), (5, 300, 30, 90), (6, 350, 35, 105), (7, 600, 60, 180))}
-_A_STATS = {1: (1, 7), 2: (1, 9), 3: (6, 7), 4: (9, 3), 5: (8, 6), 6: (9, 7), 7: (8, 3)}      # 地水火風時空幻 → 副属性 A 表含的两项
+_A_STATS = {1: (2, 7), 2: (2, 9), 3: (6, 7), 4: (9, 4), 5: (8, 6), 6: (9, 7), 7: (8, 4)}      # 地水火風時空幻 → 副属性 A 表含的两项
 
 
 def uid_of_slot(slot):
@@ -153,11 +153,14 @@ class Stones:
 
     # ---- 背包里找星石 ----
     def data(self, rec, iid):
-        """背包记录的 StarStoneData，没有就补一份。"""
+        """背包记录的 StarStoneData，没有就补一份；属性是按旧规则算的就重算（同一颗随机到的还是那几项）。"""
         attr = rec.setdefault("attr", {})
         if not isinstance(attr.get("star_stone"), dict):
             attr["star_stone"] = self.new_stone(iid, rec["slot"])
-        return attr["star_stone"]
+        stone = attr["star_stone"]
+        if stone.get("attr_ver") != ATTR_VER:
+            stone.update(attr_ver=ATTR_VER, attr_list=self.attr_list(iid, stone))
+        return stone
 
     def find(self, s, uid):
         """(背包槽, 物品 id, 记录, StarStoneData)；没有给 None。没有星石数据的记录当场补一份。"""
@@ -197,16 +200,23 @@ class Stones:
         raw = {int(x) for x in str((row or {}).get("_activeSlot") or "").split(",") if x.strip()}
         return raw or None
 
+    def element_sum(self, s, entry, group):
+        """镶着的星石的七元素点数 {1–7: 合计}：选了 LINE 时只算它的有效孔。"""
+        total = dict.fromkeys(range(1, 8), 0)
+        line = int(entry.get("choose_slot_skill_group_id") or 0)
+        active = (self.active_sockets(group, line) or ()) if line else None
+        for socket, uid in (entry.get("star_stone_list") or {}).items():
+            got = self.find(s, uid) if active is None or int(socket) in active else None
+            for element, n in ((got[3].get("element_sum_tbl") or {}).items() if got else ()):
+                total[int(element)] += int(n)
+        return total
+
     def line_rows(self, s, uid, group, learned):
         """当前 LINE 生效的星盘行：角色学了的技能组里，有效孔的星石元素够的最高一级（客户端 StarPlateData.GetMaxLvLevelSkillDataList）。"""
         entry = (s.get("star_plates") or {}).get(uid) or {}
-        line, owned, total, best = int(entry.get("choose_slot_skill_group_id") or 0), {sid // 10 * 10 + 1 for sid in learned}, {}, {}
-        for socket in (self.active_sockets(group, line) or ()) if line else ():
-            got = self.find(s, (entry.get("star_stone_list") or {}).get(str(socket)))
-            for element, n in ((got[3].get("element_sum_tbl") or {}).items() if got else ()):
-                total[int(element)] = total.get(int(element), 0) + int(n)
+        line, owned, total, best = int(entry.get("choose_slot_skill_group_id") or 0), {sid // 10 * 10 + 1 for sid in learned}, self.element_sum(s, entry, group), {}
         for row in self._d.table("star_plate").values() if line else ():
-            if row["_roleGroup"] == group and row["_slotSkillGroup"] == line and row["_skillGroup"] in owned and all(total.get(i, 0) >= row["_element%dNeed" % i] for i in range(1, 8)):
+            if row["_roleGroup"] == group and row["_slotSkillGroup"] == line and row["_skillGroup"] in owned and all(total[i] >= row["_element%dNeed" % i] for i in range(1, 8)):
                 best[row["_skillGroup"]] = max(best.get(row["_skillGroup"], row), row, key=lambda r: r["_level"])
         return [row["_id"] for _, row in sorted(best.items())]
 
@@ -220,9 +230,13 @@ class Stones:
         entry["attr_sum_list"] = {str(i): {"id": k[0], "value_type": k[1], "value": v} for i, (k, v) in enumerate(sorted(total.items()))}
 
     def plate_json(self, s, uid, group):
+        """客户端照着合计表逐个元素取数，少一个键星盘界面就打不开，所以七个都给。"""
         e = self.plate(s, uid, group)
+        stones = {k: self.find(s, v) for k, v in (e.get("star_stone_list") or {}).items() if v}
         return json.dumps({"role_group_id": int(e.get("role_group_id") or 0), "choose_slot_skill_group_id": int(e.get("choose_slot_skill_group_id") or 0),
                            "star_stone_list": {str(k): str(v) for k, v in (e.get("star_stone_list") or {}).items() if v},
+                           "star_stone_element_type_list": {str(k): self.row(got[1])["_slotElementType"] for k, got in stones.items() if got},
+                           "all_stone_element_sum_tbl": {str(k): n for k, n in self.element_sum(s, e, group).items()},
                            "open_slot_skill_group_list": {str(k): int(v) for k, v in (e.get("open_slot_skill_group_list") or {}).items()},
                            "attr_sum_list": e.get("attr_sum_list") or {}}, ensure_ascii=False, separators=(",", ":"))
 

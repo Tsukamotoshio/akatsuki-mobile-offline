@@ -29,7 +29,7 @@ SYNC_REPLY, INSERT_REPLY, REMOVE_REPLY, MASTER_XP, UPGRADE_REPLY, UNLOCK_REPLY, 
     512, 528, 529, 530, 531, 544, 545, 65535)
 INSERT_ERR, REMOVE_ERR, UPGRADE_ERR, UNLOCK_ERR, UPGRADE_SLOT_ERR = 1, 2, 3, 4, 5
 SERVER_QUARTZ_BAG = 5
-STAR_KEYS = ("star_plates", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override")
+STAR_KEYS = (*B.STORE, "star_plates", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override")
 SAVE_KEYS = ()
 
 

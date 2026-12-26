@@ -163,6 +163,28 @@ def call(session, index, cmd, ints, texts):
     return router.dispatch(ctx, Rpc.make(index, u32=[[cmd], list(ints)], strs=[list(texts)]))
 
 
+def test_stones_made_under_the_old_rule_raise_the_maximum_after_login():
+    session = setup(A_, B_, star_plates={U: {"role_group_id": 201, "star_stone_list": {"1": "item-10"}, "attr_sum_list": {"0": {"id": 3, "value_type": 1, "value": 5}}}})
+    session["items"][A_[0]]["attr"] = {"star_stone": {**S.Stones(Design()).new_stone(STONE_A, 10), "attr_ver": 2, "attr_list": {"0": {"id": 3, "value_type": 1, "value": 5}}}}
+    ctx = Ctx(None, session, design=Design())
+    SS.fill_data(ctx)
+    ctx.commit()
+    mine = session["items"][A_[0]]["attr"]["star_stone"]
+    assert mine["attr_ver"] == S.ATTR_VER and mine["attr_list"]["0"]["id"] in S._ATTR_IDS and not {1, 3} & set(S._ATTR_IDS)
+    assert session["star_plates"][U]["attr_sum_list"]["0"] == mine["attr_list"]["0"]
+
+
+def test_the_plate_tells_the_client_the_element_sums_and_what_sits_where():
+    st, s = S.Stones(Design()), setup(A_, B_, star_plates={U: {}})
+    told = lambda: json.loads(st.plate_json(s, U, 201))
+    assert told()["all_stone_element_sum_tbl"] == {str(i): 0 for i in range(1, 8)} and told()["star_stone_element_type_list"] == {}
+    s["star_plates"][U]["star_stone_list"] = {"1": "item-10", "2": "item-11"}
+    assert told()["all_stone_element_sum_tbl"] == {**{str(i): 0 for i in range(1, 8)}, "1": 3, "2": 3}
+    assert told()["star_stone_element_type_list"] == {"1": EARTH, "2": WATER}
+    s["star_plates"][U]["choose_slot_skill_group_id"] = 2                               # LINE 2 只有孔 1 有效
+    assert told()["all_stone_element_sum_tbl"]["1"] == 3 and told()["all_stone_element_sum_tbl"]["2"] == 0
+
+
 def test_routes_push_the_stone_then_the_plate_and_failures_push_the_current_state():
     session = setup(A_, D_)
     out = call(session, S_STAR_STONE, SS.INSERT, [201, 1], [U + ",item-10"])
