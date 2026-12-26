@@ -1,4 +1,4 @@
-"""账号库：用户名 + 密码，第一次登录自动注册（客户端没有注册界面），每个账号一份存档。
+"""账号库：用户名 + 密码，每个账号一份存档。客户端没有注册界面，在管理页注册；没注册的用户名登不进去。
 
 data/accounts.json：{"accounts": [{"id", "name", "salt", "hash", "rounds", "created", "last_login"}]}
 存档：data/saves/<编号>.json。每天第一次登录留一份备份，在 data/backups/（1 号账号）、data/backups/<编号>/。
@@ -20,19 +20,25 @@ from .save import Store, keep_copy, write_json
 
 log = logging.getLogger(__name__)
 NAME = re.compile(r"[A-Za-z0-9_-]{4,20}")
-PASSWORD = range(4, 65)                                  # 长度；客户端按 ASCII 发
+PASSWORD = re.compile(rb"[A-Za-z0-9]{4,30}")               # 登录框的密码栏只收字母和数字，别的字符会丢掉
 ROUNDS = 200_000
 FIRST = 1
 FIELDS = {"id", "name", "salt", "hash", "rounds", "created", "last_login"}
 BAD_NAME = "用户名要 4 到 20 位的字母、数字、_ 或 -"
+BAD_PASSWORD = "密码要 4 到 30 位的字母、数字"
 
 
 class Refused(Exception):
-    """用户名或密码不对、不合格式。"""
+    """没有这个用户名，或者密码不对、不合格式。"""
 
 
 def _digest(password, salt, rounds):
     return hashlib.pbkdf2_hmac("sha256", password, bytes.fromhex(salt), rounds).hex()
+
+
+def _set_password(account, password):
+    salt = secrets.token_hex(16)
+    account.update(salt=salt, rounds=ROUNDS, hash=_digest(password, salt, ROUNDS))
 
 
 def _named(accounts, name):
@@ -64,11 +70,11 @@ class Accounts:
             if os.path.exists(self.path + ".bak") or self._others():
                 raise ValueError("账号文件 %s 不见了，用同目录的 .bak 恢复" % self.path) from None
             return []
-        except (KeyError, TypeError) as e:
+        except (KeyError, TypeError, json.JSONDecodeError) as e:
             raise ValueError("账号文件的格式不对：%r" % e) from None
 
     def _others(self):
-        """1 号以外的账号的存档。只有 1 号的：账号库出现之前的存档，归第一个登录的人。"""
+        """1 号以外的账号的存档。只有 1 号的：账号库出现之前的存档，归第一个注册的人。"""
         return os.path.isdir(self.folder) and any(name.split(".")[0] != str(FIRST) for name in os.listdir(self.folder))
 
     def _save(self, accounts):
@@ -93,24 +99,36 @@ class Accounts:
                 self._stores[number].number = number
             return self._stores[number]
 
+    def register(self, name, password, now):
+        """注册新账号 → 编号。填得不对抛 ValueError。"""
+        with self._lock:
+            accounts = self._load()
+            if not isinstance(name, str) or not NAME.fullmatch(name):
+                raise ValueError(BAD_NAME)
+            if _named(accounts, name):
+                raise ValueError("已经有叫 %s 的账号" % name)
+            password = str(password or "").encode()
+            if not PASSWORD.fullmatch(password):
+                raise ValueError(BAD_PASSWORD)
+            account = {"id": self._next(accounts), "name": name, "created": now, "last_login": 0}
+            _set_password(account, password)
+            self._save([*accounts, account])
+            return account["id"]
+
     def login(self, name, password, now):
-        """验证（没有这个用户名就注册）→ (编号, Store)。"""
+        """验证 → (编号, Store)。"""
         with self._lock:
             accounts = self._load()
             account = _named(accounts, name)
-            if account and account["hash"]:
+            if not account:
+                raise Refused("没有叫 %s 的账号" % name)
+            if account["hash"]:
                 if not hmac.compare_digest(_digest(password, account["salt"], account["rounds"]), account["hash"]):
                     raise Refused("%s 的密码不对" % account["name"])
+            elif PASSWORD.fullmatch(password):
+                _set_password(account, password)
             else:
-                if not NAME.fullmatch(name):
-                    raise Refused(BAD_NAME)
-                if len(password) not in PASSWORD:
-                    raise Refused("密码要 %d 到 %d 位" % (PASSWORD[0], PASSWORD[-1]))
-                if not account:
-                    account = {"id": self._next(accounts), "name": name, "created": now}
-                    accounts.append(account)
-                salt = secrets.token_hex(16)
-                account.update(salt=salt, rounds=ROUNDS, hash=_digest(password, salt, ROUNDS))
+                raise Refused(BAD_PASSWORD)
             account["last_login"] = now
             self._save(accounts)
             return account["id"], self.store(account["id"])

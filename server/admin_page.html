@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>卡池和活动开放管理</title>
+<title>账号、卡池和活动管理</title>
 <style>
   :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --mute:#667085; --line:#d9dde5; --accent:#2457d6; --ok:#177245; --warn:#b54708; --bad:#b42318; }
   @media (prefers-color-scheme: dark) { :root { --bg:#14171d; --card:#1d222b; --ink:#e7eaf0; --mute:#98a2b3; --line:#323a47; --accent:#7aa2ff; --ok:#5fd09a; --warn:#f0a35e; --bad:#ff8a80; } }
-  * { box-sizing:border-box; }
+  * { box-sizing:border-box; } [hidden] { display:none !important; }
   body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif; }
   main { max-width:960px; margin:0 auto; padding:16px; }
   h1 { font-size:20px; margin:8px 0 4px; } h2 { font-size:16px; margin:0 0 10px; }
@@ -47,10 +47,29 @@
 </head>
 <body>
 <main>
-  <h1>卡池和活动开放管理</h1>
-  <p class="hint">开放历史限定卡池和活动。卡池保存后重新登录生效。</p>
+  <h1>账号、卡池和活动管理</h1>
+  <p class="hint">注册账号，开放历史限定卡池和活动。卡池保存后重新登录生效。</p>
 
-  <div class="tabs"><button id="tab-normal" aria-pressed="true">普通设置</button><button id="tab-advanced" aria-pressed="false">高级设置</button></div>
+  <div class="tabs"><button id="tab-accounts" aria-pressed="false" hidden>账号</button><button id="tab-normal" aria-pressed="true">普通设置</button><button id="tab-advanced" aria-pressed="false">高级设置</button></div>
+
+  <div id="accounts" hidden>
+  <section>
+    <h2>注册账号</h2>
+    <form id="reg">
+      <div class="filters">
+        <label>用户名（4 到 20 位字母、数字、_ 或 -）<input id="reg-name" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+        <label>密码（4 到 30 位字母、数字）<input id="reg-pass" type="password" autocomplete="new-password" required></label>
+        <label>再输入一次密码<input id="reg-again" type="password" autocomplete="new-password" required></label>
+      </div>
+      <div class="bar"><button id="reg-send">注册</button><span id="reg-msg" class="meta"></span></div>
+    </form>
+  </section>
+  <section>
+    <h2>这台设备上的账号</h2>
+    <div id="account-list" class="chips"></div>
+    <p id="account-msg" class="meta"></p>
+  </section>
+  </div>
 
   <section id="normal">
     <h2>按原版顺序开放</h2>
@@ -129,9 +148,9 @@
   <section id="server-box" hidden>
     <h2>存档和服务器</h2>
     <p class="meta">备份只含已经落盘的存档；回档会先把现在的存档另存成 before_restore_*，再覆盖并重启游戏服（在线的客户端会掉线，重新登录即可）。</p>
-    <div class="filters" id="account-row" hidden><label>账号<select id="account"></select></label><label>忘了密码<button id="reset-password" class="plain">重设密码</button></label><label>名字打错了<button id="rename" class="plain">改用户名</button></label></div>
+    <div class="filters" id="account-row" hidden><label>账号<select id="account"></select></label></div>
     <div class="bar"><button id="backup">备份这个账号的存档</button><button id="restart" class="plain">重启游戏服</button><span id="smsg"></span></div>
-    <p class="meta">服务器装在手机应用里时，存档也在应用里，卸载会一起删掉。换手机或重装之前先导出；重装后用同样的用户名登录一次，再导入。</p>
+    <p class="meta">服务器装在手机应用里时，存档也在应用里，卸载会一起删掉。换手机或重装之前先导出；重装后先注册账号，再导入。</p>
     <div class="bar"><a id="outside" href="/?browser" hidden><button class="plain">在浏览器里导出 / 导入存档</button></a>
       <button id="export" class="plain">导出这个账号的存档</button><button id="import" class="plain">导入存档到这个账号</button><input id="import-file" type="file" accept=".json,application/json" hidden></div>
     <div id="saves" class="chips" style="margin-top:10px"></div>
@@ -194,7 +213,7 @@ async function load() {
 }
 function show() { const r = rows[$('pick').value]; $('detail').innerHTML = detail(r); $('add').disabled = !r; }
 $('pick').addEventListener('change', show);
-for (const el of document.querySelectorAll('.filters input, .filters select, .checks input')) el.addEventListener('input', refresh);
+for (const el of document.querySelectorAll('[id^=f-]')) el.addEventListener('input', refresh);
 $('add').onclick = () => {
   const r = rows[$('pick').value];
   if (r && !active.some(a => a.id === r.id)) { active.push(Object.assign({}, r, {active: true})); drawActive(unknownBoxes); }
@@ -226,12 +245,16 @@ function drawSaves(list) {
   $('saves').innerHTML = list.length ? list.map(x => '<div class="chip"><div class="t"><b>' + esc(x.name) + '</b> <span class="meta">' + Math.round(x.size / 1024) + ' KB</span></div><button class="plain" data-restore="' + esc(x.name) + '">回档</button></div>').join('') : '<span class="meta">还没有备份</span>';
 }
 const account = () => Number($('account').value) || 1;
-const accountName = () => $('account').selectedOptions[0].textContent.split('（')[0];
+const accountName = () => $('account').selectedOptions[0].textContent;
+let people = [];
 async function loadSaves() { drawSaves((await (await fetch('/api/saves?account=' + account())).json()).saves || []); }
 async function loadAccounts() {
   const got = await (await fetch('/api/accounts')).json(), list = got.accounts || [], chosen = account();
-  if (got.error) say(got.error, 'err');
-  $('account').innerHTML = list.map(a => '<option value="' + a.id + '">' + esc(a.name) + '（最近登录 ' + new Date(a.last_login * 1000).toLocaleString() + '）</option>').join('');
+  if (got.error) { say(got.error, 'err'); accountSay(got.error, 'st-none'); }
+  people = list;
+  $('account-list').innerHTML = list.length ? list.map(a => '<div class="chip"><div class="t"><div><b>' + esc(a.name) + '</b></div><div class="meta">' + (a.last_login ? '最近登录 ' + new Date(a.last_login * 1000).toLocaleString() : '还没登录过') + '</div></div>' +
+    '<button class="plain" data-rename="' + a.id + '">改用户名</button><button class="plain" data-reset="' + a.id + '">重设密码</button></div>').join('') : got.error ? '' : '<span class="meta">还没有账号</span>';
+  $('account').innerHTML = list.map(a => '<option value="' + a.id + '">' + esc(a.name) + '</option>').join('');
   if (list.some(a => a.id === chosen)) $('account').value = chosen;
   $('account-row').hidden = !list.length;
   $('export').disabled = $('import').disabled = !list.length;
@@ -252,8 +275,9 @@ async function restartServer() {
 async function initServerBox() {
   const info = await (await fetch('/api/info')).json();
   if (!info.saves) return;
-  $('server-box').hidden = false;
+  $('server-box').hidden = $('tab-accounts').hidden = false;
   await loadAccounts();
+  if (!people.length) showTab('accounts');
   await loadSaves();
   $('restart').disabled = !info.supervised;
   $('restart').title = info.supervised ? '' : '服务器不是由 run_servers.py 启动的，要手动重启';
@@ -281,16 +305,31 @@ $('import-file').onchange = async e => {
     say('导入中…'); await post('/api/saves/import', {account: account(), save}); await waitBack(); await loadSaves();
   } catch (err) { say(err.message, 'err'); }
 };
-$('rename').onclick = async () => {
-  const name = await ask('新的用户名（4 到 20 位的字母、数字、_ 或 -）', accountName());
-  if (!name) return;
-  try { await post('/api/accounts/rename', {account: account(), name}); await loadAccounts(); say('已改名，下次登录用新用户名', 'ok'); } catch (e) { say(e.message, 'err'); }
+function accountSay(text, cls) { $('account-msg').textContent = text; $('account-msg').className = 'meta ' + (cls || ''); }
+$('reg').onsubmit = async e => {
+  e.preventDefault();
+  const name = $('reg-name').value.trim(), password = $('reg-pass').value;
+  const tell = (text, cls) => { $('reg-msg').textContent = text; $('reg-msg').className = 'meta ' + cls; };
+  if (password !== $('reg-again').value) return tell('两次输入的密码不一样', 'st-none');
+  $('reg-send').disabled = true;
+  try { await post('/api/accounts/register', {name, password}); $('reg').reset(); await loadAccounts(); tell('已注册 ' + name + '，关掉这个页面，用它登录游戏', 'st-full'); }
+  catch (err) { tell(err.message, 'st-none'); }
+  $('reg-send').disabled = false;
 };
-$('reset-password').onclick = async () => {
-  const name = accountName();
-  if (!await ask('重设 ' + name + ' 的密码？下一次用这个用户名登录时输入的密码就是新密码。')) return;
-  try { await post('/api/accounts/reset', {account: account()}); say('已重设，下次登录输入新密码', 'ok'); } catch (e) { say(e.message, 'err'); }
-};
+$('account-list').addEventListener('click', async e => {
+  const id = Number(e.target.dataset.rename || e.target.dataset.reset), who = people.find(a => a.id === id);
+  if (!who) return;
+  try {
+    if (e.target.dataset.rename) {
+      const name = await ask('新的用户名（4 到 20 位的字母、数字、_ 或 -）', who.name);
+      if (!name) return;
+      await post('/api/accounts/rename', {account: id, name}); await loadAccounts(); accountSay('已改名，下次登录用新用户名', 'st-full');
+    } else {
+      if (!await ask('重设 ' + who.name + ' 的密码？下一次用这个用户名登录时输入的密码就是新密码（4 到 30 位字母、数字）。')) return;
+      await post('/api/accounts/reset', {account: id}); accountSay('已重设，下次登录输入新密码', 'st-full');
+    }
+  } catch (err) { accountSay(err.message, 'st-none'); }
+});
 initServerBox();
 
 let evState = {active: {}, items: [], dungeons: []};
@@ -328,8 +367,9 @@ loadEvents();
 
 let pd = {current: '', pools: {}, periods: []}, pdAt = -1;   // pdAt：正在看的是第几期
 function showTab(name) {
-  for (const t of ['normal', 'advanced']) { $(t).hidden = t !== name; $('tab-' + t).setAttribute('aria-pressed', t === name); }
+  for (const t of ['accounts', 'normal', 'advanced']) { $(t).hidden = t !== name; $('tab-' + t).setAttribute('aria-pressed', t === name); }
 }
+$('tab-accounts').onclick = () => showTab('accounts');
 $('tab-normal').onclick = () => showTab('normal');
 $('tab-advanced').onclick = () => showTab('advanced');
 function pdLabel(p) {

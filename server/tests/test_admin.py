@@ -282,8 +282,8 @@ def test_http_accounts_have_separate_backups_and_resettable_passwords(tmp_path, 
     monkeypatch.setattr(accounts_module, "ROUNDS", 1)
     accounts = accounts_module.Accounts(str(tmp_path / "accounts.json"), str(tmp_path / "saves"), ["quests"], str(tmp_path / "b"))
     store = accounts.store(1)
+    accounts.register("Lloyd", "pass", 0)
     accounts.login("Lloyd", b"pass", 1)[1].save({"quests": {"1": 1}})
-    accounts.login("Elie", b"pass", 2)[1].save({"quests": {"2": 2}})
     pools, _ = make(str(tmp_path))
     server = ThreadingHTTPServer(("127.0.0.1", 0), admin.handler(pools, admin.Saves(store, str(tmp_path / "b")), lambda: None, True, accounts=accounts))
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -296,6 +296,9 @@ def test_http_accounts_have_separate_backups_and_resettable_passwords(tmp_path, 
             return e.code
 
     try:
+        assert call("/api/accounts/register", {"name": "lloyd", "password": "pass"}) == 400
+        call("/api/accounts/register", {"name": "Elie", "password": "pass"})
+        accounts.login("Elie", b"pass", 2)[1].save({"quests": {"2": 2}})
         assert [a["name"] for a in call("/api/accounts")["accounts"]] == ["Lloyd", "Elie"]
         name = call("/api/saves/backup", {"account": 2})["name"]
         assert json.loads((tmp_path / "b" / "2" / name).read_text(encoding="utf-8"))["quests"] == {"2": 2}

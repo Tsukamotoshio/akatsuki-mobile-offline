@@ -46,7 +46,7 @@ MAX_ROWS = 600
 MAX_BODY = 64 * 1024
 MAX_SAVE = 32 * 1024 * 1024                # 导入的存档
 LOCAL = ("127.0.0.1", "localhost", "::1")
-POSTS = ("/api/period", "/api/active", "/api/events/active", "/api/dungeons/active", "/api/saves/backup", "/api/saves/restore", "/api/saves/import", "/api/accounts/reset", "/api/accounts/rename", "/api/restart")
+POSTS = ("/api/period", "/api/active", "/api/events/active", "/api/dungeons/active", "/api/saves/backup", "/api/saves/restore", "/api/saves/import", "/api/accounts/register", "/api/accounts/reset", "/api/accounts/rename", "/api/restart")
 
 
 def _json_file(name):
@@ -436,10 +436,12 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
                 if path == "/api/events/active":
                     events().save(body.get("active"))
                     return self._reply(200, events().state())
-                if path in ("/api/accounts/reset", "/api/accounts/rename"):
+                if path.startswith("/api/accounts/"):
                     if accounts is None:
                         raise ValueError("没有账号库")
-                    if path.endswith("reset"):
+                    if path.endswith("register"):
+                        accounts.register(body.get("name"), body.get("password"), int(time.time()))
+                    elif path.endswith("reset"):
                         accounts.reset_password(body.get("account"))
                     else:
                         accounts.rename(body.get("account"), body.get("name"))
