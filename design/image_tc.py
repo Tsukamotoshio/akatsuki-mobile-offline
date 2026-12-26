@@ -3,7 +3,7 @@
 
 客户端按地区读图片表 sprite_JAPAN；台服的 sprite_ZHTW 里同一个编号指着繁中图。日服包自带一部分繁中图集（47 张教学图、一百多张招募角色卡），
 只是表没指过去；其余的从台服 OBB 取整个资源包，改内部名（两边的包同名、内容不同，同名的包 Unity 不让同时加载）后登记进 holder。
-换的只有内容对得上的：教学图、招募角色卡（名字画在图里）、PICKED 列的横幅。别的活动横幅两边办的活动不同，不换。
+换的只有内容对得上的：教学图、招募角色卡（名字画在图里）、PICKED 列的横幅。别的活动横幅和卡池海报两边办的活动不同，不换。
 
 输出照设备 files/ 的结构（design/、holder/、ngui/atlases/），就是补丁服的覆盖目录。包和 holder 不进仓库。
 用法：python tools/jp_mobile/design/image_tc.py --bundles <补全过文本的 design_bin_*.unity3d 所在目录> --holder <现在在用的 assetbundleHolder.unity3d>
@@ -24,12 +24,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ATLASES = "ngui/atlases/"
 OURS = ATLASES + "nguiatlases_tc_"
 SETS = ("manual_ZHTW/", "gacha/card_ZHTW/")            # 整套换的目录（sprite_ZHTW 里的写法）
+POSTER = re.compile(r"gacha/card_(?:JP|ZHTW)/ui_gacha_sc[56]\d\d_")     # 卡池海报：和角色卡同目录、两边编号相同，画的是各自当期的活动
 # 日服横幅 → 内容相同的繁中横幅：フェスティバル、覚醒の道、巨大魔獣襲来、試練の道、地下城
 PICKED = {"banner_JAPAN/ad_001": "banner_ZHTW/ad_001", "banner_JAPAN/ad_009": "banner/ad_009", "banner_JAPAN/ad_012": "banner_ZHTW/ad_012",
           "banner_JAPAN/ui_challenge_banner_10": "banner_ZHTW/ui_challenge_banner_10",
           "banner_JAPAN/ui_expedition_banner": "banner_ZHTW/ui_expedition_banner",
           "eventdungeon/mobile_ui_banner_00_jp": "eventdungeon/mobile_ui_banner_00_zh",
           "eventdungeon/mobile_ui_banner_02_jp": "eventdungeon/mobile_ui_banner_02_zh"}
+# 卡池横幅：教学招募、各章通关招募、主角招募、三个属性招募两边是同一个池；日服 14–19 和 00 一样是「现在没有活动」。
+PICKED |= {"gacha/banner_JP/ui_gacha_banner_%02d" % jp: "gacha/banner_ZHTW/ui_gacha_banner_%02d" % tc
+           for jp, tc in [(0, 0), *((n, 0) for n in range(14, 20)), *((n, n) for n in range(20, 27)), (4, 3), (5, 203), (6, 202)]}
+# 历史卡池的封面（gacha_covers.py，h 后面是组号）：同一个角色的概率提升池，十连都送这个角色的介紹信。画上去的日期和张数是台服的。
+PICKED |= {"gacha/banner_JP/ui_gacha_banner_h30185": "gacha/banner_ZHTW/ui_gacha_banner_04",          # 新選組・リィン
+           "gacha/banner_JP/ui_gacha_banner_h30195": "gacha/banner_ZHTW/ui_gacha_banner_105"}         # パーティー・クロチルダ
 
 
 def _sibling(name):
@@ -48,16 +55,20 @@ def prefab(atlas):
 def plan(japan, zhtw, exists):
     """→ (改过的 sprite_JAPAN 行, 用到的繁中图集, 找不到图的图集)。exists(图集) 说日服或台服的包里有没有它。"""
     official = {r["_id"]: r for r in zhtw}
+    sprites = {r["_atlas"]: r["_sprite"] for r in zhtw}       # 图集里的图名多半和图集同名，占位横幅的不同
     rows, used, lost = [], set(), set()
     for r in japan:
         tc = official.get(r["_id"])
+        if POSTER.match(r["_atlas"]):
+            rows.append({**r, "_atlas": r["_atlas"].replace("card_ZHTW", "card_JP")})        # 以前整套换过去的换回来
+            continue
         if r["_atlas"] in PICKED:
             atlas = PICKED[r["_atlas"]]
-            new = {**r, "_atlas": atlas, "_sprite": atlas.rsplit("/", 1)[1]}
+            new = {**r, "_atlas": atlas, "_sprite": sprites.get(atlas) or atlas.rsplit("/", 1)[1]}
         elif tc and tc["_atlas"].startswith(SETS):
             new = {**r, "_atlas": tc["_atlas"], "_sprite": tc["_sprite"]}
         elif r["_atlas"] in PICKED.values():          # 上一次换好的
-            new = r
+            new = {**r, "_sprite": sprites.get(r["_atlas"]) or r["_sprite"]}
         else:
             rows.append(r)
             continue
