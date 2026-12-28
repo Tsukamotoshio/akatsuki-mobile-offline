@@ -19,10 +19,10 @@ ORDER = [*range(2906, 3001), *range(2101, 2308)]
 FLOORS = [*((n, n + 1) for n in range(59009, 59015, 2)), (59015,), *((n, n + 1) for n in (*range(59016, 59064, 2), *range(59070, 59617, 2)))]
 PAIRS = dict(zip(ORDER, FLOORS, strict=True))
 DUNGEONS = {e["event"]: {s: PAIRS[s] for s in range(e["first"], e["first"] + e["tiers"])} for e in EVENTS}
-OWN_BANNER = {e["event"] for e in EVENTS if e.get("banner")}
+BANNERS = {e["event"]: e["banner"] for e in EVENTS if "banner" in e}
 OWNER = {s: e for e in EVENTS for s in range(e["first"], e["first"] + e["tiers"])}
 QUARTZ = 116                                                                 # クオーツの宝物庫
-BANNER = 5101                                                                # 手游的「探索地」通用横幅。PC 的活动共用几个横幅号，图只剩最后一版，写着别的活动名
+LINES, BANNER = 5, 5101                                                                # 手游的「探索地」通用横幅。PC 的活动共用几个横幅号，手游里的图多半写着别的活动名
 DUNGEONS[QUARTZ] = {3801 + i: (32009 + i * 2, 32010 + i * 2) for i in range(7)}          # 地 水 火 風 時 空 幻
 QUARTZ_ROLES = range(110601, 110636)
 ROLE_BASE = 50_000_000
@@ -135,8 +135,17 @@ def taken(rows, *tables):
     return sorted({r["_id"] for r in rows for t in tables if r["_id"] in t})
 
 
+def listed(title, names):
+    """说明框放得下 LINES 行：只差★数的并成一行（★2/3/4），还多就不写标题。"""
+    same = {}
+    for name in names:
+        same.setdefault(re.sub(r"★\d", "★", name), []).append(name)
+    lines = [re.sub(r"★\d", "★" + "/".join(re.search(r"★(\d)", n)[1] for n in some), some[0]) if len(some) > 1 else some[0] for some in same.values()]
+    return "\n".join(lines if len(lines) >= LINES else [title, *lines])
+
+
 def reward_text(mobile, gifts):
     """副本说明的第二段：能拿到什么。"""
     items = sorted({i for g in gifts for kind, i in zip(g["_typeData"], g["_pidData"]) if kind == ITEM})
     lines = [[t[mobile["item"][i]["_itemName"]]["_text"] for i in items] for t in (mobile["text"], mobile["text_zh"])]
-    return "\n".join(["【獲得アイテム】", *lines[0]]), "\n".join(["【獲得道具】", *lines[1]])
+    return listed("【獲得アイテム】", lines[0]), listed("【獲得道具】", lines[1])

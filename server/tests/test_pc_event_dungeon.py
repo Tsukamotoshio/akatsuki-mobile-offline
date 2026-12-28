@@ -54,12 +54,15 @@ def test_floors_and_difficulties_line_up():
     assert len(numbers) == len(set(numbers)) and all(DF.SECTIONS[s] == pair for s, pair in P.SECTIONS.items())
 
 
-def test_only_banners_that_name_the_event_stay(one_event, monkeypatch):
-    pc = {**PC, "event_dungeon": {50: {**PC["event_dungeon"][50], "_banner1": 5067, "_banner2": 5068}}}
-    monkeypatch.setattr(L, "OWN_BANNER", {50})
-    assert P.new_rows(pc, FLOORS, MOBILE, boxes={6204})["event_dungeon"][0]["_banner2"] == 5068
-    monkeypatch.setattr(L, "OWN_BANNER", set())
-    assert P.new_rows(pc, FLOORS, MOBILE, boxes={6204})["event_dungeon"][0]["_banner2"] == L.BANNER
+def test_banners_name_the_event_or_nothing(one_event, monkeypatch):
+    for own, want in (({50: 5068}, 5068), ({}, L.BANNER)):
+        monkeypatch.setattr(L, "BANNERS", own)
+        assert P.new_rows(PC, FLOORS, MOBILE, boxes={6204})["event_dungeon"][0]["_banner2"] == want
+
+
+def test_the_reward_list_fits_the_panel():
+    assert L.listed("題", ["甲★2の状", "甲★3の状", "乙★1", "丙"]) == "題\n甲★2/3の状\n乙★1\n丙"
+    assert L.listed("題", ["甲", "乙", "丙", "丁"]).count("\n") == 4 and L.listed("題", ["甲", "乙", "丙", "丁", "戊"]) == "甲\n乙\n丙\n丁\n戊"
 
 
 def test_the_server_offers_the_same_difficulties():

@@ -109,8 +109,7 @@ def new_rows(pc, floors, mobile, chests=(), boxes=()):
         row.update(columns, _passLimit=",".join((row["_passLimit"].split(",") * len(own))[:len(own)]))
         for tier, (s, number) in enumerate(named.items(), 1):
             sections[s].update(_secNameId=number, _secDescribeId=columns["_desc2"], _difficulty=2 if event == late.QUARTZ else min(tier, 3))
-        if event not in late.OWN_BANNER:
-            row.update(_banner1=late.BANNER, _banner2=late.BANNER)
+        row["_banner2"] = late.BANNERS.get(event, late.BANNER)
     for r in events:
         r["_instanceId"] = INSTANCES.get(r["_instanceId"], r["_instanceId"])
     keyed = [pc["salvage_group"][i] for i in KEYED.values()]
