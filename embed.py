@@ -172,11 +172,24 @@ def add_classes(work, parts, java, tmp, run, number):
     shutil.move(os.path.join(dex, "classes.dex"), os.path.join(work, "classes%d.dex" % number))
 
 
-def add_files(apk, cache, obb, changed):
+def stamped(rel, versions):
+    """包里的文件名：客户端按 holder 登记的版本号拼「包名_版本.unity3d」去读，我们新做的包没带版本号的补上。dpdncs 和 holder 本来就不带。"""
+    key = stem(rel)
+    if rel.startswith(("dpdncs/", "holder/")):
+        return rel
+    if key not in versions:
+        raise SystemExit("资源包没有在 holder 里登记：%s" % rel)
+    name = "%s_%d.unity3d" % (key[:-len(".unity3d")], versions[key])
+    if rel not in (key, name):
+        raise SystemExit("资源包的版本号和 holder 登记的不一样：%s，应为 %s" % (rel, name))
+    return name
+
+
+def add_files(apk, cache, obb, changed, versions):
     """往还没签名的 APK 里加大文件（不经过 apktool，省得解出来再压一遍）。
     OBB 里的资源并进来：Unity 的资源在 OBB 里和在 APK 里路径一样，没有 OBB 时引擎直接从 APK 读，装一个文件就能玩。
     资源包有更新的直接换成新的（连同登记它们的 holder），客户端第一次打开就是最新，不用下载。
-    changed：{OBB 里的路径: 换成的内容}。"""
+    changed：{OBB 里的路径: 换成的内容}；versions：holder 登记的 {资源包: 版本}。"""
     files = patch_files(cache)
     bundles = {rel: path for rel, path in files.items() if rel.endswith(".unity3d")}
     newer = {"assets/" + stem(rel) for rel in bundles}
@@ -192,7 +205,7 @@ def add_files(apk, cache, obb, changed):
             z.writestr(new, changed[info.filename] if info.filename in changed else src.read(info))
         for rel, path in files.items():
             bundle = rel in bundles
-            z.write(path, ("assets/" if bundle else FILES) + rel, zipfile.ZIP_STORED if bundle else zipfile.ZIP_DEFLATED)
+            z.write(path, "assets/" + stamped(rel, versions) if bundle else FILES + rel, zipfile.ZIP_STORED if bundle else zipfile.ZIP_DEFLATED)
         # 客户端记着上次见过的这个数，变了才按包里的 holder 重新登记资源版本；不改的话，升级安装后会去下载、甚至找不到换过的包
         with open(bundles["holder/assetbundleHolder.unity3d"], "rb") as f:
             z.writestr(HOLDER_VERSION, str(zlib.crc32(f.read()) & 0x7FFFFFFF or 1))

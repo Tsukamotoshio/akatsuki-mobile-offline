@@ -8,6 +8,8 @@ import app_boot
 import embed
 import local_server
 
+import pytest
+
 
 def make_apk(path, version, files):
     inner = io.BytesIO()
@@ -82,7 +84,7 @@ def test_package_leaves_out_saves_and_tests():
 def test_updated_bundles_replace_the_old_ones_in_the_apk(tmp_path, monkeypatch):
     cache, overlay = tmp_path / "cache", tmp_path / "data" / "overlay"
     for path, text in ((cache / "art" / "a_1600000002.unity3d", "newer"), (cache / "art" / "b_1600000002.unity3d", "newer"),
-                       (overlay / "art" / "b_1700000000.unity3d", "ours"), (cache / "board" / "x.json", "board"),
+                       (overlay / "art" / "b_1700000000.unity3d", "ours"), (overlay / "art" / "new.unity3d", "made"), (cache / "board" / "x.json", "board"),
                        (cache / "holder" / "assetbundleHolder.unity3d", "holder 2"), (cache / "dpdncs" / "Mesh_1_1600000002.unity3d", "mesh 2")):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
@@ -97,13 +99,19 @@ def test_updated_bundles_replace_the_old_ones_in_the_apk(tmp_path, monkeypatch):
         z.writestr("assets/holder/holderVersion.txt", "123")
         z.writestr("assets/bin/Data/x", "jp")
         z.writestr("assets/dpdncs/Mesh_1_1500000000.unity3d", "mesh 1")
-    embed.add_files(str(apk), str(cache), str(obb), {"assets/bin/Data/x": b"zh"})
+    versions = {"art/a.unity3d": 1600000002, "art/b.unity3d": 1700000000, "art/new.unity3d": 1700000001}
+    embed.add_files(str(apk), str(cache), str(obb), {"assets/bin/Data/x": b"zh"}, versions)
     with zipfile.ZipFile(apk) as z:
         assert z.read("assets/bin/Data/x") == b"zh"
         assert {n: z.read(n).decode() for n in z.namelist() if n.startswith("assets/art/")} == {
-            "assets/art/a_1600000002.unity3d": "newer", "assets/art/b_1700000000.unity3d": "ours", "assets/art/c_1500000000.unity3d": "old"}
+            "assets/art/a_1600000002.unity3d": "newer", "assets/art/b_1700000000.unity3d": "ours", "assets/art/c_1500000000.unity3d": "old",
+            "assets/art/new_1700000001.unity3d": "made"}                                 # 客户端按登记的版本号找文件
         assert z.read("assets/holder/assetbundleHolder.unity3d") == b"holder 2" and z.read("assets/holder/holderVersion.txt") != b"123"
         assert z.read("assets/dpdncs/Mesh_1_1500000000.unity3d") == b"mesh 1" and z.read("assets/dpdncs/Mesh_1_1600000002.unity3d") == b"mesh 2"
+    with pytest.raises(SystemExit, match="art/new"):
+        embed.stamped("art/new.unity3d", {})
+    with pytest.raises(SystemExit, match="art/new_5"):
+        embed.stamped("art/new_4.unity3d", {"art/new.unity3d": 5})
     handler = local_server.Patch.__new__(local_server.Patch)
     handler.cfg = types.SimpleNamespace(roots=[local_server.Archive(apk, app_boot.FILES), local_server.Archive(apk, "assets/")])
     assert handler._read("art/b_1700000000.unity3d") == b"ours"

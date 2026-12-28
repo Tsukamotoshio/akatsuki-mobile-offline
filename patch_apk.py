@@ -317,6 +317,14 @@ def inject_admin_dot(work, url):
     print("管理页小圆点：%s → %s，打开 %s" % (INJECT, os.path.basename(target), url))
 
 
+def holder_versions(cache):
+    """装进包的 holder 登记的 {资源包: 版本}。"""
+    with open(embed.patch_files(cache)["holder/assetbundleHolder.unity3d"], "rb") as f:
+        tree = next(o for o in UnityPy.load(f.read()).objects if o.type.name == "MonoBehaviour").read_typetree()
+    table = tree["_assetBundleVersionSerializeDic"]
+    return {key: value["_version"] for key, value in zip(table["_keys"], table["_values"])}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("apk", help="原版 APK（com.userjoy.brcmjp-1.1.52.360.apk）")
@@ -349,6 +357,7 @@ def main():
 
     tmp = tempfile.mkdtemp(prefix="jpapk_")
     work = os.path.join(tmp, "work")
+    versions = holder_versions(os.path.abspath(a.embed)) if a.embed else {}
     try:
         run([a.java, "-jar", apktool, "d", "-s", "-f", "-o", work, a.apk])
         patch_nsc(work)
@@ -363,7 +372,7 @@ def main():
         run([a.java, "-jar", apktool, "b", "-o", unsigned, work])
         if a.embed:
             changed = first_atlas_tc.build(os.path.join(work, DATA_DIR), a.obb) if a.lang == "zh" else {}
-            embed.add_files(unsigned, os.path.abspath(a.embed), a.obb, changed)
+            embed.add_files(unsigned, os.path.abspath(a.embed), a.obb, changed, versions)
         signed_dir = os.path.join(tmp, "signed")
         run([a.java, "-jar", signer, "-a", unsigned, "-o", signed_dir, "--allowResign"])
         outs = [f for f in os.listdir(signed_dir) if f.endswith(".apk")]
