@@ -3,7 +3,7 @@
 编成按数据定，不写在代码里：
   - rules/dungeon_battles.json（入库，按攻略 wiki 配）：{"groups": {mob_group: {"enemies": [[角色, 只数], …], "lv": 等级, "drops": [物品, …]}}}；
     drops（可以没有）：打倒一个敌人掉其中一件，机会一样（drops()）；写了 count [最少, 最多] 的不看打倒几个，一战掉这么多件；
-  - 没配的组用 data/dungeon_floors.json 的 groups（design/dungeon_floors.py 生成：同战斗模型 HP 最低的角色 × 1，Lv1，自定的占位）。
+  - 没配的组用 data/dungeon_floors.json 的 groups（design/dungeon_floors.py 生成：同战斗模型 HP 最低的角色 × 1，Lv1，自定的占位；从 PC 移来、原版角色查得到的是整份编成，写了 gift 的见 gifts()）。
 输出是一场战斗的 spec（services/battle_flow.begin）：
   {"roles", "uids"（第一只用地图上那只怪的 uid，其余加后缀）, "group", "lv",
    "cls"（mob_group._mobClass，≥2 是头目）, "deployment"（战场布局和音乐用哪一套，客户端 GetDeploymentCheckValue：_deployment，没有的话敵先制是 1）, "scene"（和楼层信息 "4" 同一个战斗场景）}。
@@ -31,11 +31,10 @@ def rules(path=None):
 
 def lineup(group, configured, placeholders):
     """敌人组 → ([角色 × 只数 展开], 等级)。都没有返回 ([], 0)。"""
-    entry = configured.get(str(group))
-    if entry:
+    entry = configured.get(str(group)) or placeholders.get(str(group))
+    if isinstance(entry, dict):
         return [int(role) for role, n in entry["enemies"] for _ in range(int(n))], int(entry.get("lv") or 1)
-    role = placeholders.get(str(group))
-    return ([int(role)], 1) if role else ([], 0)
+    return ([int(entry)], 1) if entry else ([], 0)
 
 
 def drops(booked, configured, rng):
@@ -46,6 +45,12 @@ def drops(booked, configured, rng):
         item = rng.choice(pool)
         out[item] = out.get(item, 0) + 1
     return out
+
+
+def gifts(booked, placeholders):
+    """打赢这一场掉的礼盒，一个敌人一个（礼盒和角色同号）：编成里写了 gift 的才有。"""
+    entry = placeholders.get(str(booked["group"]))
+    return booked["roles"] if isinstance(entry, dict) and entry.get("gift") else []
 
 
 def waves(design, group, uid, configured, placeholders, scene):

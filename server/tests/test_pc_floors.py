@@ -76,11 +76,18 @@ def test_door_parameters_follow_the_pc_ones():
     assert [i["params"] for i in DF.interacts(floor) if i["kind"] == 3] == [["0", "0", "1", "0"], ["0", "0", "0", "0"], ["0", "1", "1", "1"]]
 
 
-@pytest.mark.parametrize("it", [{"Kind": 6, "Uid": 106000001}, {"Kind": 1, "Uid": 101000001, "MobId": 8}, {"Kind": 12, "Uid": 112000001, "BreakBoxId": 1},
+@pytest.mark.parametrize("it", [{"Kind": 10, "Uid": 110000001}, {"Kind": 1, "Uid": 101000001, "MobId": 8}, {"Kind": 12, "Uid": 112000001, "BreakBoxId": 1},
                                 {**DOOR, "TriggerId": 54501}, {**DOOR, "NonInteractive": True}, {**DOOR, "NonInteractive": True, "LaunchId": 12}, {**DOOR, "NonInteractive": True, "LaunchId": P.SEALED}])
 def test_what_the_mobile_game_cannot_do_is_refused(it):
     with pytest.raises(P.Unsupported):
         convert(room(0, 0, cell(0, 0, **it)), turns=(0,))
+
+
+def test_ground_only_a_teleporter_reached_is_joined_by_the_fewest_cells():
+    plate = {"Kind": P.PLATE, "Uid": 104000001}
+    floor = convert(room(0, 0, cell(0, 0, False, **plate), cell(1, 0), cell(4, 0), cell(5, 0, **plate), cell(5, 3, Kind=P.SWITCH, Uid=106000001), cell(9, 9)))
+    walk = {(c["x"] - 4, c["y"] - 4) for c in floor["rooms"][0]["cells"] if c["walk"]}
+    assert walk == {(x, 0) for x in range(6)} | {(5, 1), (5, 2), (5, 3), (9, 9)} and not DF.interacts(floor)
 
 
 def test_a_room_the_mobile_game_has_keeps_its_own_ground():

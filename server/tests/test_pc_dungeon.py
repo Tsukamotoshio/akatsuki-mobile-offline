@@ -14,8 +14,9 @@ from server.services import dungeon_loot as DL  # noqa: E402
 from server.services import dungeon_result as DR  # noqa: E402
 from server.services import event_dungeon as ED  # noqa: E402
 
-MOBS = {8: (3225, 3201, 3208, 3215), 9: (3622, 3601, 3608, 3615), 18: (3651, 3656, 3661), 19: (3701, 3706, 3711), 20: (3751, 3756, 3761)}          # 各难度第一个敌人组
-INSTANCES = {8: 108, 9: 109, 18: 117, 19: 118, 20: 119}
+SEPITH = {1 + i: tuple(70001 + i * 20 + n for n in (12, 0, 3, 6)) for i in range(7)} | {26 + i: tuple(70401 + i * 20 + n for n in (12, 0, 3, 6)) for i in range(7)}
+MOBS = {**SEPITH, 8: (3225, 3201, 3208, 3215), 9: (3622, 3601, 3608, 3615), 18: (3651, 3656, 3661), 19: (3701, 3706, 3711), 20: (3751, 3756, 3761)}          # 各难度第一个敌人组
+INSTANCES = {**{i: 100 + i for i in range(1, 10)}, 18: 117, 19: 118, 20: 119, **{i: 98 + i for i in range(26, 33)}}
 
 
 def floor(mob):
@@ -25,10 +26,11 @@ def floor(mob):
 
 
 SOURCE = {"%d_%05d" % (number, n): floor(mob + n) for pc, mobs in MOBS.items() for (normal, boss), mob in zip(P.DUNGEONS[pc].values(), mobs) for number, n in ((normal, 1), (boss, 0))}
-SOURCE["36001_00002"], SOURCE["36001_00003"] = floor(3603), floor(3601).replace('"Kind": 1', '"Kind": 4')                   # 压力板：不收的变体
-PC = {"event_dungeon": {i: {"_id": i, "_instanceId": n} for i, n in INSTANCES.items()}, "dgn_instance_info": {i: {"_id": i} for i in range(100, 130)}, "dgn_break_box": {},
-      "dgn_section_info": {s: {"_id": s, "_secType": 1, "_resultId": s, "_ap_ticket": 40} for s in P.PLACES}, "dgn_result": {s: {"_id": s} for s in P.PLACES},
-      "mob_group": {g: {"_id": g, "_skin": "oc000_%d" % g} for g in range(3200, 3800)},
+SOURCE["36001_00002"], SOURCE["36001_00003"] = floor(3603), floor(3601).replace('"Kind": 1', '"Kind": 10')                  # 触发器：不收的变体
+PC = {"event_dungeon": {i: {"_id": i, "_instanceId": n} for i, n in INSTANCES.items()}, "dgn_instance_info": {i: {"_id": i} for i in range(100, 140)}, "dgn_break_box": {7001: {"_skin": "x"}},
+      "dgn_section_info": {s: {"_id": s, "_secType": 1, "_resultId": s, "_ap_ticket": 40, "_suggestPower": "3900"} for s in P.PLACES}, "dgn_result": {s: {"_id": s, "_giftString": "17002" if s == 2001 else ""} for s in P.PLACES},
+      "giftbox": {i: {"_id": i} for i in (16001, 17002, *range(900001, 900600))},
+      "mob_group": {g: {"_id": g, "_skin": "oc000_%d" % g, "_mobClass": 0} for g in (*range(3200, 3800), *range(70001, 70600))},
       "salvage_group": {i: {"_id": i, "_skin": "obj005_01", "_prepareTrigger": 56301} for i in range(22001, 22009)}, "trigger": {56301: {"_id": 56301}}}
 
 
@@ -46,8 +48,9 @@ def test_every_difficulty_gets_its_own_floors_and_enemies():
 
 def test_rows_keep_the_pc_values_but_for_the_columns_that_differ():
     rows = build()[1]
-    assert [(r["_id"], r["_instanceId"]) for r in rows["event_dungeon"]] == [(2008, 108), (2009, 109), (2018, 117), (2019, 118), (2020, 119)]
-    assert [r["_id"] for r in rows["dgn_instance_info"]] == [108, 109, 117, 118, 119]
+    assert [(r["_id"], r["_instanceId"]) for r in rows["event_dungeon"]] == [(2000 + i, 901 if i == 1 else INSTANCES[i]) for i in P.DUNGEONS]
+    assert [r["_id"] for r in rows["dgn_instance_info"]] == [901 if i == 1 else INSTANCES[i] for i in P.DUNGEONS]
+    assert {16001, 17002, 900001, 900014} <= {r["_id"] for r in rows["giftbox"]}
     assert {(r["_ap_ticket"], r["_secType"], r["_campingScenes"]) for r in rows["dgn_section_info"]} == {(40, 0, "21")}
     assert [r["_id"] for r in rows["dgn_result"]] == sorted(P.PLACES)
     assert [r["_id"] for r in rows["salvage_group"]] == [22001, 22002, 22003, 22004] and [r["_id"] for r in rows["trigger_JAPAN"]] == [56301]
@@ -64,7 +67,7 @@ def test_numbers_do_not_meet_the_mobile_ones():
 
 
 def test_the_server_offers_the_same_difficulties_and_knows_every_enemy_group():
-    assert {i: ED.SECTIONS[i] for i in ED.SECTIONS if i in ED.PORTED} == {INSTANCES[pc]: list(sections) for pc, sections in P.DUNGEONS.items()}
+    assert {i: ED.SECTIONS[i] for i in ED.SECTIONS if i in ED.PORTED} == {P.INSTANCES.get(INSTANCES[pc], INSTANCES[pc]): list(sections) for pc, sections in P.DUNGEONS.items()}
     used = {3601: range(3601, 3608), 3602: range(3608, 3615), 3603: range(3615, 3622), 3604: (3622, 3623),                     # PC 楼层上的
             3201: (*range(3201, 3208), 3222), 3202: (3208, 3209, *range(3211, 3215), 3223), 3203: (*range(3215, 3222), 3224), 3204: (3225, 3226, 3227),
             **{base + t: range(base + t * 5, base + t * 5 + 4) for base in (3651, 3701, 3751) for t in range(3)}}
@@ -75,9 +78,9 @@ def test_only_the_treasury_has_chests_and_they_need_the_keys_it_gives():
     rules = DL.rules()
     for section in P.PLACES:
         keyed = P.KEYED.get(section)
-        assert rules["anchors"][str(section)] == ({"salvage": keyed, "count": 15} if keyed else {"count": 0}) and DL.start_items(rules, section) == ({112: 3} if keyed else {})
+        assert rules["anchors"].get(str(section)) == ({"salvage": keyed, "count": 15} if keyed else None) and section >= rules["anchors_empty_from"] and DL.start_items(rules, section) == ({112: 3} if keyed else {})
         assert not keyed or len(rules["salvage"][str(keyed)]["currency"]["16"]) == 4
-    assert {int(s) for s in DR.rules()["clear"]} == set(P.PLACES) - {3204, 3201}                          # 初級、中級的宝物庫 wiki 没有通关物品
+    assert {int(s) for s in DR.rules()["clear"]} == {s for s in P.PLACES if s > 3201 and s != 3204}                          # 初級、中級的宝物庫 wiki 没有通关物品
 
 
 def test_a_battle_can_drop_a_set_number_of_things():
@@ -90,3 +93,19 @@ def test_a_chest_draws_one_amount_and_a_clear_one_of_the_sets():
     got = {DL.chest(DL.rules(), None, "f", 1, 22003, {}, 3, random.Random(n))["currency"][16] for n in range(40)}
     assert got == {32000, 48000, 64000, 80000}
     assert {tuple(DR.clear_items(DR.rules(), 3653, random.Random(n))) for n in range(20)} == {(286,), (289,)}
+
+
+class Rows:
+    def row(self, table, i):
+        return PC[table].get(i % 100000 if table == "mob_group" else i)
+
+
+def test_a_sepith_dungeon_uses_the_original_enemies_boxes_and_drops():
+    entry = P.battle(P.group(2001, 70001), Rows())
+    assert entry == {"enemies": [[900001, 3]], "lv": 30, "gift": True} and P.battle(P.group(3601, 3601), Rows()) is None
+    booked = {"group": 200170001, "roles": [900001] * 3}
+    assert DB.gifts(booked, {"200170001": entry}) == [900001] * 3 and DB.gifts(booked, {"200170001": 900001}) == [] and DB.lineup(200170001, {}, {"200170001": entry}) == ([900001] * 3, 30)
+    assert [P.box_gift(b) for b in (7001, 7003, 7005, 7007, 7011, 7067, 7071, 7137, 1001, 7141)] == [16001, 16002, 16003, 16022, 16004, 16028, 16029, 16056, None, None]
+    texts, _ = build()
+    packs = P.bundles(texts)
+    assert packs[P.FLOOR_KEY % 1].keys() == {n for n in texts if int(n[:5]) in {k for s in P.DUNGEONS[1] for k in P.SECTIONS[s]}} and sum(map(len, packs.values())) == len(texts)

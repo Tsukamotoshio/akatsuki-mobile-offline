@@ -44,8 +44,8 @@ from design import pc_dungeon, pc_floors  # noqa: E402
 OUT = os.path.join(MOBILE, "data", "dungeon_floors.json")
 PLAYER = 5
 BUNDLE = "assets/data/data_dungeon_floor_txt_1_*.unity3d"
-ADDED = os.path.join(MOBILE, "data", "overlay", pc_dungeon.FLOOR_KEY)
-MOB, GATE, EXIT, ANCHOR = 1, 3, 4, 7
+ADDED = os.path.join(MOBILE, "data", "overlay", pc_dungeon.FLOOR_KEY % "*")
+MOB, GATE, EXIT, BOX, ANCHOR = 1, 3, 4, 6, 7
 PLACEHOLDER_HP = 10
 
 # 副本 → (普通层, 头目层)
@@ -154,10 +154,10 @@ def build(texts, design):
     """服务器地城模块要的楼层数据（services/dungeon）：
     {"sections": {副本: {"pool": [普通层的变体名], "boss": 头目层名}},
      "floors": {楼层名: {"born": 出生点 uid（Kind 5，有几个取最小的）, "born_at": 它的格子 [x, y], "interacts": [[uid, Kind, Sid, 模型, [参数]]]}},
-     "groups": {敌人组: 占位的战斗角色}}。
+     "groups": {敌人组: 占位的战斗角色，或者整份编成（pc_dungeon.battle）}, "boxes": {破坏箱: 礼盒}（没写的按难度给）}。
     Kind 是手游的编号（1 敌人、2 采掘 / 宝箱、3 门、4 出口、5 出生点、6 破坏箱、7 动态锚点）。楼层不全的副本不写。
     groups：地图上出现的敌人组 → pick_role 选的角色（自定的占位，rules/dungeon_battles.json 里没写编成的组才用它）。"""
-    out = {"sections": {}, "floors": {}, "groups": {}}
+    out = {"sections": {}, "floors": {}, "groups": {}, "boxes": {}}
     for sid, (normal, boss) in sorted(SECTIONS.items()):
         pool, last = variants(texts, normal), variants(texts, boss)
         if not pool or not last:
@@ -175,9 +175,13 @@ def build(texts, design):
     groups, roles, models = design.table("mob_group"), design.table("role"), design.table("role_model_info")
     for floor in out["floors"].values():
         for uid, kind, sid, _, _ in floor["interacts"]:
-            role = pick_role((groups.get(sid) or {}).get("_skin") or "", roles, models) if kind == MOB else None
-            if role:
-                out["groups"][str(sid)] = role["_id"]
+            if kind == MOB and str(sid) not in out["groups"]:
+                role = pick_role((groups.get(sid) or {}).get("_skin") or "", roles, models)
+                entry = pc_dungeon.battle(sid, design) or (role and role["_id"])
+                if entry:
+                    out["groups"][str(sid)] = entry
+            elif kind == BOX and pc_dungeon.box_gift(sid):
+                out["boxes"][str(sid)] = pc_dungeon.box_gift(sid)
     return out
 
 
@@ -204,8 +208,8 @@ def obb_bundle(path):
 def read_obb(path):
     """手游自己的楼层，加上从 PC 版移来的（装了才有，见 pc_dungeon.py）。"""
     out = read_bundle(obb_bundle(path))
-    if os.path.exists(ADDED):
-        with open(ADDED, "rb") as f:
+    for added in glob.glob(ADDED):
+        with open(added, "rb") as f:
             out.update(read_bundle(f.read()))
     return out
 

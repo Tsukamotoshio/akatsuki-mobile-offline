@@ -118,14 +118,17 @@ def battle_over(ctx, booked, battle, how, reward):
 
 
 def drop(ctx, booked, reward):
-    items = DB.drops(booked, DB.rules(), _rng)
-    if not items:
+    rewards, got = Rewards(ctx.design.table("giftbox"), ctx.design.table("itemdrop")), {"currency": {}, "items": DB.drops(booked, DB.rules(), _rng)}
+    for gift in DB.gifts(booked, DG.floors().get("groups") or {}):
+        DR.add(got, rewards.resolve(gift, force=DL.FORCE["giftbox"]) or {})
+    got = {kind: {int(k): v for k, v in got[kind].items() if v} for kind in ("currency", "items")}
+    if not any(got.values()):
         return
-    give(ctx, {"items": items}, in_dungeon=True)
+    give(ctx, got, in_dungeon=True)
     work = ctx.work((DG.RUN,))
-    DG.add_loot(work, {"currency": {}, "items": items})
+    DG.add_loot(work, got)
     ctx.put_work(work)
-    RW.show(reward, {"items": items, "currency": {}})                                        # 放最后：前面出错的话什么都没给
+    RW.show(reward, got)                                        # 放最后：前面出错的话什么都没给
 
 
 def battle_closed(ctx, booked, result):
@@ -289,7 +292,8 @@ def register(router, rng=None):
         """打碎破坏箱：278（播碎掉和飘字），然后货币变化。BC 水位中了显示 BC，否则显示七曜石。"""
         work, run, difficulty, rewards = loot_work(ctx)
         configured = DL.rules()
-        got, shown = DL.break_box(configured, rewards, difficulty)
+        box = str(DG.find(DG.floors(), run, uid, DG.BREAK_BOX)[2])
+        got, shown = DL.break_box(configured, rewards, difficulty, (DG.floors().get("boxes") or {}).get(box))
         bc = DL.bc_roll(work, rng)
         if bc:
             got["currency"][CUR.BC] = got["currency"].get(CUR.BC, 0) + bc

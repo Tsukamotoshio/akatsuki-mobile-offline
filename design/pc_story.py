@@ -247,7 +247,7 @@ def build(a):
     bundles = read_mobile(a.bundles, schema)
     table = {name: rows for tables in bundles.values() for name, rows in tables.items()}
     mobile = {}
-    for name in ("quest", "trigger", "avg_replay", "background", "bgm", "sprite", "text", "district_event", "avg_role_jp", "avg_role_zh", "avg_face", "sfx", "text_zh", "role", "role_model_info"):
+    for name in ("quest", "trigger", "avg_replay", "background", "bgm", "sprite", "text", "district_event", "avg_role_jp", "avg_role_zh", "avg_face", "sfx", "text_zh", "role", "role_model_info", "giftbox"):
         source = "text_jp" if name == "text" else name
         mobile[name] = {r["_id"]: r for t in (source, name + "_JAPAN") for r in table.get(t, ())}
     rows = new_rows(pc, mobile, schema, story)
@@ -255,10 +255,8 @@ def build(a):
         rows[name] = rows.get(name, []) + [convert(r, schema[name]) for r in new]
     original = dungeon_floors.obb_bundle(a.obb)
     grids = dungeon_floors.grids(map(dungeon_floors.parse, dungeon_floors.read_bundle(original).values()))
-    floors, new = pc_dungeon.build(*pc_dungeon.read(a.pc, {f for pair in pc_dungeon.PLACES.values() for f in pair}), pc, grids)
-    blocked = {name: uids for name, text in floors.items() if (uids := dungeon_floors.cut_off(dungeon_floors.parse(text)))}
-    if blocked:
-        raise SystemExit("这些楼层有走不到的敌人、出口或锚点：%s" % blocked)
+    floors, new = pc_dungeon.build(*pc_dungeon.read(a.pc, {f for pair in pc_dungeon.PLACES.values() for f in pair}), pc, grids, lambda text: not dungeon_floors.cut_off(dungeon_floors.parse(text)))
+    new["giftbox"] = [r for r in new["giftbox"] if r["_id"] not in mobile["giftbox"]]             # 手游有的用手游的数
     for name, more in new.items():
         rows[name] = rows.get(name, []) + [convert(r, schema[name]) for r in more]
     lost = missing(pc, mobile, story, rows)
@@ -289,9 +287,12 @@ def build(a):
     with open(os.path.join(a.out, "server", "avg_link.json"), "w", encoding="utf-8") as f:
         json.dump([played[i] for i in sorted(played)], f, separators=(",", ":"))
 
-    floor_bundle(original, os.path.join(a.out, pc_dungeon.FLOOR_KEY), floors)
+    packs = pc_dungeon.bundles(floors)
+    for key, texts in packs.items():
+        floor_bundle(original, os.path.join(a.out, key), texts)
 
-    entries = {AVG_KEY: ["%s%d/%d.asset" % (AVG_DIR, i, i) for i in story], pc_dungeon.FLOOR_KEY: ["%s%s.txt" % (pc_dungeon.FLOOR_DIR, name) for name in sorted(floors)]}
+    entries = {AVG_KEY: ["%s%d/%d.asset" % (AVG_DIR, i, i) for i in story],
+               **{key: ["%s%s.txt" % (pc_dungeon.FLOOR_DIR, name) for name in sorted(texts)] for key, texts in packs.items()}}
     roles = {**mobile["avg_role_jp"], **{r["_id"]: r for r in rows["avg_role_jp"]}}
     images, songs, busts = art(story, {t: {**mobile[t], **{r["_id"]: r for r in rows[t]}} for t in ("background", "bgm", "sprite", "avg_role_jp")}, holder_paths(a.holder))
     busts = sorted({*busts, *pc_media.richer_busts(a.pc, a.obb, a.cache, {k: v for k, v in tiles(story, roles, mobile["avg_face"]).items() if k not in busts})})

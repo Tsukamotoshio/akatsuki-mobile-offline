@@ -163,11 +163,17 @@ def check_dungeon_battles(d):
     for group in sorted(groups):
         if DB.spec(d, group, 0, configured, floors.get("groups") or {}, DG.BATTLE_SCENE) is None:
             problem("楼层上的敌人组配不出战斗里的敌人", group)
+    for entry in (floors.get("groups") or {}).values():
+        if isinstance(entry, dict) and (lost := [r for r, _ in entry["enemies"] if d.row("giftbox", r) is None]):
+            problem("地城敌人掉的礼盒不在 giftbox 表里", lost)
     return len(groups)
 
 
 def check_dungeon_chests(d):
     configured, floors = DL.rules(), DG.floors()
+    for box, gift in (floors.get("boxes") or {}).items():
+        if d.row("giftbox", gift) is None:
+            problem("破坏箱的礼盒不在 giftbox 表里", (box, gift))
     if d.row("giftbox", configured.get("bc_giftbox")) is None:
         problem("宝箱配置的 bc_giftbox 不在 giftbox 表里", configured.get("bc_giftbox"))
     for name, groups in [*(configured.get("pools") or {}).items(), ("break_box", [configured.get("break_box") or {}])]:
@@ -201,7 +207,7 @@ def check_dungeon_chests(d):
             entry = (configured.get("anchors") or {}).get(str(sec))
             if entry and entry.get("count") != 0 and not got:
                 problem("配了锚点宝箱的副本，普通层上没有锚点", (sec, floor))
-            if not entry and len(got) != len(anchors):
+            if not entry and int(sec) < configured["anchors_empty_from"] and len(got) != len(anchors):
                 problem("普通层有锚点刷不出宝箱（模型找不到 salvage_group）", (sec, floor, sorted({it[3] for it in anchors})))
             for it in got:
                 listed = str(it[2]) in (configured.get("salvage") or {})

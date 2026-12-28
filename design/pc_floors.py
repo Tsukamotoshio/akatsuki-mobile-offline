@@ -7,12 +7,14 @@
   - 门：各地形自己的门模型手游没有，一律用手游的通用门 obj018_01；地形自带的门，朝向在房间的美术文件里，不在楼层文件里。
     参数是「触发器 & 循环 & 能不能点 & 一开始就开着」。LaunchId 99999 的是封门：点不了，这一层的敌人清完由服务器打开（services/dungeon.sealed）。
   - 破坏箱：模型按箱号查表，要写进预载清单，否则箱子不出现。
-手游走不到的格子上的锚点不要（敌人、出口站在旁边一格就能碰，走不走得到由 dungeon_floors.cut_off 查）；出生点落在这种格子上、手游没有的物件（压力板等）、由剧情开的门、查不到的编号都报 Unsupported。敌人的等级、「不计入结算」不搬：编成和结算由服务器的规则定。
+手游走不到的格子上的锚点不要（敌人、出口站在旁边一格就能碰，走不走得到由 dungeon_floors.cut_off 查）；压力板和开关去掉；传送台连着的两块地方断开时铺一条最短的路（bridged）。出生点落在走不到的格子上、由剧情或开关开的门、查不到的编号都报 Unsupported。敌人的等级、「不计入结算」不搬：编成和结算由服务器的规则定。
 """
 import json
+from collections import deque
 
 KINDS = {1: 1, 3: 2, 5: 3, 7: 4, 9: 5, 12: 6, 13: 7}                       # PC → 手游：敌人、采掘点、门、出口、出生点、破坏箱、动态锚点
 MOB, SALVAGE, DOOR, EXIT, BORN, BOX, ANCHOR = 1, 3, 5, 7, 9, 12, 13                             # PC 的编号
+PLATE, SWITCH = 4, 6                                                        # 压力板（陷阱、传送台）、开关：手游没有
 SID = {MOB: "MobId", SALVAGE: "SalvageId", BOX: "BreakBoxId"}
 PARAMS = {SALVAGE: "0", EXIT: "0&1&", BOX: "0"}                            # 照手游原有的楼层
 GATE, SEALED = "obj018_01", 99999
@@ -93,7 +95,26 @@ def on_mobile(cells, own):
                 raise Unsupported("出生点在手游走不到的格子上：%s" % it["Uid"])
             it = None if it["Kind"] == ANCHOR else it
         out[at] = at in own, it
-    return [(*at, *cell) for at, cell in out.items()]
+    return [(*at, *cell) for at, cell in bridged(out).items()]
+
+
+def bridged(cells):
+    """去掉手游没有的压力板和开关。传送台把房间里断开的几块地连在一起，没有它就过不去：踩板所在的几块之间补上最少的可走格子。"""
+    plates = [at for at, (_, it) in cells.items() if it and it["Kind"] in (PLATE, SWITCH)]
+    out = {at: (walk, None if at in plates else it) for at, (walk, it) in cells.items()}
+    for goal in plates[1:]:
+        cost, came, todo = {plates[0]: 0}, {}, deque([plates[0]])
+        while todo:                                                          # 0-1 最短路：可走的格子不花钱
+            at = todo.popleft()
+            for to in ((at[0] + 1, at[1]), (at[0] - 1, at[1]), (at[0], at[1] + 1), (at[0], at[1] - 1)):
+                step = 0 if out.get(to, (False,))[0] else 1
+                if 0 <= to[0] < 16 and 0 <= to[1] < 16 and cost[at] + step < cost.get(to, 999):
+                    cost[to], came[to] = cost[at] + step, at
+                    (todo.append if step else todo.appendleft)(to)
+        while goal:
+            out[goal] = True, out.get(goal, (True, None))[1]
+            goal = came.get(goal)
+    return out
 
 
 def convert(text, art, skins, boxes, groups=None, grids=None):

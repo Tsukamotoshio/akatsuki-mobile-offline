@@ -250,6 +250,7 @@ def test_a_sealed_gate_opens_when_the_floor_is_swept(monkeypatch):
         after = staticmethod(lambda seconds, fn: later.append(fn))
         attempt = staticmethod(lambda what, fn, *args: fn(*args))
         send = staticmethod(lambda index, s32, strs: sent.append(s32))
+        design = Design()
 
     def beat(uid):
         sent.clear()
@@ -328,6 +329,23 @@ def test_bc_water_rises_until_a_hit_and_the_nineteenth_is_certain():
     assert DL.bc_roll(s, Never()) == 0 and s[DL.WATER] == 4
     assert DL.bc_roll(s, Always()) == DL.BC_AMOUNT and s[DL.WATER] == 0
     assert DL.WATER in N.SAVE_KEYS                                                              # 水位跨重启保留
+
+
+def test_a_box_and_enemies_moved_from_the_pc_give_their_own_giftboxes(monkeypatch):
+    sid = str(DG.find(FLOORS, {"floors": ["20001_00000"], "floor": 0}, 10600151, DG.BREAK_BOX)[2])
+    moved = {**FLOORS, "boxes": {sid: 5005}, "groups": {"900": {"enemies": [[5004, 3]], "lv": 30, "gift": True}}}
+    monkeypatch.setattr(DG, "floors", lambda path=None: moved)
+    monkeypatch.setattr(DL, "rules", lambda path=None: CHESTS)
+    monkeypatch.setattr(DL, "bc_roll", lambda s, rng: 0)
+    s = dict(state(), items={}, item_slot_next=1, currencies={}, dungeon_bc_water=0)
+    call(s, 0, (101, 101))
+    assert call(s, 2, (10600151, 6, 0, 0))[0].strs == (("1", "2", "5005"),)
+    held, reward = lambda: {k: v[0] for k, v in s["currencies"].items()}, {"items": {}, "sepiths": {}}
+    assert held() == {"32": 2, "33": 7}
+    ctx = Ctx(FixedClock(NOW), s, design=D)
+    N.battle_over(ctx, {"source": "dungeon", "mob": 10100226, "group": 900, "roles": [5004] * 3}, {}, "won", reward)
+    ctx.commit()
+    assert held() == s["dungeon_run"]["loot"]["currency"] == {"32": 14, "33": 7} and list(reward["sepiths"].values()) == [12]
 
 
 def test_items_that_do_not_fit_in_the_rucksack_are_not_given():

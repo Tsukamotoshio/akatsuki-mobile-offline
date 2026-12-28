@@ -4,7 +4,7 @@
   1. rules/dungeon_chests.json 的 chests（「楼层名/uid」）、salvage（salvage_group）配了的照配；
   2. 都没配的按档：要钥匙的（salvage_group._prepareTrigger 不为 0）是 keyed 档，其余按模型（_skin）查 tiers；
      这一档 pools 里的奖励组全部发，每组按副本难度（dgn_section_info._difficulty 1–3）取一个。档位和组都在数据里，见那个文件的说明。
-破坏箱（Kind 6）给 break_box 的组（副本难度本档的七曜石包）。
+破坏箱（Kind 6）给 break_box 的组（副本难度本档的七曜石包）；data/dungeon_floors.json 的 boxes 写了礼盒的箱子给那个。
 每开一个宝箱、打碎一个破坏箱再掷一次少量无偿 BC（自定，水位）：起始 10%，每次没中 +5%，中了回到 10%，连续 18 次不中第 19 次必中；中了给 10 无偿 BC。
   水位（连续没中的次数）存档键 dungeon_bc_water，跨副本、跨天保留。
 探索中得到的物品进リュック（bag.grant 的 in_dungeon），リュック放不下的那件拿不到（原版）；货币直接入账。
@@ -89,6 +89,8 @@ def anchor_chests(design, configured, data, run, rng):
         count = min(int(entry.get("count", len(anchors))), len(anchors))             # 不写 count = 每个锚点都刷
         picked = sorted(rng.sample(anchors, count), key=lambda it: it[0])
         return [[it[0], 2, int(entry["salvage"]), it[3], []] for it in picked]
+    if int(run["section"]) >= configured.get("anchors_empty_from", 1 << 30):
+        return []
     rows, listed = design.table("salvage_group"), set(configured.get("salvage") or {})
     out = []
     for it in anchors:
@@ -119,8 +121,10 @@ def roll_group(rewards, group, difficulty):
     return out
 
 
-def break_box(configured, rewards, difficulty):
-    """破坏箱里的东西和给客户端显示用的 giftbox 号：(got, 显示的组)。"""
+def break_box(configured, rewards, difficulty, gift=None):
+    """破坏箱里的东西和给客户端显示用的 giftbox 号：(got, 显示的组)。gift：这个箱子自己的礼盒。"""
+    if gift:
+        return roll_group(rewards, {"table": "giftbox", "by_difficulty": [gift] * 3}, 1), gift
     group = configured["break_box"]
     return roll_group(rewards, group, difficulty), group["by_difficulty"][min(max(int(difficulty), 1), 3) - 1]
 
