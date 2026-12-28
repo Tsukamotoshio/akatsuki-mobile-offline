@@ -45,8 +45,9 @@ def wait_for_game(port, seconds=60):
         with socket.socket() as s:
             s.settimeout(0.5)
             if s.connect_ex(("127.0.0.1", port)) == 0:
-                return
+                return True
         time.sleep(0.2)
+    return False
 
 
 class WebApi(BaseHTTPRequestHandler):

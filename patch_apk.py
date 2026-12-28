@@ -332,6 +332,7 @@ def main():
     where = ap.add_mutually_exclusive_group(required=True)
     where.add_argument("--host", help="服务器在电脑上：从手机 / 模拟器看到的电脑地址，如 MuMu 里是 10.0.2.2")
     where.add_argument("--embed", metavar="CACHE", help="把服务器装进 APK（见 embed.py），连应用自己；值是客户端下载缓存的目录")
+    ap.add_argument("--update", metavar="JSON", help="--embed 时可选：自动更新的配置（make_update.py key 生成的 update.json）；不给就不查更新")
     ap.add_argument("--obb", help="--embed 要的：OBB 的内容并进 APK，装一个文件就能玩")
     ap.add_argument("--lang", choices=sorted(LANGS), default="jp", help="界面语言：jp 日文（默认）、zh 繁中")
     ap.add_argument("--web-port", type=int, default=8081, help="游戏 Web API 端口（默认 8081）")
@@ -367,7 +368,7 @@ def main():
         if a.admin_port:
             inject_admin_dot(work, "http://%s:%d/" % (a.host, a.admin_port))
         if a.embed:
-            add_components(work, embed.embed(work, a.lang, a.java, a.tools_dir, tmp, run, next_dex(work)))
+            add_components(work, embed.embed(work, a.lang, a.java, a.tools_dir, tmp, run, next_dex(work), a.update))
         unsigned = os.path.join(tmp, "unsigned.apk")
         run([a.java, "-jar", apktool, "b", "-o", unsigned, work])
         if a.embed:

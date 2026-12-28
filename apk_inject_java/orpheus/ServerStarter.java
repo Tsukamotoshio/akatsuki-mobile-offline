@@ -1,5 +1,6 @@
 package orpheus;
 
+import android.app.Application;
 import android.content.ComponentName;
 import android.content.ContentProvider;
 import android.content.ContentValues;
@@ -16,6 +17,9 @@ public class ServerStarter extends ContentProvider implements ServiceConnection 
     public boolean onCreate() {
         Context app = getContext().getApplicationContext();
         app.bindService(new Intent(app, ServerService.class), this, Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT);
+        if (app instanceof Application) {
+            ((Application) app).registerActivityLifecycleCallbacks(new UpdatePrompt());
+        }
         return true;
     }
 

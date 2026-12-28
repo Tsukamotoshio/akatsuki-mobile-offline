@@ -3,6 +3,7 @@ import io
 import json
 import types
 import zipfile
+from pathlib import Path
 
 import app_boot
 import embed
@@ -89,6 +90,7 @@ def test_updated_bundles_replace_the_old_ones_in_the_apk(tmp_path, monkeypatch):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
     monkeypatch.setattr(embed, "HERE", str(tmp_path))
+    monkeypatch.setattr(embed, "content", lambda rel, path: Path(path).read_bytes())
     apk, obb = tmp_path / "x.apk", tmp_path / "x.obb"
     with zipfile.ZipFile(apk, "w") as z:
         z.writestr("classes.dex", "x")

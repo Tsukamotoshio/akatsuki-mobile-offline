@@ -5,7 +5,7 @@
 - assets/orpheus/python.zip：标准库、JNI 桥、入口 app_boot.py 和 local_server.py（ServerService.java 解到应用数据目录）
 - assets/orpheus/server.zip：服务器代码、规则、生成好的数据（app_boot.py 解）
 - assets/：OBB 的资源和更新过的资源包；assets/orpheus/files/：补丁服发的其他文件。都直接从安装包读（add_files）
-- classesN.dex：apk_inject_java/ 的两个类和 Chaquopy 的 Java 类；清单里登记 provider 和单独进程的 service
+- classesN.dex：apk_inject_java/ 的类和 Chaquopy 的 Java 类；清单里登记 provider 和单独进程的 service
 
 Python 用 Chaquopy（MIT 许可证）发布在 Maven Central 的现成组件，不需要 Android SDK：Java 用 ecj 编译、r8 转成 dex，都是下载来的 jar，
 用跑 apktool 的那个 Java 就行。版本固定，校验 sha256。
@@ -109,6 +109,16 @@ def patch_files(cache):
     return dict(sorted(found.values()))
 
 
+def content(rel, path):
+    """资源包放进应用的内容：设计表和 holder 不压缩，更新时才能只发改过的几行（压缩过的改一处后面全变）。"""
+    with open(path, "rb") as f:
+        data = f.read()
+    if not rel.startswith(("design/", "holder/")) or not rel.endswith(".unity3d"):
+        return data
+    import UnityPy
+    return UnityPy.load(data).file.save(packer="none")
+
+
 def compact(name, path):
     """大的数据文件换成占内存少的格式：设计表按需读。返回 (包里的名字, 内容)。"""
     folder = name.rpartition("/")[0]
@@ -137,7 +147,7 @@ def write_zip(path, entries):
 def add_python(work, parts):
     libs = os.path.join(work, "lib", ABI)
     entries = [("stdlib.zip", parts["stdlib"]), ("bootstrap.zip", parts["bootstrap"]), ("native/java/chaquopy.so", parts["bridge"]),
-               *(("boot/" + n, os.path.join(HERE, n)) for n in ("app_boot.py", "local_server.py"))]
+               *(("boot/" + n, os.path.join(HERE, n)) for n in ("app_boot.py", "local_server.py", "updater.py"))]
     with zipfile.ZipFile(parts["target"]) as z:
         for name in sorted(z.namelist()):
             if name.startswith("jniLibs/%s/" % ABI) and name.endswith(".so"):
@@ -205,23 +215,29 @@ def add_files(apk, cache, obb, changed, versions):
             z.writestr(new, changed[info.filename] if info.filename in changed else src.read(info))
         for rel, path in files.items():
             bundle = rel in bundles
-            z.write(path, "assets/" + stamped(rel, versions) if bundle else FILES + rel, zipfile.ZIP_STORED if bundle else zipfile.ZIP_DEFLATED)
+            z.writestr("assets/" + stamped(rel, versions) if bundle else FILES + rel, content(rel, path), zipfile.ZIP_STORED if bundle else zipfile.ZIP_DEFLATED)
         # 客户端记着上次见过的这个数，变了才按包里的 holder 重新登记资源版本；不改的话，升级安装后会去下载、甚至找不到换过的包
-        with open(bundles["holder/assetbundleHolder.unity3d"], "rb") as f:
-            z.writestr(HOLDER_VERSION, str(zlib.crc32(f.read()) & 0x7FFFFFFF or 1))
+        z.writestr(HOLDER_VERSION, str(zlib.crc32(z.read("assets/holder/assetbundleHolder.unity3d")) & 0x7FFFFFFF or 1))
     print("加完文件：%.0f MB" % (os.path.getsize(apk) / 1e6))
 
 
-def embed(work, lang, java, tools_dir, tmp, run, dex_number):
+def server_entries(lang):
+    """server.zip 的内容。"""
+    return [compact(*e) for e in server_files()] + [("app.json", json.dumps({"lang": lang, "game_host": "127.0.0.1"}).encode())]
+
+
+def embed(work, lang, java, tools_dir, tmp, run, dex_number, update=None):
     parts = {k: fetch(k, tools_dir) for k in PARTS}
     assets = os.path.join(work, "assets", "orpheus")
     os.makedirs(assets)
-    for name, entries in (("python", add_python(work, parts)), ("server", [compact(*e) for e in server_files()] + [("app.json", json.dumps({"lang": lang, "game_host": "127.0.0.1"}).encode())])):
+    for name, entries in (("python", add_python(work, parts)), ("server", server_entries(lang))):
         path = os.path.join(assets, name + ".zip")
         version = write_zip(path, entries)
         with open(os.path.join(assets, name + ".version"), "w", newline="") as f:
             f.write(version)
         print("%s.zip：%d 个文件，%.1f MB" % (name, len(entries), os.path.getsize(path) / 1e6))
+    if update:
+        shutil.copyfile(update, os.path.join(assets, "update.json"))
     add_classes(work, parts, java, tmp, run, dex_number)
     # 32 位的库留着的话，32 位手机会装上一个没有服务器的游戏
     shutil.rmtree(os.path.join(work, "lib", "armeabi-v7a"), ignore_errors=True)
