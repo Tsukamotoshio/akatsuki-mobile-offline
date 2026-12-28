@@ -108,9 +108,9 @@ def new_rows(pc, floors, mobile, chests=(), boxes=()):
         instances[row["_instanceId"]].update(_instNameId=columns["_name"], _describeId=columns["_name"])
         row.update(columns, _passLimit=",".join((row["_passLimit"].split(",") * len(own))[:len(own)]))
         for tier, (s, number) in enumerate(named.items(), 1):
-            sections[s].update(_secNameId=number, _secDescribeId=number, _difficulty=2 if event == late.QUARTZ else min(tier, 3))
-        if event == late.QUARTZ:
-            row.update({c: pc["event_dungeon"][late.QUARTZ_BANNER][c] for c in ("_banner1", "_banner2")})
+            sections[s].update(_secNameId=number, _secDescribeId=columns["_desc2"], _difficulty=2 if event == late.QUARTZ else min(tier, 3))
+        if event not in late.OWN_BANNER:
+            row.update(_banner1=late.BANNER, _banner2=late.BANNER)
     for r in events:
         r["_instanceId"] = INSTANCES.get(r["_instanceId"], r["_instanceId"])
     keyed = [pc["salvage_group"][i] for i in KEYED.values()]

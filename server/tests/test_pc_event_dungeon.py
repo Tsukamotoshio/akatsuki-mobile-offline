@@ -54,6 +54,14 @@ def test_floors_and_difficulties_line_up():
     assert len(numbers) == len(set(numbers)) and all(DF.SECTIONS[s] == pair for s, pair in P.SECTIONS.items())
 
 
+def test_only_banners_that_name_the_event_stay(one_event, monkeypatch):
+    pc = {**PC, "event_dungeon": {50: {**PC["event_dungeon"][50], "_banner1": 5067, "_banner2": 5068}}}
+    monkeypatch.setattr(L, "OWN_BANNER", {50})
+    assert P.new_rows(pc, FLOORS, MOBILE, boxes={6204})["event_dungeon"][0]["_banner2"] == 5068
+    monkeypatch.setattr(L, "OWN_BANNER", set())
+    assert P.new_rows(pc, FLOORS, MOBILE, boxes={6204})["event_dungeon"][0]["_banner2"] == L.BANNER
+
+
 def test_the_server_offers_the_same_difficulties():
     assert all(ED.SECTIONS[e["instance"]] == list(L.DUNGEONS[e["event"]]) for e in L.EVENTS) and ED.SECTIONS[249] == list(L.DUNGEONS[L.QUARTZ])
     listed = [s for sections in ED.SECTIONS.values() for s in sections]
@@ -87,6 +95,7 @@ def test_rows_of_an_event(one_event):
     event, texts, zh = rows["event_dungeon"][0], {r["_id"]: r["_text"] for r in rows["text_jp"]}, {r["_id"]: r["_text"] for r in rows["text_zh"]}
     assert event["_id"] == 2050 and event["_passLimit"] == "1,1,1,1" and zh[event["_name"]] == "中文名" and "藍" in zh[event["_desc2"]] and texts.keys() == zh.keys()
     assert [(zh[r["_secNameId"]], texts[r["_secNameId"]], r["_difficulty"]) for r in rows["dgn_section_info"]][2:] == [("中文名-究極", "閃光の矢-究極", 3), ("中文名-煉獄", "閃光の矢-煉獄", 3)]
+    assert {r["_secDescribeId"] for r in rows["dgn_section_info"]} == {event["_desc2"]} and event["_banner2"] == L.BANNER
     assert rows["dgn_instance_info"] == [{"_id": 149, "_instNameId": event["_name"], "_describeId": event["_name"]}]
     assert rows["dgn_break_box"] == [{"_id": 6204, "_skin": "obj041_01"}]
     used = {r for one in rows[P.LINEUP] for r, _ in one["enemies"]}

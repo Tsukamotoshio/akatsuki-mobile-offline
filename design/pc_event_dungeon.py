@@ -19,8 +19,10 @@ ORDER = [*range(2906, 3001), *range(2101, 2308)]
 FLOORS = [*((n, n + 1) for n in range(59009, 59015, 2)), (59015,), *((n, n + 1) for n in (*range(59016, 59064, 2), *range(59070, 59617, 2)))]
 PAIRS = dict(zip(ORDER, FLOORS, strict=True))
 DUNGEONS = {e["event"]: {s: PAIRS[s] for s in range(e["first"], e["first"] + e["tiers"])} for e in EVENTS}
+OWN_BANNER = {e["event"] for e in EVENTS if e.get("banner")}
 OWNER = {s: e for e in EVENTS for s in range(e["first"], e["first"] + e["tiers"])}
-QUARTZ, QUARTZ_BANNER = 116, 8                                               # クオーツの宝物庫：横幅的图手游没有，用ミラの宝物庫的
+QUARTZ = 116                                                                 # クオーツの宝物庫
+BANNER = 5101                                                                # 手游的「探索地」通用横幅。PC 的活动共用几个横幅号，图只剩最后一版，写着别的活动名
 DUNGEONS[QUARTZ] = {3801 + i: (32009 + i * 2, 32010 + i * 2) for i in range(7)}          # 地 水 火 風 時 空 幻
 QUARTZ_ROLES = range(110601, 110636)
 ROLE_BASE = 50_000_000
