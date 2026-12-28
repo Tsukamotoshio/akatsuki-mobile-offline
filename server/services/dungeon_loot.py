@@ -58,6 +58,11 @@ def _key_recs(s, iid, bp, equipped):
             if B.key_iid(k) == iid and r["slot"] not in equipped and (not bp or B.bag_of(r, equipped) == bp)]
 
 
+def start_items(configured, section):
+    """进这个难度时给的物品（rules 的 start）。"""
+    return _counts((configured.get("start") or {}).get(str(section)))
+
+
 def take_keys(s, needed, equipped=()):
     """扣钥匙：全部够才扣（只数、只扣条件指定的那个包），返回 (扣成没有, [背包变化])。不够时 s 不动。"""
     if any(sum(r["a"] for r in _key_recs(s, iid, bp, equipped)) < n for iid, bp, n in needed):
@@ -120,11 +125,11 @@ def break_box(configured, rewards, difficulty):
     return roll_group(rewards, group, difficulty), group["by_difficulty"][min(max(int(difficulty), 1), 3) - 1]
 
 
-def chest(configured, rewards, floor, uid, salvage, salvage_row, difficulty):
-    """宝箱里的东西 {"currency": {种类: 数}, "items": {物品: 数}}（不含 BC 水位那份）。没配也分不出档的是空的。"""
+def chest(configured, rewards, floor, uid, salvage, salvage_row, difficulty, rng):
+    """宝箱里的东西 {"currency": {种类: 数}, "items": {物品: 数}}（不含 BC 水位那份）。货币的数写成几个的，抽一个。没配也分不出档的是空的。"""
     entry = (configured.get("chests") or {}).get("%s/%s" % (floor, uid)) or (configured.get("salvage") or {}).get(str(salvage))
     if entry:
-        return {"currency": _counts(entry.get("currency")), "items": _counts(entry.get("items"))}
+        return {"currency": {int(k): rng.choice(v) if isinstance(v, list) else int(v) for k, v in (entry.get("currency") or {}).items()}, "items": _counts(entry.get("items"))}
     out = {"currency": {}, "items": {}}
     for group in (configured.get("pools") or {}).get(tier(configured, salvage_row)) or ():
         _add(out, roll_group(rewards, group, difficulty))

@@ -146,6 +146,9 @@ def check_dungeon_battles(d):
             continue                                                               # 从 PC 版移来的，没装
         if d.row("mob_group", int(group)) is None:
             problem("地城战斗配的敌人组不在 mob_group 里", group)
+        few, *many = entry.get("count") or (1, 1)
+        if len(many) != 1 or not 0 <= few <= many[0]:
+            problem("地城战斗掉落的 count 要写 [最少, 最多]", (group, entry["count"]))
         for item in entry.get("drops") or ():
             if d.row("item", item) is None:
                 problem("地城战斗的掉落不在 item 表里", (group, item))
@@ -175,13 +178,20 @@ def check_dungeon_chests(d):
             for gid in group["by_difficulty"]:
                 if d.row(group["table"], gid) is None:
                     problem("宝箱奖励组不在表里", (name, group["table"], gid))
+    for salvage, entry in (configured.get("salvage") or {}).items():
+        if any(n == [] for n in (entry.get("currency") or {}).values()):
+            problem("宝箱的货币写了一组数，但是空的", salvage)
+    absent = {sec for instance in ED.PORTED for sec in ED.SECTIONS.get(instance, ()) if d.row("dgn_section_info", sec) is None}         # 从 PC 版移来的，没装
     for sec, entry in (configured.get("anchors") or {}).items():
-        if entry.get("count") == 0:
+        if entry.get("count") == 0 or int(sec) in absent:
             continue
         if d.row("salvage_group", int(entry["salvage"])) is None:
             problem("锚点配的宝箱不在 salvage_group 里", (sec, entry))
         if "count" in entry and int(entry["count"]) < 1:
             problem("锚点配的 count 要 ≥ 0（不写 = 每个锚点都刷）", (sec, entry))
+    for sec, items in (configured.get("start") or {}).items():
+        if any(d.row("item", int(i)) is None for i in items):
+            problem("进副本时给的物品不在 item 表里", (sec, items))
     import random
     for sec, chain in floors["sections"].items():
         for floor in chain["pool"]:
@@ -216,7 +226,7 @@ def check_dungeon_result(d):
         if not str(t).isdigit():
             problem("首次 S 的货币种类不是整数", t)
     for section, items in (configured.get("clear") or {}).items():
-        for item, (lo, hi) in items.items():
+        for item, (lo, hi) in (pair for one in (items if isinstance(items, list) else [items]) for pair in one.items()):
             if d.row("item", int(item)) is None or not 0 < lo <= hi:
                 problem("通关给的物品不在 item 表里，或者数量不对", (section, item))
     gifts = 0

@@ -105,8 +105,9 @@ def gift_ids(result_row):
 
 
 def clear_items(configured, section, rng):
-    """通关给的物品 {物品: 数}（rules 的 clear，数量在最少和最多之间）。"""
-    return {int(i): rng.randint(lo, hi) for i, (lo, hi) in ((configured.get("clear") or {}).get(str(section)) or {}).items()}
+    """通关给的物品 {物品: 数}（rules 的 clear，数量在最少和最多之间；写成几份的抽一份）。"""
+    items = (configured.get("clear") or {}).get(str(section)) or {}
+    return {int(i): rng.randint(lo, hi) for i, (lo, hi) in (rng.choice(items) if isinstance(items, list) else items).items()}
 
 
 def gift_json(got):

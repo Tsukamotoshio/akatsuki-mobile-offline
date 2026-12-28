@@ -35,16 +35,17 @@ import json
 import os
 import sys
 import zipfile
+from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOBILE = os.path.dirname(HERE)
 sys.path.insert(0, MOBILE)
-from design import pc_dungeon  # noqa: E402
+from design import pc_dungeon, pc_floors  # noqa: E402
 OUT = os.path.join(MOBILE, "data", "dungeon_floors.json")
 PLAYER = 5
 BUNDLE = "assets/data/data_dungeon_floor_txt_1_*.unity3d"
 ADDED = os.path.join(MOBILE, "data", "overlay", pc_dungeon.FLOOR_KEY)
-MOB, GATE, EXIT = 1, 3, 4
+MOB, GATE, EXIT, ANCHOR = 1, 3, 4, 7
 PLACEHOLDER_HP = 10
 
 # 副本 → (普通层, 头目层)
@@ -113,7 +114,7 @@ def interacts(floor):
 
 
 def cut_off(floor):
-    """从出生点走不到的敌人和出口 [uid]。门都算能过；走到旁边一格就算到。"""
+    """从出生点走不到的敌人、出口和锚点 [uid]。门都算能过；走到旁边一格就算到。"""
     things = [((c["x"], c["y"]), c["interact"]) for r in floor["rooms"] for c in r["cells"] if c["interact"]]
     walk = {(c["x"], c["y"]) for r in floor["rooms"] for c in r["cells"] if c["walk"]} | {at for at, it in things if it["kind"] == GATE}
     around = lambda x, y: ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1))
@@ -123,7 +124,19 @@ def cut_off(floor):
         new = {at for at in around(*todo.pop()) if at in walk} - seen
         seen |= new
         todo += new
-    return [it["uid"] for at, it in things if it["kind"] in (MOB, EXIT) and not seen & {at, *around(*at)}]
+    return [it["uid"] for at, it in things if it["kind"] in (MOB, EXIT, ANCHOR) and not seen & {at, *around(*at)}]
+
+
+def grids(floors):
+    """{房间的模型: 能走的格子（房间自己的坐标）}：手游的楼层里最常见的那种。有的楼层（10000）坐标是另一套，不算。"""
+    seen = {}
+    for room in (r for floor in floors for r in floor["rooms"]):
+        size = 16 if room["node"] < pc_floors.ROOMS else 4
+        local = {pc_floors.place(room["node"], x, y, room["rotate"]): (x, y) for x in range(size) for y in range(size)}
+        walk = {(c["x"], c["y"]) for c in room["cells"] if c["walk"]}
+        if walk <= set(local):
+            seen.setdefault(room["model"], Counter())[frozenset(map(local.get, walk))] += 1
+    return {model: found.most_common(1)[0][0] for model, found in seen.items()}
 
 
 def pick_role(skin, roles, models):

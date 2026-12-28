@@ -305,14 +305,14 @@ class FakeRewards:
 
 def test_chest_contents_come_from_the_data_then_the_tier_pools():
     plain, gold, keyed = {"_skin": "obj005_01"}, {"_skin": "obj007_01"}, {"_skin": "obj006_01", "_prepareTrigger": 57009}
-    assert DL.chest(CHESTS, FakeRewards(), "20001_00000", 10200125, 101, plain, 1) == {"currency": {}, "items": {30002: 2}}
-    assert DL.chest(CHESTS, FakeRewards(), "20002_00000", 10200112, 102, plain, 1) == {"currency": {}, "items": {30002: 1, 30005: 1}}
-    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, plain, 2) == {"currency": {32: 5}, "items": {}}              # 普通档，难度 2
-    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, gold, 1) == {"currency": {32: 6}, "items": {29057: 1}}      # 高档
-    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, keyed, 1) == {"currency": {}, "items": {29058: 2}}          # 钥匙档不看模型
-    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, {"_skin": "obj999_01"}, 1) == {"currency": {}, "items": {}}  # 没配的模型
-    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, plain, 0)["currency"] == {32: 4}                          # 难度夹在 1–3
-    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, plain, 4)["currency"] == {32: 6}
+    assert DL.chest(CHESTS, FakeRewards(), "20001_00000", 10200125, 101, plain, 1, random.Random(0)) == {"currency": {}, "items": {30002: 2}}
+    assert DL.chest(CHESTS, FakeRewards(), "20002_00000", 10200112, 102, plain, 1, random.Random(0)) == {"currency": {}, "items": {30002: 1, 30005: 1}}
+    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, plain, 2, random.Random(0)) == {"currency": {32: 5}, "items": {}}              # 普通档，难度 2
+    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, gold, 1, random.Random(0)) == {"currency": {32: 6}, "items": {29057: 1}}      # 高档
+    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, keyed, 1, random.Random(0)) == {"currency": {}, "items": {29058: 2}}          # 钥匙档不看模型
+    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, {"_skin": "obj999_01"}, 1, random.Random(0)) == {"currency": {}, "items": {}}  # 没配的模型
+    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, plain, 0, random.Random(0))["currency"] == {32: 4}                          # 难度夹在 1–3
+    assert DL.chest(CHESTS, FakeRewards(), "x", 1, 999, plain, 4, random.Random(0))["currency"] == {32: 6}
 
 
 def test_bc_water_rises_until_a_hit_and_the_nineteenth_is_certain():
@@ -422,6 +422,16 @@ def test_entering_puts_anchor_chests_in_the_floor_info_and_they_open(monkeypatch
     assert {"21": "10700114", "22": "1012", "23": "2", "24": "10700114"} in dynamic and len(dynamic) == 2
     salvage, opened, *_ = call(s, 2, (10700114, 2, 0, 0))
     assert salvage.s32 == ((515,), (10700114,)) and opened.s32 == ((258,), (10700114, 2, 1, 1))
+
+
+def test_the_keys_of_a_run_are_given_once_per_run_and_taken_back(monkeypatch):
+    monkeypatch.setattr(DL, "rules", lambda path=None: {**CHESTS, "start": {"101": {"112": 3}}})
+    s = dict(state(), items={}, item_slot_next=1)
+    keys = lambda: sum(rec["a"] for key, rec in s["items"].items() if key.split("@")[0] == "112")
+    for _ in range(2):                                                                         # 没离开又进一次：上一局的先收回
+        assert C_BACKPACK in [r.index for r in call(s, 0, (101, 101))] and keys() == 3
+    call(s, 5)
+    assert keys() == 0
 
 
 def test_next_floor_replaces_the_anchor_chests(monkeypatch):

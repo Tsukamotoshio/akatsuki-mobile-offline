@@ -83,6 +83,17 @@ def test_what_the_mobile_game_cannot_do_is_refused(it):
         convert(room(0, 0, cell(0, 0, **it)), turns=(0,))
 
 
-def test_a_room_that_differs_on_mobile_is_refused():
+def test_a_room_the_mobile_game_has_keeps_its_own_ground():
+    anchor = {"Kind": 13, "ModelName": "obj006_01"}
+    cells = [cell(0, 0), cell(1, 0, **{**DOOR, "IsNativeToken": True}), cell(2, 0, Uid=113000001, **anchor), cell(3, 0, Uid=113000002, **anchor), cell(4, 0, **ENEMY)]
+    floor = convert(room(0, 0, *cells), grids={"stre_701": {(3, 0), (5, 0)}})
+    walk = {(c["x"] - 4, c["y"] - 4): (c["walk"], bool(c["interact"])) for c in floor["rooms"][0]["cells"]}
+    assert walk == {(1, 0): (True, True), (3, 0): (True, True), (4, 0): (False, True), (5, 0): (True, False)}             # (2, 0) 的锚点走不到，不要；门照 PC 的
+    assert floor["items"] == ["obj005_01", "obj006_01", "obj018_01"]
     with pytest.raises(P.Unsupported):
-        convert(room(0, 0, cell(0, 0), art="illu_109"))
+        convert(room(0, 0, cell(0, 0, Kind=9, Uid=109000001)), grids={"stre_701": {(1, 0)}})
+
+
+def test_the_ground_of_a_room_is_the_one_most_mobile_floors_use():
+    floors = [convert(room(node, turn, *(cell(x, 0) for x in xs))) for node, turn, xs in ((0, 0, (1, 2)), (5, 90, (1, 2)), (3, 180, (1,)), (17, 90, (0,)))]
+    assert DF.grids(floors[:3]) == {"stre_701": {(1, 0), (2, 0)}} and DF.grids(floors[3:]) == {"stre_701": {(0, 0)}}

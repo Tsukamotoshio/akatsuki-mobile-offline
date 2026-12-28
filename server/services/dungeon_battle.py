@@ -2,7 +2,7 @@
 
 编成按数据定，不写在代码里：
   - rules/dungeon_battles.json（入库，按攻略 wiki 配）：{"groups": {mob_group: {"enemies": [[角色, 只数], …], "lv": 等级, "drops": [物品, …]}}}；
-    drops（可以没有）：打倒一个敌人掉其中一件，机会一样（drops()）；
+    drops（可以没有）：打倒一个敌人掉其中一件，机会一样（drops()）；写了 count [最少, 最多] 的不看打倒几个，一战掉这么多件；
   - 没配的组用 data/dungeon_floors.json 的 groups（design/dungeon_floors.py 生成：同战斗模型 HP 最低的角色 × 1，Lv1，自定的占位）。
 输出是一场战斗的 spec（services/battle_flow.begin）：
   {"roles", "uids"（第一只用地图上那只怪的 uid，其余加后缀）, "group", "lv",
@@ -40,8 +40,9 @@ def lineup(group, configured, placeholders):
 
 def drops(booked, configured, rng):
     """打赢这一场掉的物品 {物品: 数}。booked：开战的 spec（whole 合起来的）。"""
-    out, pool = {}, (configured.get(str(booked["group"])) or {}).get("drops")
-    for _ in booked["roles"] if pool else ():
+    entry, out = configured.get(str(booked["group"])) or {}, {}
+    pool, count = entry.get("drops"), entry.get("count")
+    for _ in range((rng.randint(*count) if count else len(booked["roles"])) if pool else 0):
         item = rng.choice(pool)
         out[item] = out.get(item, 0) + 1
     return out

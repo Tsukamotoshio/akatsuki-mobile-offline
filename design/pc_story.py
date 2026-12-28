@@ -253,10 +253,12 @@ def build(a):
     rows = new_rows(pc, mobile, schema, story)
     for name, new in pc_events.new_rows(pc, mobile, {i: story[i] for i in moved.values()}).items():
         rows[name] = rows.get(name, []) + [convert(r, schema[name]) for r in new]
-    floors, new = pc_dungeon.build(*pc_dungeon.read(a.pc, {f for pair in pc_dungeon.PLACES.values() for f in pair}), pc)
+    original = dungeon_floors.obb_bundle(a.obb)
+    grids = dungeon_floors.grids(map(dungeon_floors.parse, dungeon_floors.read_bundle(original).values()))
+    floors, new = pc_dungeon.build(*pc_dungeon.read(a.pc, {f for pair in pc_dungeon.PLACES.values() for f in pair}), pc, grids)
     blocked = {name: uids for name, text in floors.items() if (uids := dungeon_floors.cut_off(dungeon_floors.parse(text)))}
     if blocked:
-        raise SystemExit("这些楼层有走不到的敌人或出口：%s" % blocked)
+        raise SystemExit("这些楼层有走不到的敌人、出口或锚点：%s" % blocked)
     for name, more in new.items():
         rows[name] = rows.get(name, []) + [convert(r, schema[name]) for r in more]
     lost = missing(pc, mobile, story, rows)
@@ -287,7 +289,7 @@ def build(a):
     with open(os.path.join(a.out, "server", "avg_link.json"), "w", encoding="utf-8") as f:
         json.dump([played[i] for i in sorted(played)], f, separators=(",", ":"))
 
-    floor_bundle(dungeon_floors.obb_bundle(a.obb), os.path.join(a.out, pc_dungeon.FLOOR_KEY), floors)
+    floor_bundle(original, os.path.join(a.out, pc_dungeon.FLOOR_KEY), floors)
 
     entries = {AVG_KEY: ["%s%d/%d.asset" % (AVG_DIR, i, i) for i in story], pc_dungeon.FLOOR_KEY: ["%s%s.txt" % (pc_dungeon.FLOOR_DIR, name) for name in sorted(floors)]}
     roles = {**mobile["avg_role_jp"], **{r["_id"]: r for r in rows["avg_role_jp"]}}

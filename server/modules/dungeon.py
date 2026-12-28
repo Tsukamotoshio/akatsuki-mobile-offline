@@ -165,6 +165,9 @@ def register(router, rng=None):
         log.info("进本：副本 %s / %s，楼层 %s，锚点宝箱 %s", run["instance"], run["section"], run["floors"], [it[2] for it in run["dynamic"]])
         ctx.send(C_DUNGEON, s32=[[DG.REPLY_ENTER], [run["instance"], 0, 0]],
                  strs=[[DG.floor_json(data, run), DG.team_json(ctx.design, run, fighters(ctx, run))]])
+        items = DL.start_items(DL.rules(), run["section"])
+        if items:
+            give(ctx, {"items": items}, in_dungeon=True)
 
     @router.route(S_DUNGEON, M.up["RECONNECT"])
     def reconnect(ctx, rpc):
@@ -319,7 +322,7 @@ def register(router, rng=None):
         if not ok:
             log.info("开宝箱 %s：钥匙不够（要 %s）", uid, needed)
             return False
-        got = DL.chest(DL.rules(), rewards, floor, uid, salvage, salvage_row, difficulty)
+        got = DL.chest(DL.rules(), rewards, floor, uid, salvage, salvage_row, difficulty, rng)
         bc = DL.bc_roll(work, rng)
         if bc:
             got["currency"][CUR.BC] = got["currency"].get(CUR.BC, 0) + bc
