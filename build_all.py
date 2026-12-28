@@ -142,7 +142,7 @@ class Build:
             print("没给 --apk：不改包")
             return
         out = os.path.join(WORK, "brcmjp-local-%s%s.apk" % (self.lang, "-host" if self.a.host else ""))
-        where = ["--host", self.a.host] if self.a.host else ["--embed", self.a.cache, "--obb", self.a.obb]
+        where = ["--host", self.a.host] if self.a.host else ["--embed", self.a.cache, "--obb", self.a.obb, *(["--update", self.a.update] if self.a.update else [])]
         self.run("patch_apk.py", self.a.apk, "-o", out, *where, "--lang", self.lang, *(["--java", self.a.java] if self.a.java else []))
         print("改好的 APK：%s" % out)
 
@@ -180,7 +180,7 @@ def tw_text(obb, out):
 
 def missing(a):
     """要的文件和目录缺了哪些。"""
-    out = [flag for flag, path in (("--obb", a.obb), ("--apk", a.apk), ("--tw-obb", a.tw_obb)) if path and not os.path.isfile(path)]
+    out = [flag for flag, path in (("--obb", a.obb), ("--apk", a.apk), ("--tw-obb", a.tw_obb), ("--update", a.update)) if path and not os.path.isfile(path)]
     if a.pc and not all(os.path.isdir(os.path.join(a.pc, part)) for part in ("design", "data", "ngui", "audio")):
         out.append("--pc 里的 design、data、ngui、audio")
     for part in ("design", "holder", ATLASES):
@@ -201,12 +201,15 @@ def main():
     ap.add_argument("--tw-obb", help="台服 main.201.com.userjoy.brcm.obb；给了做繁中版")
     ap.add_argument("--pc", help="PC 版 1.9.6 的 AssetBundles 目录；给了就加上手游没有的主线结局、后期活动和探索地")
     ap.add_argument("--host", help="服务器在电脑上时：客户端看到的电脑地址（MuMu、官方模拟器都是 10.0.2.2）；不给就把服务器装进 APK")
+    ap.add_argument("--update", help="自动更新的配置（make_update.py key 生成的 update.json）；不给就不查更新")
     ap.add_argument("--java", help="java 可执行文件（默认用 PATH 里的）")
     ap.add_argument("--from", dest="start", choices=STEPS, default=STEPS[0])
     ap.add_argument("--no-fetch", action="store_true", help="卡池横幅不下载，用已有的")
     ap.add_argument("--list", action="store_true", help="列出步骤")
     a = ap.parse_args()
-    for name in ("cache", "obb", "apk", "tw_obb", "pc"):
+    if a.update and a.host:
+        ap.error("--update 只用于把服务器装进应用的安装包，不能和 --host 一起用")
+    for name in ("cache", "obb", "apk", "tw_obb", "pc", "update"):
         if getattr(a, name):
             setattr(a, name, os.path.abspath(getattr(a, name)))
     if lost := missing(a):
