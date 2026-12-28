@@ -260,6 +260,7 @@ def test_a_sealed_gate_opens_when_the_floor_is_swept(monkeypatch):
         return [args for (cmd, *_), args in sent if cmd == 258]
     assert beat(1) == [] and not s["dungeon_run"].get("opened")
     assert beat(2) == [[3, 3, 0, 1]] and s["dungeon_run"]["opened"] == ["0:3"]                 # 重连时按 opened 还原
+    assert DG.interaction(data, s["dungeon_run"], 3, DG.GATE) == "open"                           # 推送漏了，点一下也能开
 
 
 def test_routes_mob_battle_next_floor_and_leaving():

@@ -222,9 +222,11 @@ def interaction(data, run, uid, kind):
     how = INTERACTIONS.get(kind, "ignore")
     if how == "next" and run["floor"] >= len(run["floors"]) - 1:
         return "clear"
-    if how in ONCE and opened_key(run, uid) in (run.get("opened") or ()):
+    opened = opened_key(run, uid) in (run.get("opened") or ())
+    if how in ONCE and opened:
         return "broken" if how == "break" else "ignore"
-    return "ignore" if how == "open" and uid in sealed(data, run) else how
+    # 开了的封门再点，照样回打开：开门的推送到的时候，客户端可能还没切回地城
+    return "ignore" if how == "open" and uid in sealed(data, run) and not opened else how
 
 
 def here(data, run):
