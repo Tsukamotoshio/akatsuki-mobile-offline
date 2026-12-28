@@ -110,8 +110,8 @@ def test_updated_bundles_replace_the_old_ones_in_the_apk(tmp_path, monkeypatch):
         assert z.read("assets/dpdncs/Mesh_1_1500000000.unity3d") == b"mesh 1" and z.read("assets/dpdncs/Mesh_1_1600000002.unity3d") == b"mesh 2"
     with pytest.raises(SystemExit, match="art/new"):
         embed.stamped("art/new.unity3d", {})
-    with pytest.raises(SystemExit, match="art/new_5"):
-        embed.stamped("art/new_4.unity3d", {"art/new.unity3d": 5})
+    with pytest.raises(SystemExit, match="art/new_1700000005"):
+        embed.stamped("art/new_1700000004.unity3d", {"art/new.unity3d": 1700000005})
     handler = local_server.Patch.__new__(local_server.Patch)
     handler.cfg = types.SimpleNamespace(roots=[local_server.Archive(apk, app_boot.FILES), local_server.Archive(apk, "assets/")])
     assert handler._read("art/b_1700000000.unity3d") == b"ours"
