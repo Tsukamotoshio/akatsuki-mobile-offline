@@ -33,7 +33,7 @@ AVG_KEY, AVG_DIR = "data/data_avg_data_pc.unity3d", "data/avg/data/"
 # 手游表 ← PC 表：新行放在哪张表里（客户端把 _JAPAN 盖在基础表上读）
 TABLES = {"quest_JAPAN": "quest", "trigger_JAPAN": "trigger", "avg_replay": "avg_replay", "background": "background", "bgm": "bgm", "sprite": "sprite",
           "text_jp": "text", "text_zh": "text", "training_event_JAPAN": None, "giftbox": "giftbox", "avg_role_jp": "avg_role", "avg_role_zh": "avg_role",
-          **{t: t for t in pc_dungeon.TABLES}, "dgn_break_box": "dgn_break_box"}
+          **{t: t for t in pc_dungeon.TABLES}}
 
 
 def convert(row, fields, **change):

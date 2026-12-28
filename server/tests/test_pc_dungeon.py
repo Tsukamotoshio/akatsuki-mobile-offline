@@ -27,7 +27,7 @@ def floor(mob):
 
 SOURCE = {"%d_%05d" % (number, n): floor(mob + n) for pc, mobs in MOBS.items() for (normal, boss), mob in zip(P.DUNGEONS[pc].values(), mobs) for number, n in ((normal, 1), (boss, 0))}
 SOURCE["36001_00002"], SOURCE["36001_00003"] = floor(3603), floor(3601).replace('"Kind": 1', '"Kind": 10')                  # 触发器：不收的变体
-PC = {"event_dungeon": {i: {"_id": i, "_instanceId": n} for i, n in INSTANCES.items()}, "dgn_instance_info": {i: {"_id": i} for i in range(100, 140)}, "dgn_break_box": {7001: {"_skin": "x"}},
+PC = {"event_dungeon": {i: {"_id": i, "_instanceId": n} for i, n in INSTANCES.items()}, "dgn_instance_info": {i: {"_id": i} for i in range(100, 140)}, "dgn_break_box": {7001: {"_id": 7001, "_skin": "x"}, 5298: {"_id": 5298, "_skin": "x"}},
       "dgn_section_info": {s: {"_id": s, "_secType": 1, "_resultId": s, "_ap_ticket": 40, "_suggestPower": "3900"} for s in P.PLACES}, "dgn_result": {s: {"_id": s, "_giftString": "17002" if s == 2001 else ""} for s in P.PLACES},
       "giftbox": {i: {"_id": i} for i in (16001, 17002, *range(900001, 900600))},
       "mob_group": {g: {"_id": g, "_skin": "oc000_%d" % g, "_mobClass": 0} for g in (*range(3200, 3800), *range(70001, 70600))},
@@ -50,7 +50,7 @@ def test_rows_keep_the_pc_values_but_for_the_columns_that_differ():
     rows = build()[1]
     assert [(r["_id"], r["_instanceId"]) for r in rows["event_dungeon"]] == [(2000 + i, 901 if i == 1 else INSTANCES[i]) for i in P.DUNGEONS]
     assert [r["_id"] for r in rows["dgn_instance_info"]] == [901 if i == 1 else INSTANCES[i] for i in P.DUNGEONS]
-    assert {16001, 17002, 900001, 900014} <= {r["_id"] for r in rows["giftbox"]}
+    assert [r["_id"] for r in rows["dgn_break_box"]] == [7001] and {16001, 17002, 900001, 900014} <= {r["_id"] for r in rows["giftbox"]}
     assert {(r["_ap_ticket"], r["_secType"], r["_campingScenes"]) for r in rows["dgn_section_info"]} == {(40, 0, "21")}
     assert [r["_id"] for r in rows["dgn_result"]] == sorted(P.PLACES)
     assert [r["_id"] for r in rows["salvage_group"]] == [22001, 22002, 22003, 22004] and [r["_id"] for r in rows["trigger_JAPAN"]] == [56301]

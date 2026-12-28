@@ -171,6 +171,9 @@ def check_dungeon_battles(d):
 
 def check_dungeon_chests(d):
     configured, floors = DL.rules(), DG.floors()
+    for name, floor in floors["floors"].items():
+        if lost := {it[2] for it in floor["interacts"] if it[1] == 6 and d.row("dgn_break_box", it[2]) is None}:
+            problem("破坏箱不在 dgn_break_box 表里，客户端不会显示", (name, sorted(lost)))
     for box, gift in (floors.get("boxes") or {}).items():
         if d.row("giftbox", gift) is None:
             problem("破坏箱的礼盒不在 giftbox 表里", (box, gift))

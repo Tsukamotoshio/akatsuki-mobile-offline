@@ -35,7 +35,7 @@ KEYED = {3204: 22001, 3201: 22002, 3202: 22003, 3203: 22004}                 # é
 PLACES = {section: pair for sections in DUNGEONS.values() for section, pair in sections.items()}
 SECTIONS = {section: (section * 10 + 1, section * 10 + 2) for section in PLACES}
 FIXED = {"_secType": 0, "_dgnType": 0, "_campingScenes": "21", "_wipe_out_tickets": [0, 0]}
-TABLES = ("event_dungeon", "dgn_instance_info", "dgn_section_info", "dgn_result", "mob_group", "salvage_group", "trigger", "giftbox")
+TABLES = ("event_dungeon", "dgn_instance_info", "dgn_section_info", "dgn_result", "mob_group", "salvage_group", "trigger", "giftbox", "dgn_break_box")
 
 
 def group(section, old):
@@ -92,6 +92,7 @@ def new_rows(pc, floors):
     return {"event_dungeon": [{**r, "_id": EVENT + r["_id"], "_instanceId": INSTANCES.get(r["_instanceId"], r["_instanceId"])} for r in events],
             "dgn_instance_info": [{**pc["dgn_instance_info"][i], "_id": INSTANCES.get(i, i)} for i in (r["_instanceId"] for r in events)],
             "dgn_section_info": [{**r, **FIXED} for r in sections],
+            "dgn_break_box": [r for i, r in sorted(pc["dgn_break_box"].items()) if box_gift(i)],
             "dgn_result": results, "giftbox": [pc["giftbox"][i] for i in sorted(gifts)],
             "mob_group": [{**pc["mob_group"][g], "_id": group(section, g)} for section, groups in floors.items() for g in sorted(groups)],
             "salvage_group": chests, "trigger_JAPAN": [pc["trigger"][i] for i in sorted({r["_prepareTrigger"] for r in chests})]}
