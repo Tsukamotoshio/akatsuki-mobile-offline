@@ -130,9 +130,13 @@ def break_box(configured, rewards, difficulty, gift=None):
 
 
 def chest(configured, rewards, floor, uid, salvage, salvage_row, difficulty, rng):
-    """宝箱里的东西 {"currency": {种类: 数}, "items": {物品: 数}}（不含 BC 水位那份）。货币的数写成几个的，抽一个。没配也分不出档的是空的。"""
+    """宝箱里的东西 {"currency": {种类: 数}, "items": {物品: 数}}（不含 BC 水位那份）。货币的数写成几个的，抽一个；pick 是几份里抽一份，one 是几件物品里抽一件。没配也分不出档的是空的。"""
     entry = (configured.get("chests") or {}).get("%s/%s" % (floor, uid)) or (configured.get("salvage") or {}).get(str(salvage))
+    if entry and "pick" in entry:
+        entry = rng.choice(entry["pick"])
     if entry:
+        if "one" in entry:
+            return {"currency": {}, "items": {int(rng.choice(entry["one"])): 1}}
         return {"currency": {int(k): rng.choice(v) if isinstance(v, list) else int(v) for k, v in (entry.get("currency") or {}).items()}, "items": _counts(entry.get("items"))}
     out = {"currency": {}, "items": {}}
     for group in (configured.get("pools") or {}).get(tier(configured, salvage_row)) or ():

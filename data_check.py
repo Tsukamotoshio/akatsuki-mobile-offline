@@ -188,8 +188,10 @@ def check_dungeon_chests(d):
                 if d.row(group["table"], gid) is None:
                     problem("宝箱奖励组不在表里", (name, group["table"], gid))
     for salvage, entry in (configured.get("salvage") or {}).items():
-        if any(n == [] for n in (entry.get("currency") or {}).values()):
+        if any(n == [] for one in entry.get("pick") or [entry] for n in (one.get("currency") or {}).values()):
             problem("宝箱的货币写了一组数，但是空的", salvage)
+        if lost := [i for one in entry.get("pick") or [entry] if "one" in one for i in one["one"] or [None] if d.row("item", i) is None]:
+            problem("宝箱里抽的物品不在 item 表里", (salvage, lost))
     absent = {sec for instance in ED.PORTED for sec in ED.SECTIONS.get(instance, ()) if d.row("dgn_section_info", sec) is None}         # 从 PC 版移来的，没装
     for sec, entry in (configured.get("anchors") or {}).items():
         if entry.get("count") == 0 or int(sec) in absent:

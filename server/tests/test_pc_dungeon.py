@@ -27,15 +27,27 @@ def floor(mob):
 
 SOURCE = {"%d_%05d" % (number, n): floor(mob + n) for pc, mobs in MOBS.items() for (normal, boss), mob in zip(P.DUNGEONS[pc].values(), mobs) for number, n in ((normal, 1), (boss, 0))}
 SOURCE["36001_00002"], SOURCE["36001_00003"] = floor(3603), floor(3601).replace('"Kind": 1', '"Kind": 10')                  # 触发器：不收的变体
-PC = {"event_dungeon": {i: {"_id": i, "_instanceId": n} for i, n in INSTANCES.items()}, "dgn_instance_info": {i: {"_id": i} for i in range(100, 140)}, "dgn_break_box": {7001: {"_id": 7001, "_skin": "x"}, 5298: {"_id": 5298, "_skin": "x"}},
+MOBILE = {t: {} for t in ("giftbox", "item", "text", "text_zh")}
+PC = {"role": {}, "event_dungeon": {i: {"_id": i, "_instanceId": n} for i, n in INSTANCES.items()}, "dgn_instance_info": {i: {"_id": i} for i in range(100, 140)}, "dgn_break_box": {7001: {"_id": 7001, "_skin": "x"}, 5298: {"_id": 5298, "_skin": "x"}},
       "dgn_section_info": {s: {"_id": s, "_secType": 1, "_resultId": s, "_ap_ticket": 40, "_suggestPower": "3900"} for s in P.PLACES}, "dgn_result": {s: {"_id": s, "_giftString": "17002" if s == 2001 else ""} for s in P.PLACES},
       "giftbox": {i: {"_id": i} for i in (16001, 17002, *range(900001, 900600))},
       "mob_group": {g: {"_id": g, "_skin": "oc000_%d" % g, "_mobClass": 0} for g in (*range(3200, 3800), *range(70001, 70600))},
       "salvage_group": {i: {"_id": i, "_skin": "obj005_01", "_prepareTrigger": 56301} for i in range(22001, 22009)}, "trigger": {56301: {"_id": 56301}}}
 
 
+@pytest.fixture(autouse=True)
+def without_the_late_events(monkeypatch):
+    """后期活动在 test_pc_event_dungeon.py 里测。"""
+    old = {pc: P.DUNGEONS[pc] for pc in MOBS}
+    monkeypatch.setattr(P, "DUNGEONS", dict(sorted(old.items(), key=lambda kv: list(P.DUNGEONS).index(kv[0]))))
+    monkeypatch.setattr(P, "PLACES", {s: pair for sections in P.DUNGEONS.values() for s, pair in sections.items()})
+    monkeypatch.setattr(P, "SECTIONS", {s: P.SECTIONS[s] for s in P.PLACES})
+    for name, empty in (("DUNGEONS", {}), ("EVENTS", []), ("QUARTZ_ROLES", ())):
+        monkeypatch.setattr(P.late, name, empty)
+
+
 def build():
-    return P.build(SOURCE, {"stre_701": {"TileDatas": {}}}, PC)
+    return P.build(SOURCE, {"stre_701": {"TileDatas": {}}}, PC, MOBILE)
 
 
 def test_every_difficulty_gets_its_own_floors_and_enemies():
@@ -58,20 +70,20 @@ def test_rows_keep_the_pc_values_but_for_the_columns_that_differ():
 
 def test_a_floor_without_any_usable_variant_stops_the_build():
     with pytest.raises(SystemExit, match="36041"):
-        P.build({**SOURCE, "36007_00001": SOURCE["36001_00003"]}, {"stre_701": {"TileDatas": {}}}, PC)
+        P.build({**SOURCE, "36007_00001": SOURCE["36001_00003"]}, {"stre_701": {"TileDatas": {}}}, PC, MOBILE)
 
 
 def test_numbers_do_not_meet_the_mobile_ones():
-    own = {n for section, pair in DF.SECTIONS.items() if section not in P.SECTIONS for n in pair}
+    own = {n for section, pair in DF.SECTIONS.items() if section not in P.SECTIONS and section not in P.late.OWNER for n in pair}
     assert not own & {n for pair in P.SECTIONS.values() for n in pair} and all(DF.SECTIONS[s] == pair for s, pair in P.SECTIONS.items())
 
 
 def test_the_server_offers_the_same_difficulties_and_knows_every_enemy_group():
-    assert {i: ED.SECTIONS[i] for i in ED.SECTIONS if i in ED.PORTED} == {P.INSTANCES.get(INSTANCES[pc], INSTANCES[pc]): list(sections) for pc, sections in P.DUNGEONS.items()}
+    assert {i: ED.SECTIONS[i] for i in ED.SECTIONS if i in ED.PORTED and ED.SECTIONS[i][0] in P.PLACES} == {P.INSTANCES.get(INSTANCES[pc], INSTANCES[pc]): list(sections) for pc, sections in P.DUNGEONS.items()}
     used = {3601: range(3601, 3608), 3602: range(3608, 3615), 3603: range(3615, 3622), 3604: (3622, 3623),                     # PC 楼层上的
             3201: (*range(3201, 3208), 3222), 3202: (3208, 3209, *range(3211, 3215), 3223), 3203: (*range(3215, 3222), 3224), 3204: (3225, 3226, 3227),
             **{base + t: range(base + t * 5, base + t * 5 + 4) for base in (3651, 3701, 3751) for t in range(3)}}
-    assert {P.group(s, g) for s, groups in used.items() for g in groups} == {int(g) for g in DB.rules() if int(g) > P.group(1, 0)}
+    assert {P.group(s, g) for s, groups in used.items() for g in groups} == {int(g) for g in DB.rules() if int(g) // 100000 in P.PLACES}
 
 
 def test_only_the_treasury_has_chests_and_they_need_the_keys_it_gives():

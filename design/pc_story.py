@@ -21,7 +21,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from design import avg_link, dungeon_floors, export, pack, pc_dungeon, pc_events, pc_media, training_event_open  # noqa: E402
+from design import avg_link, dungeon_floors, export, pack, pc_dungeon, pc_event_dungeon, pc_events, pc_media, training_event_open  # noqa: E402
 from design.gacha_covers import _rename_cab, drop_registered, holder_tree, next_version  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -33,7 +33,7 @@ AVG_KEY, AVG_DIR = "data/data_avg_data_pc.unity3d", "data/avg/data/"
 # 手游表 ← PC 表：新行放在哪张表里（客户端把 _JAPAN 盖在基础表上读）
 TABLES = {"quest_JAPAN": "quest", "trigger_JAPAN": "trigger", "avg_replay": "avg_replay", "background": "background", "bgm": "bgm", "sprite": "sprite",
           "text_jp": "text", "text_zh": "text", "training_event_JAPAN": None, "giftbox": "giftbox", "avg_role_jp": "avg_role", "avg_role_zh": "avg_role",
-          **{t: t for t in pc_dungeon.TABLES}}
+          **{t: pc_dungeon.SOURCES.get(t, t) for t in pc_dungeon.TABLES}}
 
 
 def convert(row, fields, **change):
@@ -240,23 +240,30 @@ def both_sides(name, server, client, new):
 def build(a):
     with open(os.path.join(HERE, "schema.json"), encoding="utf-8") as f:
         schema = json.load(f)
-    pc = read_pc(a.pc, sorted(set(TABLES.values()) - {None}))
+    pc = read_pc(a.pc, sorted((set(TABLES.values()) - {None}) | {"item", "role_model_info"}))
     ending = stories(triggers(pc["trigger"], QUESTS))
     moved = pc_events.copies(pc)
     story = {moved.get(i, i): {**d, "triggerID": 0} if i in moved else d for i, d in read_pc_stories(a.pc, [*ending, *moved]).items()}
     bundles = read_mobile(a.bundles, schema)
     table = {name: rows for tables in bundles.values() for name, rows in tables.items()}
     mobile = {}
-    for name in ("quest", "trigger", "avg_replay", "background", "bgm", "sprite", "text", "district_event", "avg_role_jp", "avg_role_zh", "avg_face", "sfx", "text_zh", "role", "role_model_info", "giftbox"):
+    for name in ("quest", "trigger", "avg_replay", "background", "bgm", "sprite", "text", "district_event", "avg_role_jp", "avg_role_zh", "avg_face", "sfx", "text_zh", "role", "role_model_info", "giftbox", "item"):
         source = "text_jp" if name == "text" else name
         mobile[name] = {r["_id"]: r for t in (source, name + "_JAPAN") for r in table.get(t, ())}
     rows = new_rows(pc, mobile, schema, story)
     for name, new in pc_events.new_rows(pc, mobile, {i: story[i] for i in moved.values()}).items():
         rows[name] = rows.get(name, []) + [convert(r, schema[name]) for r in new]
     original = dungeon_floors.obb_bundle(a.obb)
-    grids = dungeon_floors.grids(map(dungeon_floors.parse, dungeon_floors.read_bundle(original).values()))
-    floors, new = pc_dungeon.build(*pc_dungeon.read(a.pc, {f for pair in pc_dungeon.PLACES.values() for f in pair}), pc, grids, lambda text: not dungeon_floors.cut_off(dungeon_floors.parse(text)))
-    new["giftbox"] = [r for r in new["giftbox"] if r["_id"] not in mobile["giftbox"]]             # 手游有的用手游的数
+    own_floors = dungeon_floors.read_bundle(original)
+    grids = dungeon_floors.grids(map(dungeon_floors.parse, own_floors.values()))
+    floors, new = pc_dungeon.build(*pc_dungeon.read(a.pc, {f for pair in pc_dungeon.PLACES.values() for f in pair}), pc, mobile, grids, lambda text: not dungeon_floors.cut_off(dungeon_floors.parse(text)))
+    if taken := {n.split("_")[0] for n in floors} & {n.split("_")[0] for n in own_floors}:
+        raise SystemExit("移来的楼层号手游已经用了：%s" % sorted(taken))
+    new["giftbox"] = [r for r in new["giftbox"] if r["_id"] not in mobile["giftbox"] or pc_event_dungeon.ported(r["_id"])]             # 手游有的用手游的数
+    installed = any(r["_id"] == pc_dungeon.EVENT + pc_event_dungeon.QUARTZ for r in table["event_dungeon"])                     # 装过一次的，那些号就是自己的
+    if not installed and (taken := pc_event_dungeon.taken(new["text_jp"], mobile["text"], mobile["text_zh"])):
+        raise SystemExit("新文本号手游已经用了：%s" % taken)
+    lineups = new.pop(pc_dungeon.LINEUP)
     for name, more in new.items():
         rows[name] = rows.get(name, []) + [convert(r, schema[name]) for r in more]
     lost = missing(pc, mobile, story, rows)
@@ -265,6 +272,8 @@ def build(a):
     for sub in ("design", "data", "holder", "server"):
         os.makedirs(os.path.join(a.out, sub), exist_ok=True)
 
+    with open(os.path.join(a.out, "server", pc_dungeon.LINEUP + ".json"), "w", encoding="utf-8") as f:
+        json.dump(lineups, f, separators=(",", ":"))
     changed = {}
     for name, new in rows.items():
         with open(os.path.join(a.tables, name + ".json"), encoding="utf-8") as f:

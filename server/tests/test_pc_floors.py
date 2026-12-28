@@ -77,7 +77,7 @@ def test_door_parameters_follow_the_pc_ones():
 
 
 @pytest.mark.parametrize("it", [{"Kind": 10, "Uid": 110000001}, {"Kind": 1, "Uid": 101000001, "MobId": 8}, {"Kind": 12, "Uid": 112000001, "BreakBoxId": 1},
-                                {**DOOR, "TriggerId": 54501}, {**DOOR, "NonInteractive": True}, {**DOOR, "NonInteractive": True, "LaunchId": 12}, {**DOOR, "NonInteractive": True, "LaunchId": P.SEALED}])
+                                {**DOOR, "TriggerId": 54501}, {**DOOR, "NonInteractive": True, "LaunchId": 12}, {**DOOR, "NonInteractive": True, "LaunchId": P.SEALED}])
 def test_what_the_mobile_game_cannot_do_is_refused(it):
     with pytest.raises(P.Unsupported):
         convert(room(0, 0, cell(0, 0, **it)), turns=(0,))

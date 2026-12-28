@@ -40,7 +40,7 @@ from collections import Counter
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOBILE = os.path.dirname(HERE)
 sys.path.insert(0, MOBILE)
-from design import pc_dungeon, pc_floors  # noqa: E402
+from design import pc_dungeon, pc_event_dungeon, pc_floors  # noqa: E402
 OUT = os.path.join(MOBILE, "data", "dungeon_floors.json")
 PLAYER = 5
 BUNDLE = "assets/data/data_dungeon_floor_txt_1_*.unity3d"
@@ -140,9 +140,9 @@ def grids(floors):
 
 
 def pick_role(skin, roles, models):
-    """地图模型 skin 的敌人在战斗里用哪个角色（自定，见文件开头）：战斗模型相同的敌方角色（稀有度 0）里 HP 最低的，占位行不算。"""
+    """地图模型 skin 的敌人在战斗里用哪个角色（自定，见文件开头）：战斗模型相同的敌方角色（稀有度 0）里 HP 最低的，占位行、从 PC 移来的活动敌人不算。"""
     ids = {i for i, m in models.items() if (m.get("_battleModel") or "").split("/")[0] == skin}
-    cands = [r for r in roles.values() if r["_modelInfo"] in ids and not r["_rarity"] and r["_hp"] > PLACEHOLDER_HP]
+    cands = [r for r in roles.values() if r["_modelInfo"] in ids and not pc_event_dungeon.ported(r["_id"]) and not r["_rarity"] and r["_hp"] > PLACEHOLDER_HP]
     return min(cands, key=lambda r: (r["_hp"], r["_id"])) if cands else None
 
 

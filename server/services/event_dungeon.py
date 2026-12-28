@@ -17,12 +17,14 @@
 依据见本地 docs/mobile/07-进度与实施手册.md 6a、A.19、F.1。
 """
 import json
+import os
 from datetime import datetime, timedelta
 
 from ..core.clock import DAY_START, JST, business_day
 from . import schedule
 
 PLACEHOLDER = ">////<"
+LATE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules", "pc_event_dungeons.json")
 # 副本（event_dungeon._instanceId）→ 难度（dgn_section_info 的行），表里没有这层对应（原来是服务器 GET_LIST 下发的）。
 # 按 section 的名字对：執行者の栄光-ノーマル / ハード / ナイトメア 这样名字以副本名开头的归这个副本；两个「猟兵団《赤い星座》の逆襲」
 # 副本（1012、1014）和两个同名 section（1020、1024）按编号顺序配（和 D4 楼层表 design/dungeon_floors.py 的 SECTIONS 同一个顺序）。
@@ -34,6 +36,9 @@ SECTIONS = {2: [4, 5, 6], 3: [7], 4: [8], 101: [101],                           
             **{124 + i: [2050 + i, *range(2029 + i * 3, 2032 + i * 3)] for i in range(7)},                      # 同上，ドロップUP
             108: [3204, 3201, 3202, 3203], 109: [3604, 3601, 3602, 3603],                     # 同上：ミラの宝物庫、みっしぃ☆パラダイス（初級 / 中級 / 上級 / 究極）
             117: [3651, 3652, 3653], 118: [3701, 3702, 3703], 119: [3751, 3752, 3753]}        # 覚醒用 / 訓練用 / クラフト育成用：夢のみっしぃパラダイス
+with open(LATE, encoding="utf-8") as _f:                                                               # 同上：后期活动，クオーツの宝物庫
+    SECTIONS.update({e["instance"]: list(range(e["first"], e["first"] + e["tiers"])) for e in json.load(_f)["events"]})
+SECTIONS[249] = list(range(3801, 3808))
 TRAINING = 101                                                # 从这个副本号起是活动副本；2 – 4 是主线和教学用的
 PORTED = range(102, 1000)                                     # PC 版移来的副本沿用 PC 的实例号（901 除外，手游的 101 是训练场）
 FIRST_EVENT = 1000                                            # 1 – 3 是主线的ジオフロント，101 是训练场（cron 每天开）
