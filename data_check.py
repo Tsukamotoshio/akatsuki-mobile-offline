@@ -35,6 +35,7 @@ from server.services import dungeon_result as DR                 # noqa: E402
 from server.services.rewards import Rewards                      # noqa: E402
 from server.services import event_dungeon as ED                  # noqa: E402
 from server.services import schedule                             # noqa: E402
+from server.services.battle import state as S                    # noqa: E402
 from server.services.equipment import Wear                       # noqa: E402
 from server.services.orbment import Orbments                     # noqa: E402
 from server.services.role_data import RoleData                   # noqa: E402
@@ -169,6 +170,17 @@ def check_dungeon_battles(d):
     return len(groups)
 
 
+def check_stage_battles(d):
+    groups = DB.rules(DB.STAGES)
+    for group, entry in groups.items():
+        rows = [d.row("role", int(role)) for role, _ in entry["enemies"]]
+        if None in rows:
+            problem("关卡战斗配的敌人不在 role 表里", group)
+        elif all(S.PILLAR in row["_addSkills"] for row in rows):
+            problem("关卡战斗只配了打不动的石柱", group)
+    return len(groups)
+
+
 def check_dungeon_chests(d):
     configured, floors = DL.rules(), DG.floors()
     for name, floor in floors["floors"].items():
@@ -258,11 +270,12 @@ def main():
     check_dungeon_result(d)
     dungeons = check_event_dungeons(d)
     battles = check_dungeon_battles(d)
+    stages = check_stage_battles(d)
     chests = check_dungeon_chests(d)
     roles = check_roles(d, random.Random(1))
     gear, spread = check_equipment(d)
     orbs, quartz = check_orbments(d)
-    print("玩家角色 %d、装备物品 %d、导力器 %d、石英 %d、活动副本 %d、地城敌人组 %d、宝箱 %d" % (roles, gear, orbs, quartz, dungeons, battles, chests))
+    print("玩家角色 %d、装备物品 %d、导力器 %d、石英 %d、活动副本 %d、地城敌人组 %d、关卡敌人组 %d、宝箱 %d" % (roles, gear, orbs, quartz, dungeons, battles, stages, chests))
     print("装備回数分布（物品类别, 稀有度, 初始回数）：")
     for key, n in sorted(spread.items()):
         print("  %s × %d" % (key, n))

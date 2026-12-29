@@ -28,10 +28,10 @@ def is_cast(skill):
 
 
 def prey(me, units):
-    """能盯上的敌人。挑発它的倒下了或者看不见了，就和平时一样。"""
+    """能盯上的敌人，有别的就不盯石柱。挑発它的倒下了或者看不见了，就和平时一样。"""
     foes = [u for u in units if u["side"] != me["side"] and u["hp"] > 0 and not ST.has(u, M.INVISIBLE)]
     by = {s["src"] for s in M.of(me, M.TAUNT)}
-    return [u for u in foes if u["order"] in by] or foes
+    return [u for u in foes if u["order"] in by] or [u for u in foes if not S.pillar(u)] or foes
 
 
 def plans(me, units, skill, steps, rules, worth=None):

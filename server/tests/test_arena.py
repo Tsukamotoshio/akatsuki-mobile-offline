@@ -259,7 +259,7 @@ def end(s, spec, won):
     events.on("count", lambda ctx, what: seen.append(what))
     out = []
     ours, foes = (0 if won == S.ENEMY else 9), (0 if won == S.PLAYER else 9)
-    battle = {"units": {0: {"side": S.PLAYER, "hp": ours}, 1: {"side": S.ENEMY, "hp": foes}}}
+    battle = {"units": {0: {"side": S.PLAYER, "hp": ours, "passives": []}, 1: {"side": S.ENEMY, "hp": foes, "passives": []}}}
     for name, data in (("battle_over", {"battle": battle, "how": "", "reward": {}}), ("battle_closed", {"result": {}})):
         ctx = Ctx(FixedClock(NOW), s, design=Design(), events=events)
         ctx.emit(name, booked=spec, **data)

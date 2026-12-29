@@ -233,6 +233,21 @@ def test_winner():
     assert S.winner(battle) == S.PLAYER
 
 
+def test_pillars_need_not_fall():
+    battle, units = three()
+    foes = [u for u in units.values() if u["side"] == S.ENEMY]
+    foes[0]["passives"] = [S.PILLAR]
+    foes[0]["hp"] = 0
+    assert S.winner(battle) is None                                # 石柱倒了，别的还在
+    foes[0]["hp"] = 1
+    for u in foes[1:]:
+        u["hp"] = 0
+    assert S.winner(battle) == S.PLAYER
+    for u in foes:
+        u["passives"], u["hp"] = [S.PILLAR], 1
+    assert S.winner(battle) is None                                # 只有石柱的编成：要打倒才算
+
+
 # ---- 客户端模型 ----
 TEAM, FOES = [(95, 300), (80, 300), (110, 300), (60, 300)], [(90, 200), (70, 200), (120, 200)]
 

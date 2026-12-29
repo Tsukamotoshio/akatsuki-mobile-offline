@@ -14,6 +14,7 @@ PLAYER, ENEMY = "player", "enemy"
 MAX_HP, MAX_EP, SPD = 2, 4, 10                                     # RoleAttribute
 MAX_CP = 200
 SCORED = 2                                                         # BattleType.Challenge：右上角显示分数
+PILLAR = 4092                                                      # 「スードルード」里打不动的那种才带的被动：STR 0、DEF 几万，只给同伴回复和加速
 CP_GAIN = 260                                                      # StatusCase：挡住它的状态（CP獲得無効）连打人、挨打得的 CP 也挡
 
 
@@ -60,9 +61,15 @@ def nearest(unit, units):
     return min(units, key=lambda u: (distance(unit, u), u["order"]), default=None)
 
 
+def pillar(unit):
+    """不用打倒的石柱：别的敌人都倒下就算赢（攻略 wiki 留言：石柱以外的打倒，战斗就结束）。"""
+    return PILLAR in unit["passives"]
+
+
 def winner(battle):
-    """敌人全倒 → player；先发全倒 → enemy（替补不能上场）；都还在 → None。同时全倒算我方赢。"""
-    return PLAYER if not alive(battle, ENEMY) else None if alive(battle, PLAYER) else ENEMY
+    """敌人全倒（石柱不算，除非只有石柱）→ player；先发全倒 → enemy（替补不能上场）；都还在 → None。同时全倒算我方赢。"""
+    left, others = alive(battle, ENEMY), any(u["side"] == ENEMY and not pillar(u) for u in battle["units"].values())
+    return PLAYER if not left or others and all(map(pillar, left)) else None if alive(battle, PLAYER) else ENEMY
 
 
 def change(unit, hp=0, ep=0, cp=0):

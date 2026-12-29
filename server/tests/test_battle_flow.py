@@ -25,7 +25,7 @@ RUN = {DG.RUN: {"floors": ["f1", "f2"], "floor": 0, "instance": 1}}
 
 
 def unit(order, side, hp, **extra):
-    return {"order": order, "side": side, "uid": "u%d" % order, "role": order, "hp": hp, "ep": 5, "cp": 70, "pos": [order, 0], "size": 0, **extra}
+    return {"order": order, "side": side, "uid": "u%d" % order, "role": order, "hp": hp, "ep": 5, "cp": 70, "pos": [order, 0], "size": 0, "passives": [], **extra}
 
 
 def fight(ours=(30, 0), foes=(0, 0), **extra):

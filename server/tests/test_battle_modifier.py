@@ -332,6 +332,27 @@ def test_taunted_goes_for_the_taunter():
     assert [u["order"] for u in ai.prey(me, S.on_field(fight))] == [1]
 
 
+def test_fight_ends_with_the_pillar_standing():
+    fight = pair()
+    fight["units"][2]["passives"] = [S.PILLAR]
+    fight["units"][1]["hp"] = 1
+    _, _, sent = strike(fight)
+    assert [m[0] for m in sent][-2:] == [202, 226] and fight["units"][2]["hp"] > 0
+    assert next(m for m in sent if m[0] == 202)[2][0] == "true"
+
+
+def test_pillar_is_hit_last():
+    fight = pair()
+    me, near, far = (fight["units"][i] for i in range(3))
+    near["passives"] = [S.PILLAR]
+    assert [u["order"] for u in ai.prey(me, S.on_field(fight))] == [2]
+    ST.attach(me, add(M.TAUNT, 2), src=1)
+    assert [u["order"] for u in ai.prey(me, S.on_field(fight))] == [1]       # 被它挑発了还是得打它
+    me["status"].clear()
+    far["hp"] = 0
+    assert [u["order"] for u in ai.prey(me, S.on_field(fight))] == [1]
+
+
 def test_taunter_is_remembered():
     fight = pair()
     strike(fight, adds=[add(M.TAUNT, 2)])
