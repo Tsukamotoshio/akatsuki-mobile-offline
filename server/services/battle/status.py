@@ -60,6 +60,8 @@ CURES = {10111: AILMENTS, 10112: DECREASES, 10113: (NO_CRAFT, NO_ART, CHAOS), 10
 # ↑ 解除好几种的。技能和道具的说明对出来的
 SPECIAL = {*REGENS, *CURE, *CURES}                                  # 编号本身有意思，不能借来当图标
 NUMBER = r"(\d+)[%％]の?確率|確率は?(\d+)[%％]"
+UNSAFE = re.compile("※(物理|魔法)攻撃によりこの効果は貫通が可能")      # 「戦闘不能回避」挡不住的那种攻击
+TOGETHER = re.compile(r"領域」が切れると、[^。\n]*戦闘不能回避[^。\n]*を解除")
 NO_TEXT = (0, 20000)                                               # 文本编号没填、填了空文本
 log = logging.getLogger(__name__)
 
@@ -67,7 +69,7 @@ log = logging.getLogger(__name__)
 # ---- 技能附加的状态 ----
 def adds(design, skill):
     """技能附加的状态 [{"id", "case", "params", "chance", "bonus", "without", "cures", "cap", "bound", "blocks", "harmful"}]，没做的不列。chance：数字或 rules 里的键，bonus：等级加成；without：附加时一起解除哪些（group_rows 的行）；
-    cures：不附加，只解除这些 case；cap：能用几次；bound：跟着哪个护盾状态一起没（「領域」那样，几条不限回合的和有次数的护盾一起给）；blocks：留在身上的时候挡住哪些；harmful：坏的给对方，好的给自己人。"""
+    cures：不附加，只解除这些 case；cap：能用几次；bound：跟着哪个护盾状态一起没（「領域」那样，几条不限回合的和有次数的护盾一起给）；blocks：留在身上的时候挡住哪些；harmful：坏的给对方，好的给自己人；beaten：说明写了才有，这个「戦闘不能回避」挡不住魔法（True）还是物理（False）攻击。"""
     out, lasting = [], skill["_type"] in (PASSIVE, AURA)
     for n in range(1, 13):
         row = design.row("status", skill["_add%d" % n]) if skill.get("_add%d" % n) else None
@@ -100,6 +102,13 @@ def adds(design, skill):
             if a is not shield and a["case"] in ATTACHED and a["case"] not in M.COUNTED and not a["params"][0]:
                 a["bound"] = shield["id"]
         out.sort(key=lambda a: a is not shield)                    # 护盾先附加，没中的话跟着它的也不给
+    for a in out:
+        if a["case"] == M.UNDYING:
+            text = notes_of(design, skill)[0]
+            if beaten := UNSAFE.search(text):
+                a["beaten"] = beaten[1] == "魔法"
+            if shield and TOGETHER.search(text):
+                a["bound"] = shield["id"]
     return out
 
 
@@ -275,7 +284,7 @@ def attach(unit, add, src=None, aura=False):
     out = remove(unit, replaced)
     if add["case"] == BASIC and not add["blocks"] and "holds" not in add and add["id"] not in REGENS:                 # 只解除，自己不留下
         return out
-    status = {"id": add["id"], "case": add["case"], "params": add["params"], "tick": 0, "used": 0, "cap": add["cap"], "bound": add["bound"], "blocks": add["blocks"], "src": src, "aura": aura, **({"last": add["last"]} if "last" in add else {}), **({"holds": copy.deepcopy(add["holds"])} if "holds" in add else {})}
+    status = {"id": add["id"], "case": add["case"], "params": add["params"], "tick": 0, "used": 0, "cap": add["cap"], "bound": add["bound"], "blocks": add["blocks"], "src": src, "aura": aura, **{k: add[k] for k in ("last", "beaten") if k in add}, **({"holds": copy.deepcopy(add["holds"])} if "holds" in add else {})}
     unit["status"].append(status)
     refresh(unit)
     return [*out, (ADDED, status)]

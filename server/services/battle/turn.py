@@ -512,7 +512,7 @@ class Turn:
             if foe["hp"] <= 0 or M.shield(foe, magic):
                 return n
             amount = E.fixed(me, {"params": [attr, percent]}) if attr else M.damage(me, foe, skill, self.rules, self.rng.uniform(-1, 1))
-            self._hurt(foe, amount, out)
+            self._hurt(foe, amount, out, magic=magic)
             differ(out, cp=S.change(foe, cp=-loss)["cp"])
         return hits
 
@@ -543,7 +543,7 @@ class Turn:
                 return out
         if amount:
             out["gain"] = self.rules["cp_big" if amount * 100 >= foe["attrs"][S.MAX_HP] * self.rules["cp_big_share"] else "cp"]
-            out["dealt"] = self._hurt(foe, amount, out, cp=out["gain"])
+            out["dealt"] = self._hurt(foe, amount, out, cp=out["gain"], magic=M.is_magic(skill))
             out["status"] += self._note(foe, ST.remove(foe, lambda s: s["case"] == ST.SLEEP))
             deaths = ["petrify_break"] * ST.has(foe, ST.PETRIFY) + [100] * (edge.get("bonus") == B.DEATH)
             if foe["hp"] > 0 and any(self._lands({"id": 0, "case": E.DEATH, "chance": chance, "bonus": 0}, foe) for chance in deaths):
@@ -552,10 +552,10 @@ class Turn:
             self._inflict(me, foe, skill, out)
         return out
 
-    def _hurt(self, unit, amount, out, cp=0, back=True):
-        """掉血，记进 out。会倒下而有「戦闘不能回避」的留 1，同一手里再挨也一样、只用掉一次。back：挨打的一部分转成 HP。返回实际掉的血。"""
+    def _hurt(self, unit, amount, out, cp=0, back=True, magic=None):
+        """掉血，记进 out。会倒下而有「戦闘不能回避」的留 1，同一手里再挨也一样、只用掉一次。back：挨打的一部分转成 HP；magic：魔法还是物理攻击，别的来源是 None。返回实际掉的血。"""
         fatal, order = amount >= unit["hp"], unit["order"]
-        saved = M.of(unit, M.UNDYING)[:1] if fatal and order not in self.saved else []
+        saved = [s for s in M.of(unit, M.UNDYING) if magic is None or s.get("beaten") != magic][:1] if fatal and order not in self.saved else []
         self.saved.update({order: s for s in saved})
         lost = -S.change(unit, hp=1 - unit["hp"] if fatal and order in self.saved else -amount, cp=cp)["hp"]
         differ(out, hp=-amount)
@@ -575,7 +575,7 @@ class Turn:
             shown, shield = outs[hit["order"]], M.shield(hit, True)
             if not shield:
                 shown["is_guard"] = False
-                self._hurt(hit, amount, shown)
+                self._hurt(hit, amount, shown, magic=True)
                 if hit["hp"] <= 0:
                     self.slain.setdefault(hit["order"], me if hit is foe else foe)
                 return

@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from server.services.battle import ai                             # noqa: E402
+from server.services.battle import damage as D                    # noqa: E402
 from server.services.battle import effect as E                    # noqa: E402
 from server.services.battle import modifier as M                  # noqa: E402
 from server.services.battle import skill as K                     # noqa: E402
@@ -265,6 +266,22 @@ def test_near_death_covers_the_whole_action():
     assert fight["units"][1]["hp"] == 1 and fight["units"][1]["status"] == []
 
 
+@pytest.mark.parametrize("beaten, magic, left", [(False, 0, 0), (False, 1, 1), (True, 1, 0), (True, 0, 1)])
+def test_near_death_can_be_beaten_by_one_kind_of_attack(beaten, magic, left):
+    fight = pair(foe=[add(M.UNDYING, 3, beaten=beaten)])
+    fight["units"][1]["hp"] = 100
+    strike(fight, _atkType=magic)
+    assert fight["units"][1]["hp"] == left
+
+
+@pytest.mark.parametrize("attr, left", [(D.STR, 0), (D.ATS, 1)])
+def test_extra_blows_count_as_attacks_too(attr, left):
+    fight = pair(foe=[add(M.UNDYING, 3, beaten=False)])
+    act, _ = turn(fight)
+    act._extra(fight["units"][0], fight["units"][1], add(E.EXTRA, attr, 100000, 1), {"is_hit": True, "status": []})
+    assert fight["units"][1]["hp"] == left
+
+
 def test_damage_turns_into_health():
     fight = pair(add(M.DAMAGE_TO_HP, 0, 2, 50), foe=[add(M.HURT_TO_HP, 0, 2, 25)], hp=500)
     info, after, _ = strike(fight)
@@ -349,6 +366,26 @@ class Table:
 
     def table(self, name):
         return {1: {"_group": 10, "_groupSubset": 0, "_statusId": 2, "_statusCase": 0}, 2: {"_group": 11, "_groupSubset": 0, "_statusId": 6, "_statusCase": 0}} if name == "status_group" else {}
+
+
+@pytest.mark.parametrize("text, beaten, bound", [
+    ("・「我流の領域」が切れると、効果2の戦闘不能回避（赤）を解除する。\n2.戦闘不能回避（赤）\n※物理攻撃によりこの効果は貫通が可能です。", False, 3),
+    ("※魔法攻撃によりこの効果は貫通が可能です。", True, 0), ("戦闘開始時、戦闘不能回避1回を獲得する。", None, 0)])
+def test_near_death_limits_come_from_the_note(text, beaten, bound):
+    class Noted(Table):
+        STATUS = {3: (GUARD_PHYSICAL, 0, 23, 1), 4: (M.UNDYING, 0, 19, 0)}
+
+        def row(self, table, rid):
+            return {"_text": text} if table == "text_jp" else super().row(table, rid)
+
+    skill = {"_id": 1, "_type": ST.PASSIVE, "_note1": 5, "_add1": 3, "_add2": 4, "_add1_replace": False, "_add2_replace": False}
+    undying = ST.adds(Noted(), skill)[1]
+    assert (undying.get("beaten"), undying["bound"]) == (beaten, bound)
+    foe = unit(S.ENEMY, (1, 0))
+    for a in ST.adds(Noted(), skill):
+        ST.attach(foe, a, src=None)
+    ST.use(foe, foe["status"][0])                                  # 领域用掉了
+    assert len(foe["status"]) == (0 if bound else 1)
 
 
 def test_adds_from_the_table():
