@@ -55,6 +55,7 @@ import urllib.request
 import UnityPy
 
 import embed
+import make_update
 from design import first_atlas_tc, font_tc
 
 TOOLS = {
@@ -331,14 +332,6 @@ def inject_admin_dot(work, url):
     print("管理页小圆点：%s → %s，打开 %s" % (INJECT, os.path.basename(target), url))
 
 
-def holder_versions(cache):
-    """装进包的 holder 登记的 {资源包: 版本}。"""
-    with open(embed.patch_files(cache)["holder/assetbundleHolder.unity3d"], "rb") as f:
-        tree = next(o for o in UnityPy.load(f.read()).objects if o.type.name == "MonoBehaviour").read_typetree()
-    table = tree["_assetBundleVersionSerializeDic"]
-    return {key: value["_version"] for key, value in zip(table["_keys"], table["_values"])}
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("apk", help="原版 APK（com.userjoy.brcmjp-1.1.52.360.apk）")
@@ -374,7 +367,11 @@ def main():
 
     tmp = tempfile.mkdtemp(prefix="jpapk_")
     work = os.path.join(tmp, "work")
-    versions = holder_versions(os.path.abspath(a.embed)) if a.embed else {}
+    if a.embed:
+        cache = os.path.abspath(a.embed)
+        record = a.update and os.path.join(os.path.dirname(os.path.abspath(a.update)), "versions.json")       # make_update.py 记的发布过的版本号
+        ledger = make_update.load(record) if record else {}
+        versions, registry = make_update.holder(cache, ledger)
     try:
         run([a.java, "-jar", apktool, "d", "-s", "-f", "-o", work, a.apk])
         patch_nsc(work)
@@ -384,18 +381,20 @@ def main():
         if a.admin_port:
             inject_admin_dot(work, "http://%s:%d/" % (a.host, a.admin_port))
         if a.embed:
-            add_components(work, embed.embed(work, a.lang, a.java, a.tools_dir, tmp, run, next_dex(work), a.update))
+            add_components(work, embed.embed(work, a.lang, a.java, a.tools_dir, tmp, run, next_dex(work), embed.fingerprint(cache, registry), a.update))
         unsigned = os.path.join(tmp, "unsigned.apk")
         run([a.java, "-jar", apktool, "b", "-o", unsigned, work])
         if a.embed:
             changed = first_atlas_tc.build(os.path.join(work, DATA_DIR), a.obb) if a.lang == "zh" else {}
-            embed.add_files(unsigned, os.path.abspath(a.embed), a.obb, changed, versions)
+            embed.add_files(unsigned, cache, a.obb, changed, versions, registry)
         signed_dir = os.path.join(tmp, "signed")
         run([a.java, "-jar", signer, "-a", unsigned, "-o", signed_dir, *sign], secret)
         outs = [f for f in os.listdir(signed_dir) if f.endswith(".apk")]
         if len(outs) != 1:
             raise SystemExit("签名输出异常：%s" % outs)
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+        if a.embed and record:
+            make_update.save(record, ledger)
         shutil.move(os.path.join(signed_dir, outs[0]), a.out)
         print("完成：%s" % a.out)
     finally:

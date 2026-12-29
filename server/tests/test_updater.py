@@ -251,6 +251,15 @@ def test_bundles_get_a_higher_number_only_when_they_change():
     assert MU.renumber({"a": 105}, {"a": (105, "s2")}, {"a": "s2"}, {"a": ["s1", 101]}) == {"a": 105}
 
 
+def test_a_new_package_numbers_published_bundles_above_what_players_downloaded():
+    """客户端已下载的版本号不低于安装包登记的，就一直用下载过的那份。"""
+    ledger = {"a": ["old", 13], "b": ["same", 12]}
+    assert MU.renumber({"a": 10, "b": 10, "c": 5}, {}, {"a": "new", "b": "same"}, ledger) == {"a": 14, "b": 12, "c": 5}
+    assert ledger == {"a": ["new", 14], "b": ["same", 12]}
+    packed = {"a": (14, "new"), "b": (12, "same")}                        # 接着给这个新安装包打更新：没改的不换号
+    assert MU.renumber({"a": 10, "b": 10}, packed, {"a": "new", "b": "same"}, ledger) == {"a": 14, "b": 12}
+
+
 def test_a_changed_bundle_needs_a_new_version(world):
     with pytest.raises(SystemExit, match="d_1000000100"):
         world.release(1, {**OLD, "patch/design/d_1000000100.unity3d": b"changed"})

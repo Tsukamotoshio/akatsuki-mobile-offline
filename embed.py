@@ -50,6 +50,7 @@ PARTS = {
     "r8": ("https://dl.google.com/dl/android/maven2/com/android/tools/r8/9.6.3/r8-9.6.3.jar",
            "1b6a1ae2e088c7821256c71e1e5df7b0d0b1e4ed397bede779bfe116754895ac"),
 }
+HOLDER = "holder/assetbundleHolder.unity3d"
 HOLDER_VERSION = "assets/holder/holderVersion.txt"
 MIN_API = "24"
 COMPONENTS = ('<provider android:authorities="com.userjoy.brcmjp.orpheus.server" android:exported="false" android:name="orpheus.ServerStarter"/>\n'
@@ -183,23 +184,20 @@ def add_classes(work, parts, java, tmp, run, number):
 
 
 def stamped(rel, versions):
-    """包里的文件名：客户端按 holder 登记的版本号拼「包名_版本.unity3d」去读，我们新做的包没带版本号的补上。dpdncs 和 holder 本来就不带。"""
+    """包里的文件名：客户端按 holder 登记的版本号拼「包名_版本.unity3d」去读，文件名里没有或不同的照登记的来。dpdncs 和 holder 本来就不带。"""
     key = stem(rel)
     if rel.startswith(("dpdncs/", "holder/")):
         return rel
     if key not in versions:
         raise SystemExit("资源包没有在 holder 里登记：%s" % rel)
-    name = "%s_%d.unity3d" % (key[:-len(".unity3d")], versions[key])
-    if rel not in (key, name):
-        raise SystemExit("资源包的版本号和 holder 登记的不一样：%s，应为 %s" % (rel, name))
-    return name
+    return "%s_%d.unity3d" % (key[:-len(".unity3d")], versions[key])
 
 
-def add_files(apk, cache, obb, changed, versions):
+def add_files(apk, cache, obb, changed, versions, registry):
     """往还没签名的 APK 里加大文件（不经过 apktool，省得解出来再压一遍）。
     OBB 里的资源并进来：Unity 的资源在 OBB 里和在 APK 里路径一样，没有 OBB 时引擎直接从 APK 读，装一个文件就能玩。
     资源包有更新的直接换成新的（连同登记它们的 holder），客户端第一次打开就是最新，不用下载。
-    changed：{OBB 里的路径: 换成的内容}；versions：holder 登记的 {资源包: 版本}。"""
+    changed：{OBB 里的路径: 换成的内容}；versions：各资源包的版本；registry：登记着它们的 holder。"""
     files = patch_files(cache)
     bundles = {rel: path for rel, path in files.items() if rel.endswith(".unity3d")}
     newer = {"assets/" + stem(rel) for rel in bundles}
@@ -215,10 +213,19 @@ def add_files(apk, cache, obb, changed, versions):
             z.writestr(new, changed[info.filename] if info.filename in changed else src.read(info))
         for rel, path in files.items():
             bundle = rel in bundles
-            z.writestr("assets/" + stamped(rel, versions) if bundle else FILES + rel, content(rel, path), zipfile.ZIP_STORED if bundle else zipfile.ZIP_DEFLATED)
+            z.writestr("assets/" + stamped(rel, versions) if bundle else FILES + rel, registry if rel == HOLDER else content(rel, path), zipfile.ZIP_STORED if bundle else zipfile.ZIP_DEFLATED)
         # 客户端记着上次见过的这个数，变了才按包里的 holder 重新登记资源版本；不改的话，升级安装后会去下载、甚至找不到换过的包
         z.writestr(HOLDER_VERSION, str(zlib.crc32(z.read("assets/holder/assetbundleHolder.unity3d")) & 0x7FFFFFFF or 1))
     print("加完文件：%.0f MB" % (os.path.getsize(apk) / 1e6))
+
+
+def fingerprint(cache, registry):
+    """补丁服文件的指纹。只有资源不同的两个安装包也要分得开，更新包才不会给错。"""
+    digest = hashlib.sha256(registry)
+    for rel, path in patch_files(cache).items():
+        with open(path, "rb") as f:
+            digest.update(rel.encode() + hashlib.file_digest(f, "sha256").digest())
+    return digest.hexdigest()
 
 
 def server_entries(lang):
@@ -226,13 +233,16 @@ def server_entries(lang):
     return [compact(*e) for e in server_files()] + [("app.json", json.dumps({"lang": lang, "game_host": "127.0.0.1"}).encode())]
 
 
-def embed(work, lang, java, tools_dir, tmp, run, dex_number, update=None):
+def embed(work, lang, java, tools_dir, tmp, run, dex_number, files, update=None):
+    """files：fingerprint() 的结果。"""
     parts = {k: fetch(k, tools_dir) for k in PARTS}
     assets = os.path.join(work, "assets", "orpheus")
     os.makedirs(assets)
     for name, entries in (("python", add_python(work, parts)), ("server", server_entries(lang))):
         path = os.path.join(assets, name + ".zip")
         version = write_zip(path, entries)
+        if name == "server":
+            version = hashlib.sha256((version + files).encode()).hexdigest()
         with open(os.path.join(assets, name + ".version"), "w", newline="") as f:
             f.write(version)
         print("%s.zip：%d 个文件，%.1f MB" % (name, len(entries), os.path.getsize(path) / 1e6))

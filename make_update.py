@@ -3,7 +3,7 @@
   key   生成签名用的一对密钥：私钥 private.json 只留在自己电脑上，update.json（发布地址 + 公钥）给 patch_apk.py --update
           python make_update.py key --url https://… --out <目录>
   pack  比较发出去的安装包和现在的代码、数据，改过的部分打成更新包，连同签过名的 index.json 放进 --out；把这两样传到发布地址
-        （--out 里的 versions.json 记着资源包发布过的版本号，要留着）
+        （--out 里的 versions.json 记着资源包发布过的版本号，要留着；它和 update.json 在同一个目录，patch_apk.py --update 也要用）
           python make_update.py pack --apk <发出去的安装包> --cache <下载缓存目录> --key <private.json> --out <目录> --number 1
         发了新安装包：每个还要支持的旧包各打一次；--build / --apk-url / --note 让旧包的玩家看到换安装包的提示
 
@@ -22,7 +22,6 @@ from app_boot import ASSET, VERSION, original
 from updater import OPS, encoded, sha256
 
 BITS, E = 3072, 65537
-HOLDER = "holder/assetbundleHolder.unity3d"
 STEP = 32                      # 字节。按这么长的块找相同的内容
 
 
@@ -92,7 +91,7 @@ def renumber(versions, packed, shas, ledger):
     for key, sha in shas.items():
         first, was = packed.get(key, (0, None))
         last = ledger.get(key)
-        if sha == was and (not last or first > last[1]):
+        if sha == was and (not last or first > last[1] or last == [sha, first]):
             out[key] = first
         elif last and last[0] == sha and last[1] > first:
             out[key] = last[1]
@@ -102,23 +101,27 @@ def renumber(versions, packed, shas, ledger):
     return out
 
 
-def holder(cache, apk, ledger):
-    """→ (各资源包的版本, 改好的 holder)。"""
+def holder(cache, ledger, apk=None):
+    """→ (各资源包的版本, 改好的 holder)。
+    apk：更新包要比较的安装包。不给就是在做新安装包：只有发布过更新的包要换号，不然客户端会一直用以前下载的那份。"""
     import UnityPy
     files = {embed.stem(rel): path for rel, path in embed.patch_files(cache).items() if rel.endswith(".unity3d") and not rel.startswith("dpdncs/")}       # dpdncs 的号是内容校验值，不同内容就是不同的包
-    data = embed.content(HOLDER, files[HOLDER])
+    data = embed.content(embed.HOLDER, files[embed.HOLDER])
     env = UnityPy.load(data)
     obj = next(o for o in env.objects if o.type.name == "MonoBehaviour")
     tree = obj.read_typetree()
     table = tree["_assetBundleVersionSerializeDic"]
     versions = {k: v["_version"] for k, v in zip(table["_keys"], table["_values"])}
-    with zipfile.ZipFile(apk) as z:
-        packed = {}
-        for name in z.namelist():
-            key = embed.stem(name.removeprefix("assets/"))
-            if key in files and key in versions and name.startswith("assets/"):
-                packed[key] = (int(name[:-len(".unity3d")].rsplit("_", 1)[1]), sha256(z.read(name)))
-    new = renumber(versions, packed, {k: sha256(embed.content(k, p)) for k, p in files.items() if k in versions}, ledger)
+    packed = {}
+    if apk:
+        with zipfile.ZipFile(apk) as z:
+            for name in z.namelist():
+                key = embed.stem(name.removeprefix("assets/"))
+                if key in files and key in versions and name.startswith("assets/"):
+                    packed[key] = (int(name[:-len(".unity3d")].rsplit("_", 1)[1]), sha256(z.read(name)))
+    if gone := sorted(ledger.keys() - files.keys()):
+        raise SystemExit("发布过更新的资源包不见了，更新过的玩家会一直用改过的那份；想改回原版就把原版文件放回来：%s" % gone)
+    new = renumber(versions, packed, {k: sha256(embed.content(k, p)) for k, p in files.items() if k in versions and (apk or k in ledger)}, ledger)
     if new != versions:
         table["_values"] = [{**v, "_version": new[k], "_checksum": 0} if new[k] != v["_version"] else v for k, v in zip(table["_keys"], table["_values"])]
         obj.save_typetree(tree)
@@ -128,13 +131,13 @@ def holder(cache, apk, ledger):
 
 def now(cache, lang, apk, ledger):
     """现在的代码和数据：{更新包里的名字: 内容}。"""
-    versions, registry = holder(cache, apk, ledger)
+    versions, registry = holder(cache, ledger, apk)
     out = {}
     for name, data in embed.server_entries(lang):
         out["app/" + name] = data if isinstance(data, bytes) else read(data)
     for rel, path in embed.patch_files(cache).items():
-        name = embed.stamped(embed.stem(rel), versions) if rel.endswith(".unity3d") else rel
-        out["patch/" + name] = registry if name == HOLDER else embed.content(rel, path)
+        name = embed.stamped(rel, versions) if rel.endswith(".unity3d") else rel
+        out["patch/" + name] = registry if name == embed.HOLDER else embed.content(rel, path)
     return out
 
 
@@ -189,6 +192,13 @@ def publish(out, base, number, file, key, apk):
     save(path, {"body": text, "sig": sign(text.encode(), key)})
 
 
+def load(path):
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
 def save(path, data):
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
@@ -229,10 +239,8 @@ def main():
         return
     if (a.build is None) != (a.apk_url is None):
         ap.error("--build 和 --apk-url 要一起给")
-    ledger, record = {}, os.path.join(a.out, "versions.json")
-    if os.path.exists(record):
-        with open(record, encoding="utf-8") as f:
-            ledger = json.load(f)
+    record = os.path.join(a.out, "versions.json")
+    ledger = load(record)
     with open(a.key, encoding="utf-8") as f:
         key = json.load(f)
     file = "update-%d-%s.zip" % (a.number, secrets.token_hex(3))       # 每次换名字：发布地址有缓存时也不会取到旧的
