@@ -66,6 +66,7 @@ TOOLS = {
                "e1299fd6fcf4da527dd53735b56127e8ea922a321128123b9c32d619bba1d835"),
 }
 DATA_DIR = os.path.join("assets", "bin", "Data")
+ALIAS = "release"                      # 自己的签名密钥在密钥库里的名字
 SHARED = "sharedassets0.assets"
 SPLIT_SIZE = 1 << 20
 NSC = os.path.join("res", "xml", "dmm_olgid_network_security_config.xml")
@@ -136,12 +137,25 @@ def fetch_tool(key, tools_dir):
     return path
 
 
-def run(cmd):
-    print("$", " ".join(cmd))
+def run(cmd, secret=None):
+    print("$", " ".join("***" if c == secret else c for c in cmd))
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode:
         raise SystemExit("命令失败（%d）：\n%s\n%s" % (r.returncode, r.stdout[-3000:], r.stderr[-3000:]))
     return r.stdout
+
+
+def password_file(keystore):
+    return os.path.splitext(keystore)[0] + ".txt"
+
+
+def signing(keystore):
+    """签名用的参数和密码。不给密钥库就用 uber-apk-signer 自带的公开密钥，只适合自己测试。"""
+    if not keystore:
+        return ["--allowResign"], None
+    with open(password_file(keystore), encoding="utf-8-sig") as f:
+        password = f.read().strip()
+    return ["--allowResign", "--ks", keystore, "--ksAlias", ALIAS, "--ksPass", password, "--ksKeyPass", password], password
 
 
 def aligned_string(s):
@@ -342,10 +356,12 @@ def main():
     ap.add_argument("--java", default=shutil.which("java") or "java", help="java 可执行文件")
     ap.add_argument("--tools-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".tools"),
                     help="apktool / uber-apk-signer 存放目录")
+    ap.add_argument("--keystore", help="自己的签名密钥库（密钥名 %s），同名的 .txt 里放密码；不给就用公开的测试密钥" % ALIAS)
     ap.add_argument("--keep-work", action="store_true", help="保留解包目录（调试用）")
     a = ap.parse_args()
     if a.embed and not a.obb:
         ap.error("--embed 还要 --obb")
+    sign, secret = signing(a.keystore)            # 先读好：打包要几分钟，别到最后才发现缺文件
     a.java = shutil.which(a.java) or a.java
     if os.path.exists(a.java):
         a.java = os.path.abspath(a.java)       # Windows 的 CreateProcess 不认带 / 的相对路径
@@ -375,7 +391,7 @@ def main():
             changed = first_atlas_tc.build(os.path.join(work, DATA_DIR), a.obb) if a.lang == "zh" else {}
             embed.add_files(unsigned, os.path.abspath(a.embed), a.obb, changed, versions)
         signed_dir = os.path.join(tmp, "signed")
-        run([a.java, "-jar", signer, "-a", unsigned, "-o", signed_dir, "--allowResign"])
+        run([a.java, "-jar", signer, "-a", unsigned, "-o", signed_dir, *sign], secret)
         outs = [f for f in os.listdir(signed_dir) if f.endswith(".apk")]
         if len(outs) != 1:
             raise SystemExit("签名输出异常：%s" % outs)

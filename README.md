@@ -94,8 +94,15 @@ python -m venv .venv
    .venv\Scripts\python tools\jp_mobile\make_update.py key --url https://<发布地址> --out D:\brcm\update
    ```
 
-2. 用上面的 `build_all.py` 命令加 `--update D:\brcm\update\update.json` 生成安装包。每个发出去的安装包都复制一份到别的目录留着，以后的更新包要和它比较。`data\build` 里的同名文件下次生成时会被覆盖。
-3. 改了代码或数据之后，先用 `build_all.py` 重新生成数据（这次去掉 `--apk` 和 `--update`，只生成数据），再打更新包。`--number` 每次加一：
+2. 生成一次安装包签名密钥，密码用字母和数字，至少 6 位。`keytool` 随 Java 一起装，提示找不到时写 Java 安装目录里 `bin\keytool.exe` 的完整路径。再用记事本新建 `D:\brcm\update\release.txt`，只写这个密码，编码选 UTF-8：
+
+   ```
+   keytool -genkeypair -keystore D:\brcm\update\release.jks -alias release -keyalg RSA -keysize 4096 -validity 20000 -dname "CN=release" -storepass <密码> -keypass <密码>
+   ```
+
+   `release.jks` 和 `release.txt` 也只留在自己电脑上并备份：丢了以后，新安装包就不能覆盖安装，玩家要先导出存档（见「换手机、重装之前」）再卸载重装。以前用别的密钥签的安装包也一样。
+3. 用上面的 `build_all.py` 命令加 `--update D:\brcm\update\update.json --keystore D:\brcm\update\release.jks` 生成安装包。每个发出去的安装包都复制一份到别的目录留着，以后的更新包要和它比较。`data\build` 里的同名文件下次生成时会被覆盖。
+4. 改了代码或数据之后，先用 `build_all.py` 重新生成数据（这次去掉 `--apk`、`--update` 和 `--keystore`，只生成数据），再打更新包。`--number` 每次加一：
 
    ```
    .venv\Scripts\python tools\jp_mobile\make_update.py pack --apk <发出去的安装包> --cache D:\brcm\files --key D:\brcm\update\private.json --out D:\brcm\update --number 1
@@ -103,11 +110,11 @@ python -m venv .venv
 
    日文版再加 `--lang jp`。发过几个安装包时，每个还要支持的都各打一次，`--out` 用同一个目录。
 
-4. 把 `D:\brcm\update` 里新的 `update-….zip` 传到发布地址，传完再传 `index.json`。`index.json` 和 `versions.json` 在本地都要留着，下次打包要接着用。
+5. 把 `D:\brcm\update` 里新的 `update-….zip` 传到发布地址，传完再传 `index.json`。`index.json` 和 `versions.json` 在本地都要留着，下次打包要接着用。
 
 更新包里只有和安装包不同的部分。有整份的资源、图片或数据时会停下来列出文件名，确认不是原游戏的内容再加 `--whole`。
 
-有些改动更新包带不了，要换安装包：客户端程序、`apk_inject_java`、`app_boot.py`、`local_server.py`、`updater.py`。更新包太大时也可以换。做法是先运行 `make_update.py key --build 2`（其余参数不变，编号每次加一），再生成新安装包。然后给旧安装包打更新包时加上 `--build 2 --apk-url <下载页> --note "<说明>"`，旧版玩家启动时会看到提示，点了用浏览器打开下载页。
+有些改动更新包带不了，要换安装包：客户端程序、`apk_inject_java`、`app_boot.py`、`local_server.py`、`updater.py`。更新包太大时也可以换。做法是先运行 `make_update.py key --build 2`（其余参数不变，编号每次加一），再按第 3 步用同一个 `--keystore` 生成新安装包。然后给旧安装包打更新包时加上 `--build 2 --apk-url <下载页> --note "<说明>"`，旧版玩家启动时会看到提示，点了用浏览器打开下载页。
 
 ### 开发时让服务器跑在电脑上
 
