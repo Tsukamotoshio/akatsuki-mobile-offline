@@ -4,7 +4,7 @@
 客户端的每个 RPC 模块在这里都有一个文件，或者列在 NOT_PLANNED 里说明为什么不做（测试检查没有漏的）。
 接一条命令 = 在那个模块的 register 里加一条路由；没有路由的请求只记一条日志。哪些命令有路由，运行 tools/jp_mobile/rpc_coverage.py 看。
 """
-from . import (achievement, airship, arena, backpack, battle, beginner_carnival, challenge, chatroom, conquering, currency,
+from . import (achievement, airship, arena, backpack, battle, beginner_carnival, challenge, chatroom, comeback, conquering, currency,
                dungeon, endless_tower, energy, equipment, event_dungeon, expedition, exploration, friend, gacha, general, guild,
                level, limited_reward, login, login_bonus, mail, mall, market, monster_book, notification,
                offline_reward, orbment, progressive_data, quest, raid, ranking, referee, role, role_shop, session,
@@ -13,7 +13,7 @@ from . import (achievement, airship, arena, backpack, battle, beginner_carnival,
 from ..save import SHARED_KEYS
 
 ALL = (session, general, status, energy, currency, notification, monster_book, backpack, equipment, role, beginner_carnival,
-       orbment, star_stone, star_plate, role_shop, level, mail, login_bonus, achievement, shop, gacha, mall,
+       orbment, star_stone, star_plate, role_shop, level, mail, login_bonus, comeback, achievement, shop, gacha, mall,
        quest, trigger, exploration, event_dungeon, dungeon, battle, endless_tower, challenge,
        airship, expedition, training_event, arena, conquering,
        offline_reward, limited_reward, progressive_data, guild, market, friend, chatroom, referee, raid, ranking)

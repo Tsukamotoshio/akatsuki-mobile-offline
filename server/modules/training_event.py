@@ -89,14 +89,14 @@ def new_day(ctx, day, previous):
     这个会话还没同步过（登录时 new_day 在 Sync 之前）就什么都不推，Sync 会发全量。"""
     if ctx.design is None:
         return
-    work = ctx.work(("qb_entrance",))
+    work = ctx.work(("qb_entrance",), read=(TE.COMEBACK,))
     TE.new_day(ctx.design, work)
     ctx.put_work(work)
     sent = ctx.state(SENT_KEY)
     if sent is None:
         return
     now = ctx.clock.now().timestamp()
-    want = TE.hidden_data(ctx.design, now)
+    want = TE.hidden_data(ctx.design, now, TE.back_since(work))
     for rid in sorted(set(want) - set(sent)):
         ctx.send(C_TRAINING_EVENT, u32=[[M.down["Activate"]], [0, rid, want[rid]]], u64=[[0]], strs=[[]])
     for rid in sorted(set(sent) - set(want)):
@@ -111,7 +111,7 @@ def register(router):
         ctx.attempt("上一关的任务", finish_last, ctx)
         work = ctx.work(SAVE_KEYS, read=TE.READ)
         now = ctx.clock.now().timestamp()
-        hidden = TE.hidden_data(ctx.design, now)
+        hidden = TE.hidden_data(ctx.design, now, TE.back_since(work))
         ctx.put(SENT_KEY, sorted(hidden))
         ctx.send(C_TRAINING_EVENT, u32=[[M.down["Sync"]], [0, TE.panel_seconds(now)]], u64=[[rid]],
                  strs=[[json.dumps(TE.sync_data(work, hidden), separators=(",", ":"))]])

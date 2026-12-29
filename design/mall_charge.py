@@ -7,6 +7,9 @@
   - 商城行 9001 起，页签 0、_currency_type 0（现金）、_price 是日元；_registration_id 写成 local.bc.<有偿本金>.<附送无偿>，服务器靠它认出这是充值行
     （services/mall.charge_of），按本金记有偿 BC、附送记无偿 BC（services/currency.charge；规则来自游戏内文本：购买时的おまけ和游戏里得到的算无偿）；
   - 礼盒行 9100001 起，内容是 BC 合计数（客户端显示用，服务器不靠它发）。
+  - 商城行 9011 起，页签 3：大乱闘VIPパス，5 周各一种，免费、每种限领 1 次（用户定；原版是有償 BC 1280，表里只剩两周的商品行）。
+    _registration_id 写成 local.brawl.<第几周，从 0 起>，服务器只在那一周上架（services/mall.is_valid）；给的物品 7170 – 7174 是 VIP 关的进入条件，
+    原版的使用期限（到下次维护）不做。
 写进 mall_JAPAN / giftbox_JAPAN 两张叠加表（客户端和服务器都把基础表和 _JAPAN 叠加表合并着读）。
   - 图标：sprite 801 – 806（ui_prepaid_item_01 – 06）是和米拉包（817 – 822）成对的 6 个档位图标，按档位顺序用；
   - 价格按钮：客户端对现金价格显示「货币符号文本 + 价格 / 100」（符号是文本 2001817「￥」），要写成「無料」得同时改客户端：
@@ -45,6 +48,10 @@ REGISTRATION = "local.bc."
 # （日元标价, 有偿 BC 本金, 附送的无偿 BC）——自定
 TIERS = ((120, 120, 0), (480, 480, 30), (1000, 1000, 100), (3000, 3000, 400), (5000, 5000, 750), (10000, 10000, 2000))
 
+PASS_ROW, PASS_BOX, PASS_ITEMS, PASS_TAB, PASS_ICON = 9011, 9100011, (7170, 7171, 7172, 7173, 7174), 3, 839
+PASS_PRICE = 1280                              # 原价。不收钱，但客户端对小于 1 的价格显示 PRICE_ERROR 并禁用购买按钮
+PASS_NAME, PASS_DESC = "大乱闘VIPパス", "大乱闘ステージ-VIPに何度でも挑戦できるようになります。"
+
 
 def mall_rows():
     rows = []
@@ -59,12 +66,20 @@ def mall_rows():
     return rows
 
 
+def pass_rows():
+    return [{**mall_rows()[0], "_tab": PASS_TAB, "_times_limited": 1, "_name": PASS_NAME, "_goods_box": PASS_BOX + week, "_price": PASS_PRICE,
+             "_registration_id": "local.brawl.%d" % week, "_tag_text": "", "_icon": PASS_ICON, "_desc": PASS_DESC, "_id": PASS_ROW + week}
+            for week in range(len(PASS_ITEMS))]
+
+
 def giftbox_rows(slots=25):
+    goods = [(FIRST_BOX + n, 1, 1, paid + bonus) for n, (_, paid, bonus) in enumerate(TIERS)]             # 货币 1 = BC
+    goods += [(PASS_BOX + week, 2, item, 1) for week, item in enumerate(PASS_ITEMS)]                      # 物品
     rows = []
-    for n, (_, paid, bonus) in enumerate(TIERS):
+    for box, kind, pid, amount in goods:
         types, pids, amounts = [0] * slots, [0] * slots, [0] * slots
-        types[1], pids[1], amounts[1] = 1, 1, paid + bonus               # 货币 1 = BC
-        rows.append({"_typeData": types, "_pidData": pids, "_amountData": amounts, "_id": FIRST_BOX + n})
+        types[1], pids[1], amounts[1] = kind, pid, amount
+        rows.append({"_typeData": types, "_pidData": pids, "_amountData": amounts, "_id": box})
     return rows
 
 
@@ -102,7 +117,7 @@ def build(bundle_dir, out_dir):
     texts = _read(two, TEXT_TABLES, schema)
     if set(texts) != set(TEXT_TABLES):
         raise FileNotFoundError("%s 里没有 %s" % (two, " 和 ".join(TEXT_TABLES)))
-    mall = _keep(tables["mall_JAPAN"], FIRST_ROW) + mall_rows()
+    mall = _keep(tables["mall_JAPAN"], FIRST_ROW) + mall_rows() + pass_rows()
     boxes = _keep(tables["giftbox_JAPAN"], FIRST_BOX) + giftbox_rows()
     pack.patch_bundle(one, os.path.join(out_dir, os.path.basename(one)), {"mall_JAPAN": mall, "giftbox_JAPAN": boxes})
     for name, rows in texts.items():
@@ -123,8 +138,8 @@ def main():
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     added = build(a.bundles, a.out)
-    print("补了 %d 个充值档位 → %s" % (len(TIERS), a.out))
-    for r in added[-len(TIERS):]:
+    print("补了 %d 个充值档位、%d 种 VIP 通行证 → %s" % (len(TIERS), len(PASS_ITEMS), a.out))
+    for r in added[-len(TIERS) - len(PASS_ITEMS):]:
         print("  %s（客户端上标「%s」）" % (r["_name"], FREE))
 
 

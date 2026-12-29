@@ -1,5 +1,6 @@
 """商城（services/mall 和 modules/mall）：哪些商品现在有效、买一件（扣费 / 免费、限购和重置、放不下不买）、同步和购买的应答形状。不依赖游戏数据，表是假的。"""
 import copy
+import importlib.util
 import json
 import os
 import sys
@@ -244,3 +245,26 @@ def test_the_offline_bonus_day_pass_costs_paid_bc_and_sells_once_a_day(monkeypat
     [told] = [o for o in out if o.index == C_OFFLINE_REWARD]
     assert told.u32[0] == (19,) and json.loads(told.strs[0][0]) == {"high_time_stamp": int(NOW.timestamp())} and s["currencies"]["1"] == [500, 400]
     assert call(s, N.BUY, [M.OR.GOODS])[0].s32[1][0] == M.ILLEGAL_TIMES and s["currencies"]["1"] == [500, 400]
+
+
+def test_brawl_passes_are_free_and_sold_only_in_their_own_week(monkeypatch):
+    rows = {20 + n: goods(20 + n, _currency_type=0, _times_limited=1, _registration_id="local.brawl.%d" % n) for n in range(5)}
+    monkeypatch.setitem(TABLES, "mall", rows)
+    day = lambda n: datetime(2023, 6, 1 + n, 12, tzinfo=JST)                               # 2023-06-01 是第一周的周四
+    on_sale = lambda now, s: list(M.valid_goods(Design(), s, now.timestamp(), now.date())["goods_dic"])
+    assert [on_sale(day(n), setup()) for n in (0, 6, 7, 28)] == [["20"], ["20"], ["21"], ["24"]]
+    s, now = setup(), day(7)
+    assert M.buy(Design(), s, 21, 1, now.timestamp(), now.date(), R_)["got"]["items"] and s["currencies"]["1"] == [500, 0]
+    for row in (20, 21):                                                                  # 不是这一周的、领过的
+        with pytest.raises(M.Refused):
+            M.buy(Design(), s, row, 1, now.timestamp(), now.date(), R_)
+
+
+def test_pass_rows_give_the_items_the_vip_stages_ask_for():
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "design", "mall_charge.py")
+    spec = importlib.util.spec_from_file_location("t_mall_charge", path)
+    C = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(C)
+    boxes = {b["_id"]: b for b in C.giftbox_rows()}
+    given = [(r["_registration_id"], boxes[r["_goods_box"]]["_typeData"][1], boxes[r["_goods_box"]]["_pidData"][1]) for r in C.pass_rows()]
+    assert given == [("local.brawl.%d" % n, 2, 7170 + n) for n in range(5)] and all(M.charge_of(r) is None and r["_price"] > 0 for r in C.pass_rows())

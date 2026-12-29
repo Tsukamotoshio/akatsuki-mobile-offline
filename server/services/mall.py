@@ -14,6 +14,7 @@ _reset_type 限购次数的重置周期、_goods_box 内容（giftbox）、_curr
   - _bonus_mail_id 表里全是 0，不处理。
 高級放置ボーナス（offline_reward.GOODS，内容栏是空的）：买的是当天的领取资格，当天买过就不再卖。
 BC 充值行（现金标价、_registration_id 是 local.bc.…，design/mall_charge.py 补的）：点一下得到有偿 BC（本金）和无偿 BC（附送），不扣钱（用户定）。
+大乱闘VIPパス（同一个脚本补的，_registration_id 是 local.brawl.<周>）：现金标价所以免费，只在大乱闘轮到那一周时有效。
 存档键：mall_bought {商品行: [周期号, 已买份数]}、mall_start {商品行: 第一次出现的时间戳}。
 错误码（MallRpcErrno）：1026 同步错、1027 不在时间窗、1028 次数不对、1029 商品不对、1030 钱不够。
 """
@@ -27,6 +28,7 @@ from .bag import Rules
 from .gacha_pools import QuestView
 from .mail import bag_fits
 from .role_instances import add_dupes, grant, slots_left
+from . import training_event as TE
 from . import trigger as TR
 
 SUCCESS, SYNC_ERROR, ILLEGAL_PERIOD, ILLEGAL_TIMES, ILLEGAL_GOODS, CURRENCY_INSUFFICIENT, UNKNOWN = 1025, 1026, 1027, 1028, 1029, 1030, 65535
@@ -88,6 +90,9 @@ def bought(s, row, day):
 
 def is_valid(design, s, row, now):
     if not in_window(row, now):
+        return False
+    source, _, week = str(row["_registration_id"]).rpartition(".")
+    if source == "local.brawl" and int(week) != TE.brawl_week(TE.today(now)):
         return False
     tid = row["_trigger_id"]
     if not tid:

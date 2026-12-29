@@ -33,9 +33,10 @@ from .mail import bag_fits
 from .gacha_pools import QuestView
 
 PENDING = "qb_pending"                                                    # 打赢了、任务还没完成的一关 {"quest": 任务}：面板重开时才完成，报酬的弹窗要在街区里弹（旧存档里带 "te"，礼盒也还没发）
+COMEBACK, COMEBACK_EVENT = "comeback", "3-10009#2"                         # 存档键：回归的账号 {"since": 哪天回来的, …}（services/comeback）；回归期间开放的那一期
 SAVE_KEYS = ("training_cleared", "qb_entrance", "qb_purchase", PENDING)
 KEYS = (*SAVE_KEYS, *EN.KEYS, *B.STORE, "currencies")
-READ = ("quests", "player_lv", "orbments", "backpack_buys", "ship_bonus", "achievements")             # backpack_buys：背包变化推送里算容量要读；achievements：扫荡要看评价星达成了没有
+READ = (COMEBACK, "quests", "player_lv", "orbments", "backpack_buys", "ship_bonus", "achievements")             # backpack_buys：背包变化推送里算容量要读；achievements：扫荡要看评价星达成了没有
 RUSH_ITEM, RUSH_MAX = 98, 10                                              # TrainingEventRushDefine：自動訓練チケット（物品 98）每回 1 张，一次 1 – 10 回
 JST_HOURS, RESET_HOURS = 9, 6
 HISTORIC_BEFORE = "203001010000"                                           # 日期窗在这之前结束的关卡是「历史关卡」：设计包里改成靠 hidden 开关（design/training_event_open.py），由排期决定开不开
@@ -145,11 +146,14 @@ def brawl_week(day):
     return ((day - BRAWL_START).days // 7) % BRAWL_WEEKS
 
 
-def open_rows(design, day, config=None):
-    """这个业务日开着的历史关卡（关卡号集合）：大乱闘当周的所有章，加上配置里选中的活动里已经到开放日的关。"""
+def open_rows(design, day, config=None, back=None):
+    """这个业务日开着的历史关卡（关卡号集合）：大乱闘当周的所有章，加上配置里选中的活动里已经到开放日的关；back：这个账号哪天回归的，回归活动照原来的天数开。"""
     cat = catalog(design)
     out = set(cat.brawl[brawl_week(day)])
-    for key, since in (schedule.config()["training_event"] if config is None else config).items():
+    chosen = list((schedule.config()["training_event"] if config is None else config).items())
+    if back and (act := cat.activities.get(COMEBACK_EVENT)) and day <= date.fromisoformat(back) + (date.fromisoformat(act["end"]) - date.fromisoformat(act["start"])):
+        chosen.append((COMEBACK_EVENT, back))
+    for key, since in chosen:
         act = cat.activities.get(key)
         if act:
             start = date.fromisoformat(since)
@@ -161,9 +165,13 @@ def today(now_ts):
     return business_day(datetime.fromtimestamp(now_ts, timezone.utc))
 
 
-def hidden_data(design, now_ts):
+def back_since(s):
+    return (s.get(COMEBACK) or {}).get("since")
+
+
+def hidden_data(design, now_ts, back=None):
     """Sync 的 hidden / Activate 的值：{关卡号: HIDDEN_AT}。"""
-    return {rid: HIDDEN_AT for rid in open_rows(design, today(now_ts))}
+    return {rid: HIDDEN_AT for rid in open_rows(design, today(now_ts), back=back)}
 
 
 def weekday_open(row, now_ts):
@@ -223,7 +231,7 @@ def startable(design, s, te, now_ts):
     if row is None or not weekday_open(row, now_ts):
         raise Refused("不在开放时间")
     if historic(row):
-        if te not in open_rows(design, today(now_ts)):
+        if te not in open_rows(design, today(now_ts), back=back_since(s)):
             raise Refused("这一期活动没开放")
     elif not in_window(row, now_ts):
         raise Refused("不在开放时间")
