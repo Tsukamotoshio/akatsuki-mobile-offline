@@ -54,3 +54,15 @@ def test_first_table_may_keep_the_japanese():
     ja, zh = [{"_id": 1, "_text": "東京都"}], [{"_id": 1, "_text": "宜蘭縣"}]
     assert T.merge(ja, zh)[0] == {1: "宜蘭縣"}
     assert T.merge(ja, zh, first={"東京都": "東京都"}) == ({}, {})                            # 没进结果的行，写表时就是日文原文
+
+
+def test_kanji_only_text_gets_traditional_glyphs():
+    ja = [{"_id": 1, "_text": "(1/8) 大乱闘-VIP"}, {"_id": 2, "_text": "剣技"}, {"_id": 3, "_text": ""}, {"_id": 4, "_text": "戦うみっしぃ"}, {"_id": 5, "_text": "市長"}]
+    zh = [{"_id": 2, "_text": "剣術"}]
+    assert T.merge(ja, zh) == ({1: "(1/8) 大亂鬥-VIP", 2: "劍術"}, {"戦うみっしぃ": 4})
+    assert T.traditional("戦う") == "戦う"                                                    # 含假名的是日文
+
+
+def test_borrowed_translations_get_the_current_numbers():
+    ja = [{"_id": 1, "_text": "LV3：ダメージ+38%"}]
+    assert T.merge(ja, [], {"LV3：ダメージ+38%": "等級3：傷害+19%"})[0] == {1: "等級3：傷害+38%"}

@@ -6,6 +6,7 @@
   2. 官方繁中：不空、不含假名，格式码（颜色、{N}）和日文一致，数字一致（写成汉字的也算）；效果说明（带 +N、N%、级数）连单位一起比——
      「LVn：…」一类两边逐个子句说的东西（STR、範圍、機率……）和单位都对得上的，把日文的数字代进去，其余视为过期；对白里的数字写法两边本来就不同，不比；
   3. 同一句日文在别的译文表（--csv）或本表别的行有译文的，用它。
+全是汉字的日文（「大乱闘」）不用译，和译文里混进来的日文字形、简体字一样，换成繁体字。
 服务器读的是 data/design/ 里导出的日文 JSON（战斗规则从日文说明里读），这个工具不碰。
 
 用法：python tools/jp_mobile/design/text_tc.py --bundles <现在在用的 design_bin_1_*、design_bin_2_* 所在目录> --out <输出目录>
@@ -31,6 +32,18 @@ CLAUSE = re.compile(r"([\n、。，,：:])")
 KANJI = {**{c: str(i) for i, c in enumerate("〇一二三四五六七八九")}, "两": "2", "兩": "2", "雙": "2", "十": "10", "百": "100"}
 # 数字说的是什么：日文、繁中写法不同的先统一，再看子句里有哪几个
 SAME = (("範囲", "範圍"), ("遅延", "延遲"), ("確率", "機率"), ("ダメージ", "傷害"), ("クリティカル", "爆擊"), ("攻撃", "攻擊"), ("回復", "恢復"), ("耐性", "抗性"), ("ターン", "回合"))
+# 日文新字体、官方繁中里混进来的简体字（最后一行）→ 繁体字。只收译文里用过的繁体字（没用过的字体里可能没有）；「发」「冲」按现有文本取的是發、衝
+GLYPHS = str.maketrans(
+        "乱闘獣戦覚総実発変伝検証説読続経継軽転関対単団図剣険験黒鉄薬楽気圧従悪恵応拡拠択撃数断権歳毎焼犠独猟画痩砕穏絵縄聴臓蔵覇"
+        "観触訳誉譲豊辺遅酔鋭錬録隠隣霊顔騒黙齢両仮価児効収営厳壊売専将届弾当徳恋払捜斉旧暁様歓殴涙満滞状県荘郷随雑頼駆髪国会学体"
+        "宝号点党来万処声礼帰参桟栄労励勧区医塩増拝条横歴残殻温湾湿焔灯争称稲緑縁聡脳舎艶装静頬黄亜剤巻廃弥悩悦懐抜挟査欧済盗絶脱"
+        "覧奥姫徴芸円写双与働呪囲担値兎氷内猫晩縦乗靭"
+        "击发领务报线龙锤银态弹识纯锋锐冲扫镇压凉环强骤护灵敌变编请错讯误检换兑动猎鹰风驱长枪羁从毁卫级轨灭拥浑开掷溃挥极圣坏",
+        "亂鬥獸戰覺總實發變傳檢證說讀續經繼輕轉關對單團圖劍險驗黑鐵藥樂氣壓從惡惠應擴據擇擊數斷權歲每燒犧獨獵畫瘦碎穩繪繩聽臟藏霸"
+        "觀觸譯譽讓豐邊遲醉銳鍊錄隱鄰靈顏騷默齡兩假價兒效收營嚴壞賣專將屆彈當德戀拂搜齊舊曉樣歡毆淚滿滯狀縣莊鄉隨雜賴驅髮國會學體"
+        "寶號點黨來萬處聲禮歸參棧榮勞勵勸區醫鹽增拜條橫歷殘殼溫灣濕焰燈爭稱稻綠緣聰腦舍豔裝靜頰黃亞劑卷廢彌惱悅懷拔挾查歐濟盜絕脫"
+        "覽奧姬徵藝圓寫雙與動咒圍擔值兔冰內貓晚縱乘韌"
+        "擊發領務報線龍錘銀態彈識純鋒銳衝掃鎮壓涼環強驟護靈敵變編請錯訊誤檢換兌動獵鷹風驅長槍羈從毀衛級軌滅擁渾開擲潰揮極聖壞")
 TOPIC = re.compile("[A-Z]{2,3}|" + "|".join(zh for _, zh in SAME))
 
 
@@ -75,6 +88,11 @@ def fit(ja, zh):
     return NUMBER.sub(lambda m: next(new) + m[2], unicodedata.normalize("NFKC", zh)).replace(":", "：").replace(",", "，")
 
 
+def traditional(text):
+    """不含假名的句子里的日文字形、简体字换成繁体字；含假名的是日文原文或专名，不动。"""
+    return text if KANA.search(text) else text.translate(GLYPHS)
+
+
 def merge(ja_rows, zh_rows, extra=None, column="_text", first=None):
     """→ ({id: 译文}, 还没有译文的 {日文: 第一个 id})。first / extra：{日文: 译文}，比官方繁中优先 / 官方没有时用。"""
     first, extra, zh_by_id = first or {}, extra or {}, {r["_id"]: r[column] for r in zh_rows}
@@ -93,14 +111,16 @@ def merge(ja_rows, zh_rows, extra=None, column="_text", first=None):
             spare.setdefault(ja, text)
     for r in ja_rows:
         ja = r[column]
-        if r["_id"] in out or not KANA.search(ja):
+        if r["_id"] in out or not ja:
             continue
-        text = extra.get(ja) or spare.get(ja)
-        if text:
-            out[r["_id"]] = text
-        else:
+        text = extra.get(ja) or spare.get(ja) if KANA.search(ja) else traditional(ja)
+        if text and KANA.search(ja):
+            text = fit(ja, text) or text                    # 借来的译文数字也可能过期
+        if not text:
             left.setdefault(ja, r["_id"])
-    return out, left
+        elif text != ja:
+            out[r["_id"]] = text
+    return {i: traditional(text) for i, text in out.items()}, left
 
 
 def read_csv(paths):
@@ -157,7 +177,7 @@ def build(bundles, out_dir, texts=(), names=(), todo=None, first=()):
         if MALL in tables:
             # 商城表没有按语言分的副本，名称和说明直接写在表里
             words = {**read_csv(texts), **read_csv(first)}
-            changed[MALL] = [{**r, **{c: words.get(r[c], r[c]) for c in MALL_COLUMNS}} for r in tables[MALL]]
+            changed[MALL] = [{**r, **{c: traditional(words.get(r[c], r[c])) for c in MALL_COLUMNS}} for r in tables[MALL]]
         _sibling("pack").patch_bundle(found[0], os.path.join(out_dir, os.path.basename(found[0])), changed)
         report[base] = (len(done), left)
     if todo:
