@@ -104,10 +104,12 @@ def opening(battle, skill, rules, rng, triggers=lambda sid: (), first=None):
         elif add["case"] in E.DELAYS:
             shifts[unit["order"]] += add["params"][0] * (1 if add["case"] == E.GAIN_DELAY else -1)
     for when, me, t in [(when, me, t) for when in (Q.START, Q.WHILE) for me in S.alive(battle) for t in me["triggers"]]:      # 看条件的，开场就满足的马上给；带当场效果的等第一手结束
-        if Q.ready(me, t, when) and all(_stays(add) for _, add in t["gives"]) and rng.random() * 100 < t["chance"]:
+        if Q.ready(me, t, when) and all(_stays(add) or when == Q.START and add["cures"] for _, add in t["gives"]) and rng.random() * 100 < t["chance"]:
             t["on"], t["times"] = True, t["times"] - (t["times"] > 0)
             for unit, add in [(u, add) for to, add in t["gives"] for u in Q.targets(battle, me, to)]:
-                if _takes(me, unit, add, rules, rng):
+                if add["cures"]:                                   # 「戦闘開始時、敵全体の領域を解除」
+                    ST.attach(unit, add)
+                elif _takes(me, unit, add, rules, rng):
                     _attach(me, unit, add, False)
                     for s in unit["status"]:                       # 表里给了的数值也跟着载体
                         if s["id"] in add.get("parts", ()) and s["params"][0] == add["params"][0] and not s["bound"]:

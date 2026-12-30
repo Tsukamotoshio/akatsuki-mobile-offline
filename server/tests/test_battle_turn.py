@@ -129,6 +129,11 @@ MASTERS = [None, *({"opening": [], "triggers": [trigger], "traits": {M.PHYSICAL:
         TR.make(TR.MISS, [(TR.ME, Q._add(E.LOSE_CP, 1, 20)), (TR.FOE, Q._add(516, 2, 2, 20))], times=1), TR.make(TR.SPARED, [(TR.FOE, Q._add(706, 1, 1, 40))], times=1)]})]),
     TR.make(TR.USE, [(TR.ME, {**Q._add(ST.BASIC, 1), "id": 3, "holds": [TR.make(TR.HURT, [(TR.TEAM, Q._add(516, 5, 2, 25))], times=1)]})]),
     TR.make(TR.FALL, [(TR.FOE, Q._add(E.GAIN_CP, 1, 10)), (TR.FOE, Q._add(678, 2, 1, 20))]),
+    TR.make(TR.FOILED, [(TR.FOE, Q._add(E.EXTRA, 0, 30, 2, 5)), (TR.NEAR, Q._add(516, 2, 2, 20))]),
+    TR.make(TR.STRIKE, [(TR.ME, Q._add(M.MORE, 50)), (TR.ME, Q._add(M.LEECH, 30)), (TR.ME, {**Q._add(M.PIERCING), "cases": list(M.SHIELDS), "domains": ["水"]})]),
+    TR.make(TR.END, [(TR.ME, {**Q._add(768, cap=2), "domain": "水"}), (TR.FOES, {**Q._add(ST.BASIC, 2), "id": 2, "harmful": True, "bars": [""], "holds": [
+        TR.make(TR.HIT, [(TR.GIVER, Q._add(E.GAIN_CP, 1, 10)), (TR.GIVER, Q._add(516, 2, 2, 20))]), TR.make(TR.GONE, [(TR.ME, Q._add(524, 2, 2, 20)), (TR.FOES, Q._add(E.LOSE_HP, 1, 5))])]})], chance=60),
+    TR.make(TR.GUARD, [(TR.ME, Q._add(768, cap=1)), (TR.FOE, Q._add(E.EXTRA, 0, 30, 1)), (TR.FOE, {**Q._add(E.RENEW, 2), "of": 2})], times=4),
     TR.make(TR.MISS, [(TR.FOE, Q._add(ST.BURN, 2))]), TR.make(TR.SPARED, [(TR.FOE, Q._add(ST.STUN, 1))]),
     TR.make(TR.USE, [(TR.TEAM, {**Q._add(ST.BASIC, 2), "id": 1, "holds": [
         TR.make(TR.END, [(TR.ME, Q._add(E.LOSE_CP, 1, 5)), (TR.FOES, Q._add(E.LOSE_HP, 1, 5))]), TR.make(TR.HIT, [(TR.FOE, Q._add(E.EXTRA, 0, 30, 1)), (TR.ME, {**Q._add(E.RENEW, 2), "of": 1})], chance=50),

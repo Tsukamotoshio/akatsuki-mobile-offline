@@ -35,8 +35,8 @@ VALUE_AT = {**dict.fromkeys((*ELEMENT_DEALT, *ELEMENT_TAKEN, *HEALED, *ANY_TARRY
 PHYSICAL, MAGIC, HEAL_ARTS, ARTS_CRITICAL, DRAIN = "physical", "magic", "heal_arts", "arts_critical", "drain"      # unit["traits"]：随机伤害率的上限、回复アーツ、アーツ的暴击率、普攻和战技吸血
 ITEM_HEAL, ITEM_RANGE, ITEM_KEPT = "item_heal", "item_range", "item_kept"      # 也在 traits：回復アイテム的 HP 回复量、道具的射程、回復アイテム不消耗的概率
 CRAFT, ART, ATTACK = 0, 1, 2                                       # skill._type
-PIERCING, IGNORE, FIRM, FEWER = "pierce", "ignore", "firm", "fewer"      # 触发效果给这一次出手的特性：贯穿 "cases" 里的护盾、无视 [%] 的减伤、不击退、连击少打 [几下]
-PERKS = (PIERCING, IGNORE, FIRM, FEWER)
+PIERCING, IGNORE, FIRM, FEWER, MORE, LEECH, SLOW = "pierce", "ignore", "firm", "fewer", "more", "leech", "slow"      # 触发效果给这一次出手的特性：贯穿 "cases" 里的护盾（有 "domains" 的只管这几种領域）、伤害多 [%]、打掉的血转 [%] 给自己、这一招的加速不给自己、无视 [%] 的减伤、不击退、连击少打 [几下]
+PERKS = (PIERCING, IGNORE, FIRM, FEWER, MORE, LEECH, SLOW)
 KINDS = {0: (CRAFT, ART, ATTACK), 1: (ATTACK,), 2: (CRAFT,), 3: (ART,), 4: (ATTACK, CRAFT), 5: (ATTACK, ART), 6: (CRAFT, ART)}      # 参数里的招式种类
 ELEMENTS = range(8)
 TARRY, CAST = 100, 200                                             # 延迟率的两种：出手后、咏唱；加上客户端的键
@@ -60,10 +60,10 @@ def is_magic(skill):
 
 
 # ---- 伤害 ----
-def damage(me, foe, skill, rules, spread=0.0, critical=False, boost=1, luck=0.0, ignore=0):
-    """D.damage，算上双方的状态。luck：0 到 1，主石英随机加成抽到几成；ignore：无视对方百分之几的减伤。"""
+def damage(me, foe, skill, rules, spread=0.0, critical=False, boost=1, luck=0.0, ignore=0, extra=0):
+    """D.damage，算上双方的状态。luck：0 到 1，主石英随机加成抽到几成；ignore：无视对方百分之几的减伤；extra：这一次出手另加百分之几。"""
     kinds = (0, 2 if is_magic(skill) else 1)                       # SkillDamageType：0 都算，1 物理，2 魔法
-    more = _total(me, ELEMENT_DEALT, 2, lambda p: p[1] == foe["element"])
+    more = extra + _total(me, ELEMENT_DEALT, 2, lambda p: p[1] == foe["element"])
     more += _total(me, {BY_TYPE: 1}, 3, lambda p: p[1] in kinds and skill["_type"] in KINDS[p[2]])
     more += luck * me["traits"].get(MAGIC if is_magic(skill) else PHYSICAL, 0)
     full = me["attrs"][S.MAX_HP]
@@ -79,6 +79,11 @@ def damage(me, foe, skill, rules, spread=0.0, critical=False, boost=1, luck=0.0,
 def shield(unit, magic):
     """挡得住这一下的状态，没有是 None。"""
     return next((s for s in of(unit, *SHIELDS) if SHIELDS[s["case"]][1] in (None, magic)), None)
+
+
+def among(status, marks):
+    """护盾在不在「シールド、水/火の領域」这样列出来的里面；没列的是都算。"""
+    return marks is None or status.get("domain", "") in marks
 
 
 def reflects(status):

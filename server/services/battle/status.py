@@ -1,6 +1,6 @@
 """状态：技能附加了什么、中不中、能力值怎么变、不能做什么、回合怎么数。纯函数。
 
-单位身上的状态 = {"id"（status 表）, "case"（StatusCase）, "params"（6 个数，头一个是回合数，0 不限）, "tick"（过了几回合）, "used" / "cap"（用了几次、能用几次，0 不限）, "bound"（跟着哪个状态一起没，0 没有）, "blocks"（挡住哪些 [[状态, StatusCase, 有効率]]，0 是不限）, "src"（谁加的 Order）, "aura"（指挥给的）, "holds"（它带着的触发效果）}，放在 unit["status"]。
+单位身上的状态 = {"id"（status 表）, "case"（StatusCase）, "params"（6 个数，头一个是回合数，0 不限）, "tick"（过了几回合）, "used" / "cap"（用了几次、能用几次，0 不限）, "bound"（跟着哪个状态一起没，0 没有）, "blocks"（挡住哪些 [[状态, StatusCase, 有効率]]，0 是不限）, "src"（谁加的 Order）, "aura"（指挥给的）, "holds"（它带着的触发效果）, "domain"（护盾是哪种領域）, "bars"（再也得不到哪几种领域的护盾）}，放在 unit["status"]。
 能力值：unit["raw"] 是没有状态时的，unit["bare"] 是没算装备的（百分比按它算），unit["attrs"] 是算进状态后的，状态一变就重算。
 做了能力值增减、AILMENTS 里的异常和它们的解除、modifier.py 里的；当场结算的效果（effect.INSTANT）也从 adds 列出，由 turn.py 结算；别的 StatusCase 不附加。
 """
@@ -15,6 +15,7 @@ from . import effect as E
 from . import modifier as M
 from . import state as S
 from . import trigger as Q
+from . import wording as W
 from .hero import MINIMUM, PERCENT, POINT
 
 SYNC, APPEND, REMOVE, TICK, USE = 512, 513, 514, 515, 516          # C_STATUS 的命令；SYNC 换掉整个池
@@ -60,6 +61,7 @@ CURES = {10111: AILMENTS, 10112: DECREASES, 10113: (NO_CRAFT, NO_ART, CHAOS), 10
 # ↑ 解除好几种的。技能和道具的说明对出来的
 SPECIAL = {*REGENS, *CURE, *CURES}                                  # 编号本身有意思，不能借来当图标
 NUMBER = r"(\d+)[%％]の?確率|確率は?(\d+)[%％]"
+FIRM = re.compile(r"※[^\n]*戦闘不能回避(?:効果)?(?:（[^）]*）)?は(?:解除|無効)[/・と](?:無効|解除)[がは]?でき(?:ない|ません)")      # 解除不了的「戦闘不能回避」
 UNSAFE = re.compile("※(物理|魔法)攻撃によりこの効果は貫通が可能")      # 「戦闘不能回避」挡不住的那种攻击
 TOGETHER = re.compile(r"領域」が切れると、[^。\n]*戦闘不能回避[^。\n]*を解除")
 NO_TEXT = (0, 20000)                                               # 文本编号没填、填了空文本
@@ -69,7 +71,7 @@ log = logging.getLogger(__name__)
 # ---- 技能附加的状态 ----
 def adds(design, skill):
     """技能附加的状态 [{"id", "case", "params", "chance", "bonus", "without", "cures", "cap", "bound", "blocks", "harmful"}]，没做的不列。chance：数字或 rules 里的键，bonus：等级加成；without：附加时一起解除哪些（group_rows 的行）；
-    cures：不附加，只解除这些 case；cap：能用几次；bound：跟着哪个护盾状态一起没（「領域」那样，几条不限回合的和有次数的护盾一起给）；blocks：留在身上的时候挡住哪些；harmful：坏的给对方，好的给自己人；beaten：说明写了才有，这个「戦闘不能回避」挡不住魔法（True）还是物理（False）攻击。"""
+    cures：不附加，只解除这些 case；cap：能用几次；bound：跟着哪个护盾状态一起没（「領域」那样，几条不限回合的和有次数的护盾一起给）；blocks：留在身上的时候挡住哪些；harmful：坏的给对方，好的给自己人；domain：护盾是哪种領域（wording.domain）；beaten：说明写了才有，这个「戦闘不能回避」挡不住魔法（True）还是物理（False）攻击。"""
     out, lasting = [], skill["_type"] in (PASSIVE, AURA)
     for n in range(1, 13):
         row = design.row("status", skill["_add%d" % n]) if skill.get("_add%d" % n) else None
@@ -102,11 +104,16 @@ def adds(design, skill):
             if a is not shield and a["case"] in ATTACHED and a["case"] not in M.COUNTED and not a["params"][0]:
                 a["bound"] = shield["id"]
         out.sort(key=lambda a: a is not shield)                    # 护盾先附加，没中的话跟着它的也不给
+    places = [W.domain(m[0]) for m in W.NAMED.finditer(notes_of(design, skill)[0])]
     for a in out:
+        if a["case"] in M.SHIELDS:
+            a["domain"] = places[0] if places else ""
         if a["case"] == M.UNDYING:
             text = notes_of(design, skill)[0]
             if beaten := UNSAFE.search(text):
                 a["beaten"] = beaten[1] == "魔法"
+            if FIRM.search(text):
+                a["firm"] = True
             if shield and TOGETHER.search(text):
                 a["bound"] = shield["id"]
     return out
@@ -241,6 +248,8 @@ def lands(add, target, rules, roll):
 
 def passes(unit, add):
     """身上的免疫放过百分之几。"""
+    if add["case"] in M.SHIELDS and any(M.among(add, s["bars"]) for s in unit["status"] if "bars" in s):
+        return 0
     return min((rate for s in unit["status"] for sid, case, rate in s["blocks"] if sid in (0, add["id"]) and case in (0, add["case"])), default=100)
 
 
@@ -267,7 +276,8 @@ def stacked(unit, add):
 def attach(unit, add, src=None, aura=False):
     """src：谁加的（Order）；aura：是指挥给的。"""
     if add["cures"]:
-        return remove(unit, lambda s: s["case"] in add["cures"])
+        safe = [M.UNDYING] if E.STRIP not in add["cures"] and passes(unit, {"id": 0, "case": E.STRIP}) == 0 else []      # 「必ず」：不管这种免疫
+        return remove(unit, lambda s: s["case"] in add["cures"] and s["case"] not in safe and not s.get("firm") and (s["case"] not in M.SHIELDS or M.among(s, add.get("domains"))))
     if add["bound"] and not any(s["id"] == add["bound"] for s in unit["status"]):
         return []
     if any(s["id"] == add["id"] and not s["params"][0] and not s["cap"] and strength(s["params"]) >= strength(add["params"]) for s in unit["status"]):
@@ -282,9 +292,9 @@ def attach(unit, add, src=None, aura=False):
             any(row[k] for k in ("_statusId", "_statusCase")) and row["_statusId"] in (0, s["id"]) and row["_statusCase"] in (0, s["case"]) for row in add["without"])
 
     out = remove(unit, replaced)
-    if add["case"] == BASIC and not add["blocks"] and "holds" not in add and add["id"] not in REGENS:                 # 只解除，自己不留下
+    if add["case"] == BASIC and not add["blocks"] and "bars" not in add and "holds" not in add and add["id"] not in REGENS:                 # 只解除，自己不留下
         return out
-    status = {"id": add["id"], "case": add["case"], "params": add["params"], "tick": 0, "used": 0, "cap": add["cap"], "bound": add["bound"], "blocks": add["blocks"], "src": src, "aura": aura, **{k: add[k] for k in ("last", "beaten") if k in add}, **({"holds": copy.deepcopy(add["holds"])} if "holds" in add else {})}
+    status = {"id": add["id"], "case": add["case"], "params": add["params"], "tick": 0, "used": 0, "cap": add["cap"], "bound": add["bound"], "blocks": add["blocks"], "src": src, "aura": aura, **{k: add[k] for k in ("last", "beaten", "firm", "domain", "bars") if k in add}, **({"holds": copy.deepcopy(add["holds"])} if "holds" in add else {})}
     unit["status"].append(status)
     refresh(unit)
     return [*out, (ADDED, status)]
@@ -308,6 +318,28 @@ def renew(unit, sid, turns):
     out = []
     for s in kept:
         out += attach(unit, {**s, "params": [turns, *s["params"][1:]], "without": [], "cures": []}, s["src"], s["aura"])
+        if "holds" in s and out[-1][0] == ADDED:
+            out[-1][1]["holds"] = s["holds"]                       # 还是那几个触发，剩几次接着算
+    return out
+
+
+def spread(me, unit, sid, turns):
+    """me 身上的这个状态和跟着它的，照样给 unit 一份。"""
+    out = []
+    for s in sorted((s for s in me["status"] if sid in (s["id"], s["bound"])), key=lambda s: s["id"] != sid):
+        out += attach(unit, {**s, "params": [turns, *s["params"][1:]], "without": [], "cures": []}, s["src"])
+    return out
+
+
+def refill(unit, pool, trigger, add, src):
+    """「「緋の領域」/1回を再獲得する」：同一种領域的护盾，连同带着 trigger 的状态和跟着它们的，照样从头再来。pool：护盾用掉之前身上的状态。"""
+    old = next((s for s in pool if s["case"] in M.SHIELDS and s.get("domain", "") == add["domain"]), add)
+    kin = [s for s in pool if any(x is trigger for x in s.get("holds", ()))]
+    while more := [s for s in pool if s is not old and not any(s is k for k in kin) and s["bound"] and s["bound"] in (old["id"], *(k["id"] for k in kin))]:
+        kin += more
+    out = attach(unit, {**add, "id": old["id"], "bound": 0}, src)
+    for s in kin:
+        out += attach(unit, {**s, "params": [add["params"][0] * bool(s["params"][0]), *s["params"][1:]], "without": [], "cures": []}, s["src"], s["aura"])
         if "holds" in s and out[-1][0] == ADDED:
             out[-1][1]["holds"] = s["holds"]                       # 还是那几个触发，剩几次接着算
     return out

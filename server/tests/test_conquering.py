@@ -243,7 +243,7 @@ def test_hardened_battle_has_no_death_no_revival_and_half_the_healing():
     act, _ = turn(fight)
     revive = {**K.load(B.Design(), B.NEAR), "_power": 0, "adds": [{"case": E.REVIVE, "params": (1, 50, 0, 0, 0, 0), "harmful": False}]}
     act._heal(me, down, revive, {})
-    assert down["hp"] == 0 and act._reached(me, "team", revive["adds"][0], []) == []
+    assert down["hp"] == 0 and act._reached(me, "team", revive["adds"][0], [], None) == []
 
 
 def test_enemies_built_like_heroes_are_sent_as_role_data():

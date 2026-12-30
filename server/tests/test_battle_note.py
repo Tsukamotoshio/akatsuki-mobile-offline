@@ -209,13 +209,13 @@ def test_what_belongs_to_a_timed_status_is_not_ours():
     item, = N.items(text)
     (when, _, effects), = N.parse(item)[0]
     assert (when, [(x["to"], x["case"], x["params"][0]) for x in effects]) == (Q.USE, [(Q.FOES, 707, 3), (Q.FOES, "carrier", 3)])
-    assert N.items("補助クラフト（Passive）：敵全体\n戦闘開始時、「エアー」/1ターンを付与\n・行動終了時、CP-10")[0].count("\n") == 2
+    assert N.items("補助クラフト（Passive）：敵全体\n戦闘開始時、「エアー」/1ターンを付与\n・行動終了時、CP-10")[0].count("\n") == 1
     assert len(N.items("A.行動終了時、CP+10\nB.行動終了時、HP+5%")) == 2
 
 
 def test_lines_under_an_unread_line_are_dropped_too():
     found, missed = N.parse("7.敵にダメージを与えると、次の効果を得る。\n・STR+10%\n・防御が成功した場合、次の効果を付与する。\n　・クリティカルダメージ+50%/2ターン\n・DEF+10%")
-    assert [x["case"] for x in found[0][2]] == [516, 518] and len(missed) == 2
+    assert [x["case"] for x in found[0][2]] == [516, 518] and len(missed) == 1
 
 
 def test_statuses_without_an_icon_do_not_share_a_number():
@@ -568,7 +568,7 @@ def test_a_list_that_belongs_to_the_line_above():
 
 @pytest.mark.parametrize("line, expect", [
     ("攻撃クラフト/アーツを使用時、敵に与えるダメージが50%上昇", [(Q.ME, M.BY_TYPE, [1, 0, 6, 50, 50, 0])]),
-    ("水属性攻撃アーツを使用する時、アーツダメージ+60%", [])])
+    ("水属性攻撃アーツを使用する時、アーツダメージ+60%", [(Q.ME, ST.BASIC, [1, 0, 0, 0, 0, 0])])])
 def test_a_bonus_for_some_moves_is_not_piled_up(line, expect):
     found = given("1.戦闘開始時、次の効果「狂撃」/1ターンを発動する。\n・" + line)
     assert [(to, a["case"], a["params"]) for t in found for to, a in t["gives"]] == expect
