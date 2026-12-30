@@ -49,6 +49,11 @@ def settle(ctx):
         ST.play(ctx, "refresh")
 
 
+def hint_over(ctx, qid):
+    ST.play(ctx, "hide", qid)
+    settle(ctx)
+
+
 def gacha_drawn(ctx):
     """抽卡教学看的是抽没抽过。"""
     ctx.attempt("抽卡后的剧情", ST.play, ctx, "happened", "event", "gacha")
@@ -97,6 +102,7 @@ def subscribe(events):
     events.on("new_day", new_day)
     events.on("arrived", lambda ctx: ctx.after(TOWN_DELAY, settle))
     events.on("gacha_drawn", gacha_drawn)
+    events.on("hint_over", hint_over)
     events.on("count", counted)
     events.on("battle_over", battle_over)
     events.on("battle_closed", battle_closed)

@@ -105,3 +105,11 @@ def test_a_full_mailbox_refuses_the_claim_without_marking_it():
     assert not LB.check(D, s, 2, at()) and s["login_bonus"]["groups"]["2"]["checked"] == 0
     s["mails"].pop()
     assert LB.check(D, s, 2, at()) and s["login_bonus"]["groups"]["2"]["checked"] == 1
+
+
+def test_the_banner_shows_once_per_login():
+    seen = lambda session: json.loads(call(session, N.SYNC)[0].strs[0][0])["l_checked"]
+    session = {}
+    assert seen(session) == 0
+    call(session, N.BEGINNER)
+    assert seen(session) == 1 and seen({}) == 0

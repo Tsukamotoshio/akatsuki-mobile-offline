@@ -84,6 +84,7 @@ class Story:
         self.finished = []                                  # 这次完成的任务
         self.checked = set()
         self.opened, self.seen = set(), []                  # 这次请求里开过的教学、教学要看的事
+        self.shown = []                                     # 过一会儿自己收起的教学 [(教学, 几秒)]
 
     # ---- 入口
     def accept(self, qid):
@@ -145,14 +146,19 @@ class Story:
             self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
 
     def tutorials(self):
-        """登录时补上该开的教学（旧存档、换了设置）；开着却没法再练的算做完，不然指引把界面盖住就出不来了。"""
+        """登录时补上该开的教学（旧存档、换了设置）；开着却没法再练的、上次显示过的提示算做完，不然指引把界面盖住就出不来了。"""
         for qid, rule in TU.rules().items():
-            if TU.running(self.s, qid) and ("once" in rule and self.s.get(rule["once"]) or self._spent(qid) or self._missed(qid, rule)):
+            if TU.running(self.s, qid) and ("show" in rule or "once" in rule and self.s.get(rule["once"]) or self._spent(qid) or self._missed(qid, rule)):
                 self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
         for qid in sorted(self.skip):                       # 换设置之前开着的
             if Q.get(self.s, qid):
                 self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
         self._tutorials()
+
+    def hide(self, qid):
+        """提示显示够了：还开着就收起。这时可能在地城或战斗里，别的事不在这里往下走。"""
+        if TU.running(self.s, qid):
+            self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
 
     def click(self, qid):
         """点了任务的光点。返回有没有事发生。"""
@@ -312,6 +318,8 @@ class Story:
     def _open(self, qid):
         """开一个教学，连同练习要用的东西。"""
         self.opened.add(qid)
+        if "show" in TU.rules().get(qid, {}):
+            self.shown.append((qid, TU.rules()[qid]["show"]))
         for tid in TU.opening(self.design, qid):
             self.fire(tid)
 
@@ -418,6 +426,8 @@ def play(ctx, ask, *args, tell=True):
     LV.push(ctx, story.exp)
     if moved or story.exp:                                  # 升级后能接的任务也会变
         ctx.emit_each("quests_moved", finished=story.finished)
+    for qid, seconds in story.shown:
+        ctx.after(seconds, lambda later, qid=qid: later.emit_each("hint_over", qid=qid), key="hint %d" % qid)
     if story.battle:
         ctx.after(BATTLE_DELAY, lambda later: BF.open_story(later, story.battle))
     return result

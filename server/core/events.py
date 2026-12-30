@@ -11,6 +11,7 @@
   count(what, best)           成就计数：{事件: 次数}，事件名见 rules/achievement_counts.json；best（可省）{计数: 值} 只记历来最高的。发出点：各玩法模块。
   arrived()                   客户端到了街区、换了城市。发出点：modules/exploration。
   quests_moved(finished)      任务有变化（接了、走了一步、完成了），或者因为任务升了级；finished 是这次完成的。发出点：services/story。
+  hint_over(qid)              主界面上的提示（教学 qid）显示够了，该收起。发出点：services/story 的定时器，订阅者是 modules/quest。
   dungeon_resumed()           断线续玩回到了地城的楼层里。发出点：modules/dungeon。
   items_changed(before)       这个事务改了背包，before 是改之前的 items（没有是 None）。订阅者只发消息，不再改背包。发出点：Ctx.commit。
   gacha_drawn()               抽了一次卡。发出点：modules/gacha。
@@ -25,7 +26,7 @@
                               玩家点完了结算，或者输了不续战：result {"how", "damage"}。一场只来一次。
 """
 
-KNOWN = {"new_day", "login", "battle_opened", "battle_over", "battle_closed", "count", "combat", "arrived", "gacha_drawn", "story", "quests_moved", "dungeon_resumed", "items_changed"}
+KNOWN = {"new_day", "login", "battle_opened", "battle_over", "battle_closed", "count", "combat", "arrived", "gacha_drawn", "story", "quests_moved", "hint_over", "dungeon_resumed", "items_changed"}
 
 
 class Events:

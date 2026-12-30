@@ -236,6 +236,28 @@ def test_daily_quests_and_explorations_finish_their_tutorials():
     assert open_ones(s) == []
 
 
+@pytest.mark.parametrize("busy, then", (({}, [9090]), ({quest_module.DG.RUN: {"map": 1}}, []), ({quest_module.BF.IN: True}, [])))
+def test_an_invitation_goes_away_by_itself(busy, then):
+    s = done(*[q for q in TU.rules() if q not in (9080, 9090)], 102)
+    waits = []
+    ctx = TS.ctx(s)
+    ctx.timer = lambda seconds, fn, key, always: waits.append((seconds, fn))
+    TS.ST.play(ctx, "refresh")
+    ctx.commit()
+    ctx.run_later()
+    (seconds, hide), = waits
+    assert open_ones(s) == [9080] and seconds == TU.rules()[9080]["show"]
+    later = TS.ctx({**s, **busy})
+    later.events = Events()
+    quest_module.subscribe(later.events)
+    hide(later)
+    later.commit()
+    s = later.session
+    assert open_ones(s) == then                                                                    # 收起一个再显示下一个；在地城和战斗里只收起
+    TS.play(s, "tutorials")
+    assert open_ones(s) == ([9090] if busy else [])                                                  # 登录：显示过的收起，没显示过的开
+
+
 def test_login_finishes_what_can_not_be_practised_any_more():
     pending = lambda *qids: {"quests": {str(q): {"id": q, "status": Q.PENDING, "completed_step": 1, "pending_step": 0} for q in qids}, "currencies": {}}
     s = {**pending(9009), "player_name": "Mike"}                                                    # 名字起过了

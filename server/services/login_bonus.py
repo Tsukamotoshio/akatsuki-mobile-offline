@@ -8,7 +8,7 @@
 天数：日界线是 JST 06:00（core/clock.business_day）；新的一天第一次同步 / 领取时每个组 +1 天（封顶最后一天）；领完当天没领的第二天
 照样 +1（天数是登录天数、不是领取天数）。存档格式沿用旧实现：{"cycle": 业务日序号（距 1970-01-01 的天数）, "groups": {"2": {"day": n, "checked": 已领到第几天}}}。
 同步 JSON（SyncReq 应答）：group_data [{group, day_count, duration_s, duration_e, reward_day, checked, count_per_page 28, cycle}]、
-l_checked 0、active 1（0 时客户端把登录奖励当没开）、second（到下次重置的秒数）。
+l_checked 这次登录看过新手奖励横幅没有、active 1（0 时客户端把登录奖励当没开）、second（到下次重置的秒数）。
 """
 import json
 from datetime import date
@@ -62,7 +62,8 @@ def roll(design, s, now):
     return book
 
 
-def sync_json(design, s, now):
+def sync_json(design, s, now, seen=False):
+    """seen：这次登录里新手奖励的横幅看过了（"l_checked" 为 0 时客户端每次回到街区都弹一次）。"""
     book = roll(design, s, now)
     start = int(start_epoch(book["cycle"]))
     out = []
@@ -72,7 +73,7 @@ def sync_json(design, s, now):
         out.append({"group": g, "day_count": day, "duration_s": start, "duration_e": start + DAY, "reward_day": day,
                     "checked": int(int(rec.get("checked") or 0) == day), "count_per_page": PAGE, "cycle": 0})
     remain = start + DAY - int(now.timestamp())
-    return json.dumps({"group_data": out, "l_checked": 0, "active": 1, "second": remain}, ensure_ascii=False)
+    return json.dumps({"group_data": out, "l_checked": int(seen), "active": 1, "second": remain}, ensure_ascii=False)
 
 
 def check(design, s, group, now):
