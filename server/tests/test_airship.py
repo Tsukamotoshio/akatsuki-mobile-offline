@@ -262,6 +262,8 @@ def test_recipes_come_from_rank_equipment_and_crew():
     h.upgrade_cabin(1)
     assert h.recipes(h.cabin(1)) == {51, 52, 62, 80}                   # 设备也给「研究中」加 1
     assert h.produce(1, 1, 101, 2) == 2 * 3600 * 75 // 100         # 25% 短缩
+    job = h.cabin(1)["produce_line"]["1"]
+    assert job["total"] == 7200 and h.haste_price(job) == 45       # 客户端按没缩短的时间折算：60 BC × 5400 / 7200
     refused(h.produce, 1, 1, 100, 1)                               # 线在用
     refused(h.produce, 1, 2, 100, 1)                               # 没有第 2 条
     refused(h.quick, 1, 1, 100, 6)                                 # 超过一次的批数

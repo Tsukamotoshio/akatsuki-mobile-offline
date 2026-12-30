@@ -32,7 +32,6 @@ upgrade 行的条件（_condition1 / _param1）不在这里，由调用方检查
 LUCK_MAX, CHANCE_MAX, CATALYST_ANY = 100, 100, 1
 CATALYST_CRAFT, CATALYST_AURA, CATALYST_ATTR = 2, 4, 8                 # role._catalyst 的标志位：1 觉醒万能素材（上面）
 CONSUME_DISBAND, CONSUME_ADVANCE, CONSUME_TRAIN, CONSUME_INSTRUCT = 0, 1, 2, 3   # role_consume_context._flags 的位
-TRAINING_MATERIALS_MAX = 5
 NORMAL_MATERIALS = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 5, 7: 5}
 _training_index = {}
 

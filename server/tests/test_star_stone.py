@@ -223,6 +223,13 @@ def test_removing_a_role_unlinks_its_plate_and_stones():
     assert s["items"]["%d@10" % STONE_A]["attr"]["star_stone"]["insert_plate_role_uid"] == ""
 
 
+def test_a_plate_without_a_role_group_gets_it_and_a_known_group_stays():
+    s = {"star_plates": {U: {"role_group_id": 0}}}
+    st = S.Stones(Design())
+    assert st.plate(s, U, 201)["role_group_id"] == 201
+    assert st.plate(s, U, 0)["role_group_id"] == 201
+
+
 def test_strengthen_that_gives_no_exp_is_refused():
     s = setup(A_, D_)
     s["items"]["%d@13" % STONE_A]["attr"] = {"star_stone": {"star_stone_uid": "item-13", "level_tbl": {"id": 2001, "lv": 3, "xp": 0}}}   # 3 级的素材：item_exp 里没有这一级

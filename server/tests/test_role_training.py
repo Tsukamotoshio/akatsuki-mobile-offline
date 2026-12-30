@@ -92,11 +92,18 @@ def test_dupes_are_consumed_one_at_a_time_and_each_has_its_own_level():
     assert 204 in s["roles_owned"] and s["role_dupes"]["204"] == [] and MAT in [u for _, u, _ in T.instances(s)]
 
 
+def test_auto_select_may_send_more_than_five_materials():
+    dupes = ["role-local-204#%d" % i for i in range(1, 9)]
+    s = state(role_dupes={"204": list(dupes)})
+    r = run(s, BASE, dupes)
+    assert r["gained"] + r["overflow"] == 8 * 30 and len(r["consumed"]) == 8 and s["role_dupes"]["204"] == []
+
+
 def test_failures_change_nothing():
     dupe = "role-local-204#1"
     s = state(role_dupes={"204": [dupe]}, role_locked=[MAT2])
     for target, mats, more in [("nobody", [MAT], {}), (BASE, [], {}), (BASE, [BASE], {}), (BASE, [MAT, MAT], {}),
-                                   (BASE, [MAT, MAT2, dupe, PURPLE, FIRE, BLANK], {}), (BASE, ["role-local-999"], {}),
+                               (BASE, ["role-local-999"], {}),
                                (BASE, [MAT2], {}),                                              # 上锁
                                (BASE, [BLANK], {}),                                             # 这类角色不能训练
                                (BASE, [MAT], {"deploy": [204], "deploy_uids": [MAT]}),          # 在编成里

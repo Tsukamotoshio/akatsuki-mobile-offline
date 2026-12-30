@@ -1,4 +1,4 @@
-"""训练（熟練度訓練，PlayerRole.TrainRole）：目标角色吃掉 1 – 5 个素材角色，涨经验、运气，可能涨潜在力、战技。
+"""训练（熟練度訓練，PlayerRole.TrainRole）：目标角色吃掉素材角色（手动最多选 5 个，「自動選択」会一次选到升满为止，个数不限），涨经验、运气，可能涨潜在力、战技。
 
 计算在 services/role_growth（经验、钱、运气、潜在力、战技效果）和 services/craft（战技），这里是整件事：先把客户端筛选素材的
 条件（TrainingRule.GetBaseFilterStatus / GetConsumeFilterStatus）全查一遍，钱够不够查一遍，都过了才一次性改存档，
@@ -69,8 +69,8 @@ def train(design, s, target_uid, material_uids, crafts, rng):
     by_uid = {uid: rid for _, uid, rid in instances(s)}
     if target_uid not in by_uid:
         raise Failed("目标角色不存在")
-    if not 1 <= len(material_uids) <= G.TRAINING_MATERIALS_MAX or len(set(material_uids)) != len(material_uids):
-        raise Failed("素材个数不对")
+    if not material_uids or len(set(material_uids)) != len(material_uids):
+        raise Failed("没有素材或素材重复")
     if target_uid in AS.away(s):
         raise Failed("目标角色在遠征")
     locked = set(s.get("role_locked") or [])

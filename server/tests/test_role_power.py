@@ -12,6 +12,7 @@ from server.ids import C_ROLE, S_ROLE                              # noqa: E402
 from server.modules import role as N                               # noqa: E402
 from server.net.rpc import Rpc                                     # noqa: E402
 from server.services import role_power as P                        # noqa: E402
+from server.services import team as TM                             # noqa: E402
 from server.services import role_training as T                     # noqa: E402
 from server.services.role_data import instances                    # noqa: E402
 from server.tests.ship import aboard                               # noqa: E402
@@ -90,11 +91,9 @@ def test_inherit_clears_kizuna_and_refuses_bad_pairs():
     s = setup(roles_owned=[106, 207], kizuna={"role-local-106": {"members": ["x"], "scores": [1]}, "other": {"members": [U207, "y"], "scores": [2, 3]}})
     P.inherit(Design(), s, "role-local-106", U207)
     assert s["kizuna"] == {"other": {"members": ["y"], "scores": [3]}}
-    base = setup(roles_owned=[106, 207, 302, 406], role_locked=[U207])
-    for a, b, ship in [("role-local-106", "role-local-106", None), ("role-local-106", "nobody", None), ("role-local-106", U207, None),
-                           ("role-local-106", "role-local-302", None), ("role-local-106", "role-local-406", None),
-                           ("role-local-106", "role-local-207", aboard("role-local-106", away=True))]:
-        t = copy.deepcopy({**base, "airship": ship})
+    base = setup(roles_owned=[106, 207, 302, 406])
+    for a, b in [("role-local-106", "role-local-106"), ("role-local-106", "nobody"), ("role-local-106", "role-local-302"), ("role-local-106", "role-local-406")]:
+        t = copy.deepcopy(base)
         before = copy.deepcopy(t)
         with pytest.raises(T.Failed):
             P.inherit(Design(), t, a, b)
@@ -103,6 +102,33 @@ def test_inherit_clears_kizuna_and_refuses_bad_pairs():
     with pytest.raises(T.Failed):
         P.inherit(Design(), poor, "role-local-106", U207)
     assert poor["currencies"]["1"] == [999, 0]
+
+
+def test_locked_or_away_roles_can_inherit_and_stay_where_they_are():
+    ship = aboard("role-local-106", away=True)
+    s = setup(roles_owned=[106, 207], role_locked=[U207], airship=copy.deepcopy(ship))
+    assert P.inherit(Design(), s, "role-local-106", U207)["ids"] == [107, 206]
+    assert s["airship"] == ship and s["role_locked"] == [U207]
+
+
+def test_inherit_with_the_same_form_swaps_the_rest():
+    s = setup(roles_owned=[106, 206], role_lv={"role-local-106": {"lv": 40}, "role-local-206": {"lv": 1}}, equip_lv={"106": [8, 8], "206": [1, 1]})
+    assert P.inherit(Design(), s, "role-local-106", "role-local-206")["ids"] == [106, 206]
+    assert s["role_lv"]["role-local-106"]["lv"] == 1 and s["role_lv"]["role-local-206"]["lv"] == 40 and s["equip_lv"] == {"106": [1, 1], "206": [8, 8]}
+
+
+@pytest.mark.parametrize("owned,deploy,pair", [([106, 107], [106, 107], ("role-local-106", U107)), ([106, 107, 207], [106], ("role-local-106", U207)),
+                                               ([201, 106], None, ("role-local-201", "role-local-106"))])
+def test_inherit_keeps_the_same_people_in_the_lineup(owned, deploy, pair):
+    """剧情加入的、老存档的编成只有角色 id 没有 uid；没存过编成的是初始角色。"""
+    s = setup(roles_owned=owned)
+    if deploy:
+        s["deploy"] = deploy
+    TABLES["role"].setdefault(201, dict(TABLES["role"][206], _id=201))
+    TABLES["role"].setdefault(101, dict(TABLES["role"][106], _id=101))
+    before = TM.main_uids(s)
+    P.inherit(Design(), s, *pair)
+    assert before[0] and TM.main_uids(s) == before
 
 
 def call(session, cmd, texts):
@@ -121,7 +147,8 @@ def test_routes_reply_and_resync():
     out = call(session, N.INHERIT, ["role-local-106," + U207])
     assert cmds(out)[-1] == (C_ROLE, 530) and (C_ROLE, 513) in cmds(out)
     before = copy.deepcopy(session)
-    assert call(session, N.INHERIT, ["nobody," + U207])[0].u32 == ((65535,), (1,)) and session == before
+    out = call(session, N.INHERIT, ["nobody," + U207])
+    assert [r.u32 for r in out] == [((530,), (7102,)), ((530,), ())] and session == before             # 先弹提示，再让界面结束 Loading
     assert call(session, N.RETURN, ["nobody"])[0].u32[1] == (0,) and session == before
 
 

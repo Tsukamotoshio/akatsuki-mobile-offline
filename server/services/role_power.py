@@ -8,7 +8,7 @@
   发的东西放得下才做：角色栏（退回的角色要占位）；背包满了的物品照 bag.grant 的规则（装不下的进不去会让整件事失败）。
 继承：两个角色互换稀有度（角色组不变，形态序号对调：新 id = 自己的 id 去掉形态号再加对方的形态号）、等级、装备熟練度（按角色 id 记的，对应换）、
   潜在力；两个人的羁绊成员解除（别人名下引用这两人的也解除）。条件（InheritRule.CheckCanSet）：两个不同的实例、都不是非常规角色、
-  _returnType 相同且不是负数（★8 / LE），对方对调后的形态在自己的角色组里要存在；两个都没上锁、不在遠征 / 船舱 / 生产。
+  _returnType 相同且不是负数（★8 / LE），对方对调后的形态在自己的角色组里要存在（形态相同的两人只换等级、熟練度和潜在力）。上锁、在船上、遠征中的客户端不拦，这里也不拦。
   费用：基础角色 _returnType 0 → cost 40001（1000 BC），1 → cost 40002（3000 BC）。战技等级文本没列在互换项里，不动。
 """
 from . import airship as AS
@@ -131,13 +131,8 @@ def inherit(design, s, base_uid, other_uid):
         raise Failed("这两个角色不能互相继承")
     new_base = form_id(by_uid[base_uid], by_uid[other_uid] % 100)
     new_other = form_id(by_uid[other_uid], by_uid[base_uid] % 100)
-    if not design.row("role", new_base) or not design.row("role", new_other) or new_base == by_uid[base_uid] and new_other == by_uid[other_uid]:
+    if not design.row("role", new_base) or not design.row("role", new_other):
         raise Failed("对调后的形态不存在")
-    locked = set(s.get("role_locked") or [])
-    doing = AS.behaviors(s)
-    for uid in (base_uid, other_uid):
-        if uid in locked or uid in doing:
-            raise Failed("角色 %s 上锁 / 在编成、船上、遠征" % uid)
     cost_currencies, _ = cost_parts(design.row("cost", INHERIT_COST[base["_returnType"]]))
     if not CUR.can_pay(s, cost_currencies):
         raise Failed("BC 不够")

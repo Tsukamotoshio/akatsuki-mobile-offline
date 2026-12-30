@@ -16,6 +16,7 @@ from .bag import ROLE_PREFIX, STORE, gained
 from .kizuna_book import drop as drop_kizuna
 from .star_book import unlink as unlink_stars
 from .role_data import STARTER_ROLES, base_uid, instances, owned_roles
+from .team import members
 
 BASE_MAX, EXTRA_MAX = 50, 950
 TEAM_SIZE = 4
@@ -153,6 +154,7 @@ def transform(s, uid, old_rid, new_rid):
     形态不变（再誕生）什么都不改。等级、装备熟练度等由调用方处理。"""
     if old_rid == new_rid:
         return
+    lineup = members(s)                                      # 剧情加入的、老存档没有记 uid：换之前先认好每一格是谁
     old_key, new_key = str(old_rid), str(new_rid)
     owned = s.setdefault("roles_owned", list(STARTER_ROLES))
     dupes, gone, overrides = s.setdefault("role_dupes", {}), s.setdefault("role_base_gone", []), s.setdefault("role_uid_override", {})
@@ -172,11 +174,8 @@ def transform(s, uid, old_rid, new_rid):
         _remove_all(gone, old_key)
     if was_base:
         overrides.pop(old_key, None)
-    for ids_key, uids_key in (("deploy", "deploy_uids"), ("team_sub", "team_sub_uids")):
-        ids, uids = s.get(ids_key) or [], s.get(uids_key) or []
-        for i, rid in enumerate(ids):                              # 剧情加入的、老存档没有对应的 uid：算本体
-            if rid == old_rid and (uids[i] == uid if i < len(uids) else was_base):
-                ids[i] = new_rid
+    for row, ids_key, uids_key in zip(lineup, ("deploy", "team_sub"), ("deploy_uids", "team_sub_uids")):
+        s[ids_key], s[uids_key] = [new_rid if u == uid else rid for rid, u in row], [u for _, u in row]
     if new_rid in {int(r) for r in owned}:
         dupes.setdefault(new_key, []).append(uid)
     else:
@@ -222,6 +221,6 @@ def remember_groups(design, s, rids):
     s["role_book"] = sorted(book)
 
 
-def full_message():
-    """角色栏满的提示（General 530 ShowMsg，文本 83「所持隊員數量達到上限了」）：(模块哈希, u32, strs)。"""
-    return C_GENERAL, [[530], [83]], [[]]
+def full_message(text=83):
+    """弹一条提示（General 530 ShowMsg，默认文本 83「所持隊員數量達到上限了」）：(模块哈希, u32, strs)。"""
+    return C_GENERAL, [[530], [text]], [[]]

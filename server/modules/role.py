@@ -4,7 +4,7 @@
 
 上行 PlayerRoleServerCmd(uint cmd, List<uint>, List<string>)；下行 Invoke(uint cmd, List<uint>, List<string>)：
   （客户端把 List<string> 用逗号拼成一个字符串发上来，uid 列表都要按逗号拆）
-  261 训练 strs ["目标 uid,素材 uid,…"]（逗号拼成一个字符串，素材 1 – 5 个）→ 517 [1 成功 / 0 失败]。成功的话，背包变化（素材身上的装备 / 石英放回倉庫）、货币、
+  261 训练 strs ["目标 uid,素材 uid,…"]（逗号拼成一个字符串，素材个数不限）→ 517 [1 成功 / 0 失败]。成功的话，背包变化（素材身上的装备 / 石英放回倉庫）、货币、
       517 之后是整套角色同步（素材没了，客户端按 513 重建角色表）和等级同步（每个角色实例有一条 Level 实体，训练面板按它读等级）。
       规则见 services/role_training、role_growth、craft；同成同败：校验全过才改存档
   262 觉醒 u32 [是否用成功率道具, 1 普通 / 0 究極覺醒] + strs ["目标 uid,素材 uid,…"] → 518 [1 成功 / 0 失败]。校验没过回 0 什么都不动；
@@ -13,7 +13,7 @@
   265 解雇 "uid,uid,…" / 272 全部解雇 "uid,uid,…" → 521 [人数, 退的米拉]；失败回 [0, 0]（不回客户端的解雇界面会一直转圈）。先 513 再 521：
       客户端收到 521 就按当前角色表重画列表，被解雇的还在表里的话图标会留着、再点它客户端什么都不发
   270 换装 [装扮 id] + ["uid"] → 528 ["uid"]（先整套角色同步和等级同步，528 一到面板就按 uid 查角色）；没成功也回 528
-  273 强化继承 "基础 uid,右边 uid" → 530（客户端不读参数，收到就播特效）；失败回 65535 [1]
+  273 强化继承 "基础 uid,右边 uid" → 530（客户端不读参数，收到就播特效）；失败也回 530：界面只等这一条，不回会一直 Loading
   274 强化返还 "uid" → 566 [1 成功 / 0 失败]；成功后退回的角色、物品、货币和整套角色同步一起发（规则见 services/role_power）
   267 升级羁绊关系（friendship_unlock 表是空的，没有可解锁的内容，不开放）→ 523 [0]
   268 设羁绊成员 "主角色 uid,成员 uid,…" → 524 [1] + [KizunaModifyData JSON]（role_uid / old_members / new_members / score_list / group_id_list）；
@@ -53,7 +53,7 @@ from ..services.role_power import inherit, role_return
 from ..services.role_manage import DISBAND_MAX, book, change_avatar, disband, expand
 from ..services.strength import attrs
 from ..services.role_training import Failed, train
-from ..services.role_instances import capacity
+from ..services.role_instances import capacity, full_message
 from ..services.role_sync import ADDITIONAL, old_save_extra, push
 
 SYNC, EDIT_TEAM, SELECT_TEAM = 257, 258, 263
@@ -69,8 +69,8 @@ AVATAR, AVATAR_REPLY = 270, 528
 RECORDS, RECORDS_REPLY = 271, 529
 RELATION, MODIFY_KIZUNA = 267, 268
 INHERIT, INHERIT_REPLY = 273, 530
+NOT_ALLOWED = 7102                                                 # 文本「不符合条件。」
 RETURN, RETURN_REPLY = 274, 566
-ERROR = 65535
 SAVE_KEYS = ("teams", "role_luck", "craft_extra", "role_book", "kizuna")
 # 训练动到的存档键（见 services/role_training）；没有这个键的存档不凭空建。素材不能在编成里，编成名单（deploy / team_sub 和按位置对应的
 # deploy_uids / team_sub_uids）只在角色整个没了时清掉，两份一起写回
@@ -281,10 +281,12 @@ def register(router):
             result = inherit(ctx.design, work, uids[0] if uids else "", uids[1] if len(uids) > 1 else "")
         except Failed as e:
             log.info("强化继承失败：%s（请求 %r）", e, rpc.strs)
-            return ctx.send(C_ROLE, u32=[[ERROR], [1]], strs=[[""]])
+            index, u32, strs = full_message(NOT_ALLOWED)
+            ctx.send(index, u32=u32, strs=strs)
+            return ctx.send(C_ROLE, u32=[[INHERIT_REPLY], []], strs=[[""]])     # 界面只等这条应答，不回会一直 Loading
         except Exception:
             log.exception("强化继承出错（请求 %r）", rpc.strs)
-            return ctx.send(C_ROLE, u32=[[ERROR], [1]], strs=[[""]])
+            return ctx.send(C_ROLE, u32=[[INHERIT_REPLY], []], strs=[[""]])
         finish(ctx, work, result)
         push(ctx)
         ctx.send(C_ROLE, u32=[[INHERIT_REPLY], []], strs=[[""]])

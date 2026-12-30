@@ -3,7 +3,7 @@
 存档键 airship（沿用旧实现）：
   "rank" 船等级、"unlocked" [开放的舱位]、"expeditions" {舱位: 遠征}（遠征模块写），
   "cabins" {舱位: 舱室}、"storage" {仓库位: 舱室}。舱室 = {"cabin_id", "origin_id", "slot_id", "level", "crew": [uid], "tech": [设备],
-  "produce_line": {线: {"recipe", "count", "total" 秒, "end" 完成时刻}}, "expires": 使用时限到什么时候（没有时限的舱室没有这个键）}。
+  "produce_line": {线: {"recipe", "count", "total" 没缩短时的秒数, "end" 完成时刻}}, "expires": 使用时限到什么时候（没有时限的舱室没有这个键）}。
 存档键 ship_bonus：{"1": リュック, "2": 倉庫, "6": 遺物保管（キューブ）各加几格, "crew": 角色栏加几个}，飞行船有变化时重算，bag / role_instances 算上限时读
   （wiki「乗船人数とは、所持できるキャラクター数のこと」；这四个上限客户端只显示，由服务器执行）。
 
@@ -13,7 +13,7 @@
   - 使用时限：表里 _add_time_min 不是 0 的舱室（EX）。买的时候给一份，之后 AddCabinTime 按买价再加一份；剩余 900 小时以上不能再加，
     到期了还能加（文本 800175、800176、800178）。到期的舱室客户端只禁掉生产，加成照算，这里一样。
   - 生产时间 = 批数 × _recipe_time 分钟，按全船「製作時間短縮」百分比减；取消不退材料（文本 800118）。
-  - 加速做完就直接收取（客户端点加速前先查背包满没满，之后等的是收取应答）。加速、直接生产收 BC（手游 _recipe_ap 全是 0）：_recipe_bc × 批数，加速按剩余时间折算；_recipe_bc 是 0 的不能加速。
+  - 加速做完就直接收取（客户端点加速前先查背包满没满，之后等的是收取应答）。加速、直接生产收 BC（手游 _recipe_ap 全是 0）：_recipe_bc × 批数，加速按剩余时间折算，分母是没缩短的时间（客户端 HandleStartProduce 自己算的就是这个）；_recipe_bc 是 0 的不能加速。
   - 素材用的角色（_nonRegular）和試練の道编成里的角色不能当船员；全船乘员总数不限制；出售舱室所得放不下就不能卖。
   - 新存档从 0 级开始。旧实现买的 EX 舱室没有 expires，算到期。
   - 每批按 _recipe_rate 抽一格。类型 12、14 出货币，其余出物品。放不下就不能收。
@@ -412,9 +412,10 @@ class Ship:
             raise Refused("生产线 %s 在用" % line)
         self.pay(self._cost(recipe["_recipe_price"], count))
         down = min(MAX_TIME_DOWN, max(0, self.total(TIME_DOWN)))
-        total = max(1, count * recipe["_recipe_time"] * 60 * (100 - down) // 100)
-        cab["produce_line"][str(line)] = {"recipe": rid, "count": count, "total": total, "end": self.now + total}
-        return total
+        total = count * recipe["_recipe_time"] * 60
+        left = max(1, total * (100 - down) // 100)
+        cab["produce_line"][str(line)] = {"recipe": rid, "count": count, "total": total, "end": self.now + left}
+        return left
 
     def job_left(self, job):
         return max(0, _round(job["end"] - self.now))

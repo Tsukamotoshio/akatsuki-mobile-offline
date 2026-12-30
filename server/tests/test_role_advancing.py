@@ -160,17 +160,17 @@ def test_transform_cases():
     transform(s, "role-local-105", 104, 105)
     assert s["role_uid_override"] == {}
     # 名单按位置和 uid 名单对应：只换这只站的那一格；两只同角色都在编成里时不能被一起改、也不能被去重
-    s = {"roles_owned": [104, 105], "deploy": [104, 105], "deploy_uids": ["role-local-104", "role-local-105"], "team_sub": [104],
-         "team_sub_uids": ["role-local-104"]}
+    s = {"roles_owned": [104, 105], "deploy": [104, 105], "deploy_uids": ["role-local-104", "role-local-105"], "role_dupes": {"104": ["d1"]}, "team_sub": [104],
+         "team_sub_uids": ["d1"]}
     transform(s, "role-local-104", 104, 105)
-    assert s["deploy"] == [105, 105] and s["team_sub"] == [105]
+    assert s["deploy"] == [105, 105] and s["team_sub"] == [104]
     s = {"roles_owned": [104], "role_dupes": {"104": ["d1"]}, "deploy": [104, 104], "deploy_uids": ["role-local-104", "d1"]}
     transform(s, "d1", 104, 105)                                                     # 複製体觉醒：它那一格换，本体那一格不动
     assert s["deploy"] == [104, 105] and s["deploy_uids"] == ["role-local-104", "d1"]
     s = {"roles_owned": [104], "role_dupes": {"104": ["d1"]}, "role_base_gone": ["104"], "deploy": [104], "deploy_uids": ["d1"]}
     transform(s, "d1", 104, 105)                                                     # 旧形态最后一只走了：名单里不留旧 id
     assert s["deploy"] == [105]
-    s = {"roles_owned": [104], "deploy": [104, 7]}                                    # 老存档没有 uid 名单：按角色 id 换
+    s = {"roles_owned": [104, 7], "deploy": [104, 7]}                                  # 老存档没有 uid 名单：按角色 id 换
     transform(s, "role-local-104", 104, 105)
     assert s["deploy"] == [105, 7]
     for who, after in (("d1", [105, 302]), ("role-local-104", [104, 302])):          # 剧情加入的 302 没有 uid，站着的是複製体

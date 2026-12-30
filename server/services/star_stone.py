@@ -177,7 +177,7 @@ class Stones:
         entry = book.get(uid)
         if not isinstance(entry, dict):
             entry = book[uid] = {}
-        entry.setdefault("role_group_id", group)
+        entry["role_group_id"] = entry.get("role_group_id") or group
         entry.setdefault("choose_slot_skill_group_id", 0)
         entry.setdefault("star_stone_list", {})
         entry.setdefault("open_slot_skill_group_list", {})
