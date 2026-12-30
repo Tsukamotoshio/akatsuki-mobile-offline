@@ -91,6 +91,7 @@ class Build:
         for path in glob.glob(os.path.join(done, "design_bin_2_*.unity3d")):         # design_bin_1 由上一步写好
             shutil.copy2(path, os.path.join(OVERLAY, "design"))
         self.run("design/bc_notice_tc.py", "--obb", self.a.obb)
+        self.run("design/notices.py", "--cache", self.a.cache)
 
     def fixes(self):
         """宝箱开完消失；放错位置的剧情光点；战斗从手动开始（要在别的步骤改完设计包之后）"""
