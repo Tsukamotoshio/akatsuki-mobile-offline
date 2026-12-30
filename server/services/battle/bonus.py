@@ -38,6 +38,11 @@ def gain(unit, slot):
     return {"is_hit": True, "status": [{"status_change": ST.ADDED, "status": _glow(slot["add"])}]}, E.resource(unit, slot["add"])
 
 
+def wasted(unit, slot):
+    """计分战斗里的敌人回不到 HP（自定）：分数是掉的血，BOSS 踩一格 10% 就抹掉 220 万。"""
+    return "full" in unit and slot["add"]["case"] == E.GAIN_HP
+
+
 def spent(unit, slot):
     """回复用掉以后的那一格。"""
     return {**EMPTY, "glow": [unit["order"], {"status_change": ST.REMOVED, "status": _glow(slot["add"])}]}

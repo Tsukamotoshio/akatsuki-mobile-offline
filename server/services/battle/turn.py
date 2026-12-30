@@ -133,6 +133,9 @@ class Turn:
         me, slots = S.current(self.battle), self.battle["bonus"]
         if slots[0]["case"] != B.HEAL:
             return []
+        if B.wasted(me, slots[0]):
+            slots[0] = B.EMPTY
+            return []
         out, gained = B.gain(me, slots[0])
         differ(out, **gained)
         slots[0] = B.spent(me, slots[0])

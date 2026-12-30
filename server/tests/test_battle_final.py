@@ -7,6 +7,7 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from server.services.battle import effect as E                     # noqa: E402
 from server.services.battle import final as F                      # noqa: E402
 from server.services.battle import note as N                       # noqa: E402
 from server.services.battle import passive as P                    # noqa: E402
@@ -70,6 +71,21 @@ def test_scenes_outside_an_action_keep_the_score(raid):
     texts = [strs[0] if cmd == T.START_TURN else strs[1] for cmd, _, strs in sent if cmd in (T.START_TURN, T.CONTINUE)]
     scores = [info["total_damage"] for text in texts for info in json.loads(text)]
     assert len(scores) >= 2 and set(scores) == {S.score(raid)} != {0}
+
+
+def test_a_scored_enemy_gets_no_hp_from_the_bonus_slots(raid):
+    heal = next(x for x in B.POOL if x["case"] == B.BONUS.HEAL and x["add"]["case"] == E.GAIN_HP)
+    left = {}
+    for order in (0, 1):
+        unit = raid["units"][order]
+        unit["hp"] //= 2
+        raid["line"].sort(key=lambda x: x[0] != order)
+        raid["ready"], raid["bonus"] = False, [{**B.BONUS.EMPTY, **heal}] * 4
+        before = unit["hp"]
+        T.Turn(raid, lambda sid: K.load(Design(), sid), B.RULES, Rng(1), lambda *m: None, lambda won: []).start()
+        left[order] = unit["hp"] - before
+        assert raid["bonus"][0]["case"] == B.BONUS.NONE
+    assert left[0] > 0 == left[1] and "glow" not in raid["bonus"][0]
 
 
 def test_the_countdown_ends_in_the_declaration_and_then_only_the_big_move(raid):
