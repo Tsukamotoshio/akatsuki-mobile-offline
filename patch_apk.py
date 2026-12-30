@@ -22,6 +22,8 @@
   4. DistrictObjInfo.OnClick：街区里没有事件的地点图标不显示、但点得到，点了之后整个界面点不动，只能重新登录。
      改成事件列表是空的就直接返回（占用函数里「已锁住」分支写开发日志的位置）。
   5. UIRoleMenu.RefreshMenu：角色一览的主页面把「顯示全角色」开关藏起来，補佐员的教学（9043）要点它，就做不下去。改成显示（默认仍是开）。
+  6. PanelShowNpcInfo.SetNpcInfo、UIDistrictQuestList.ResetContent：街区里剧情入口的名字带上第几步（design/step_names.py 写进光点自己的名字），
+     入口一律显示这个名字；原来拿它当地点名的两处改成显示地名。
   只改 arm64-v8a；armeabi-v7a 的包没有改（32 位手机上现金标价的商品照旧点不了）。
 
 - lib/arm64-v8a/libunity.so 21 处立即数（修「连续玩一两个小时后加载时崩溃」）：引擎的分配器用一张 5 格的表登记自己分配的地址，每格管高 32 位相同的
@@ -92,6 +94,9 @@ IL2CPP_PATCHES = (
     ("DistrictObjInfo.OnClick：没有事件的地点点了不处理", 0x1758EF0, bytes.fromhex("089c4439"), bytes.fromhex("081940b9")),   # ldr w8, [x8, #0x18]：个数
     ("DistrictObjInfo.OnClick：没有事件的地点点了不处理", 0x1758EF4, bytes.fromhex("88000836"), bytes.fromhex("681f0034")),   # cbz w8, 0x17592e0
     ("DistrictObjInfo.OnClick：没有事件的地点点了不处理", 0x1758EF8, bytes.fromhex("08d840b9"), bytes.fromhex("1f000014")),   # b 0x1758f74：照原来的走
+    ("PanelShowNpcInfo.SetNpcInfo：剧情入口显示光点自己的名字（带第几步，见 design/step_names.py）", 0x1109AC4, bytes.fromhex("01080054"), bytes.fromhex("1f2003d5")),   # b.ne → nop
+    ("PanelShowNpcInfo.SetNpcInfo：标题显示地名（光点自己的名字已经写在入口上）", 0x1109F20, bytes.fromhex("d62240f9"), bytes.fromhex("d62640f9")),   # ldr x22, [x22, #0x48]：LocNameString
+    ("UIDistrictQuestList.ResetContent：任务列表的地点一栏显示地名", 0x1254708, bytes.fromhex("d62240f9"), bytes.fromhex("d62640f9")),
     ("UIRoleMenu.RefreshMenu：角色一览显示「顯示全角色」开关", 0x12CDF84, bytes.fromhex("e2031f2a"), bytes.fromhex("e2030032")),   # mov w2, #1：显示开关
 )
 # 分配器的地址表：(函数, 文件偏移, 原来的 4 字节, 改成的 4 字节)

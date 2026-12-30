@@ -114,6 +114,11 @@ class Build:
         design = os.path.join(OVERLAY, "design")
         self.run("design/manual_start.py", "--bundles", design, "--out", design)            # 加进来的敌人编组
 
+    def names(self):
+        """剧情入口的名字带上第几步（要在别的步骤改完文本和任务之后）"""
+        design = os.path.join(OVERLAY, "design")
+        self.run("design/step_names.py", "--bundles", design, "--out", design)
+
     def server(self):
         """地城楼层"""
         self.run("design/dungeon_floors.py", "--obb", self.a.obb)
@@ -152,7 +157,7 @@ class Build:
         return "zh" if self.a.tw_obb else "jp"
 
 
-STEPS = ("tables", "story", "files", "switches", "gacha", "events", "chinese", "fixes", "finale", "server", "config", "check", "apk")
+STEPS = ("tables", "story", "files", "switches", "gacha", "events", "chinese", "fixes", "finale", "names", "server", "config", "check", "apk")
 
 
 def tw_text(obb, out):
