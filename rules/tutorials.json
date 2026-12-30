@@ -50,7 +50,7 @@
   "9011": {"after": [103], "finish": {"trigger": 27012}, "until": 104, "queue": true, "show": 120},
   "9081": {"after": [9011], "until": 104, "queue": true, "show": 40},
   "9043": {"after": [104], "until": 106, "queue": true},
-  "9088": {"after": [9043], "until": 106, "queue": true},
+  "9088": {"after": [9043], "until": 106, "queue": true, "show": 40},
   "9037": {"after": [104, {"level": 6}], "finish": {"event": "daily"}, "until": 106, "queue": true, "show": 40},
   "9023": {"after": [105], "until": 107, "queue": true},
   "9036": {"after": [156, 160], "until": 202, "queue": true},

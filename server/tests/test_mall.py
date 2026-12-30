@@ -236,6 +236,23 @@ def test_charge_row_reports_what_was_actually_added_at_the_holding_cap():
     assert r["got"]["currency"] == {1: 100} and s["currencies"]["1"] == [99999999 - 100, 100]
 
 
+def test_the_first_charge_mails_its_bonus_once(monkeypatch):
+    monkeypatch.setitem(TABLES, "mail", {M.FIRST_MAIL: {"_id": M.FIRST_MAIL, "_subject": 1, "_content": 2, "_gift": 302}})
+    s = setup(currencies={"1": [900, 900], "16": [0, 0]})
+    call(s, N.BUY, [1])
+    assert not s.get("mails")                                                                         # 花 BC 不算充值
+    s["mails"] = [{"uid": str(n)} for n in range(M.full.__globals__["MAILBOX_CAP"])]
+    call(s, N.BUY, [14])
+    assert not s.get(M.FIRST_CHARGE)                                                                  # 信箱满了，下次再寄
+    s["mails"] = []
+    out = call(s, N.BUY, [14])
+    assert [(m["uid"], m["giftbox"]) for m in s["mails"]] == [("first-charge", 302)]
+    [record] = [o for o in out if o.index == C_CURRENCY and o.u32 == ((516,),)]
+    assert record.s32 == ((1,),) and json.loads(record.strs[0][0]) == {"1": 1}
+    call(s, N.BUY, [14])
+    assert len(s["mails"]) == 1
+
+
 def test_the_offline_bonus_day_pass_costs_paid_bc_and_sells_once_a_day(monkeypatch):
     monkeypatch.setitem(TABLES["mall"], M.OR.GOODS, goods(M.OR.GOODS, _tab=99, _currency_type=2, _price=300, _goods_box=0))
     s = setup(currencies={"1": [500, 0]})

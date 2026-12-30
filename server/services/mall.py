@@ -15,7 +15,9 @@ _reset_type 限购次数的重置周期、_goods_box 内容（giftbox）、_curr
 高級放置ボーナス（offline_reward.GOODS，内容栏是空的）：买的是当天的领取资格，当天买过就不再卖。
 BC 充值行（现金标价、_registration_id 是 local.bc.…，design/mall_charge.py 补的）：点一下得到有偿 BC（本金）和无偿 BC（附送），不扣钱（用户定）。
 大乱闘VIPパス（同一个脚本补的，_registration_id 是 local.brawl.<周>）：现金标价所以免费，只在大乱闘轮到那一周时有效。
-存档键：mall_bought {商品行: [周期号, 已买份数]}、mall_start {商品行: 第一次出现的时间戳}。
+初回チャージ特典：第一次充值寄 1005 号邮件（★5 シェラザード（水着）、自動訓練チケット ×20、APチャージⅢ ×5），只算 BC 充值行（横幅写着「BC購入のみが対象」）。
+规则在客户端的奖励表 incentive_table（id 1，purchase 1，mailID 1005）；没领过时，客户端每次登录都打开商城弹它的横幅（ShowNotRecharge，41002 做完以后）。信箱满了就不寄，下次充值再寄。
+存档键：mall_bought {商品行: [周期号, 已买份数]}、mall_start {商品行: 第一次出现的时间戳}、first_charge 寄出首充奖励的时间戳。
 错误码（MallRpcErrno）：1026 同步错、1027 不在时间窗、1028 次数不对、1029 商品不对、1030 钱不够。
 """
 from datetime import datetime, timedelta, timezone
@@ -26,7 +28,7 @@ from . import currency as CUR
 from . import offline_reward as OR
 from .bag import Rules
 from .gacha_pools import QuestView
-from .mail import bag_fits
+from .mail import bag_fits, full
 from .role_instances import add_dupes, grant, slots_left
 from . import training_event as TE
 from . import trigger as TR
@@ -34,7 +36,8 @@ from . import trigger as TR
 SUCCESS, SYNC_ERROR, ILLEGAL_PERIOD, ILLEGAL_TIMES, ILLEGAL_GOODS, CURRENCY_INSUFFICIENT, UNKNOWN = 1025, 1026, 1027, 1028, 1029, 1030, 65535
 MONEY = 0
 RESET_DAILY, RESET_WEEKLY = 100, 301
-SAVE_KEYS = ("mall_bought", "mall_start")
+FIRST_CHARGE, FIRST_MAIL = "first_charge", 1005
+SAVE_KEYS = ("mall_bought", "mall_start", FIRST_CHARGE)
 
 
 class Refused(Exception):
@@ -138,6 +141,18 @@ def _record(s, row_id, row, times, day):
     s["mall_bought"] = book
 
 
+def first_charge(design, s, ts):
+    """第一次充值的奖励邮件。返回寄了没有。"""
+    m = design.row("mail", FIRST_MAIL)
+    if s.get(FIRST_CHARGE) or not m or full(s):
+        return False
+    text = lambda i: (design.row("text_jp", i) or {}).get("_text") or ""
+    s[FIRST_CHARGE] = int(ts)
+    s.setdefault("mails", []).append({"uid": "first-charge", "format": 1, "read": False, "ts": int(ts), "sender": "運営チーム",
+                                      "subject": text(m["_subject"]), "content": text(m["_content"]), "giftbox": m["_gift"]})
+    return True
+
+
 def buy(design, s, row_id, times, now, day, rewards):
     """买 row_id 的 times 份。返回 {"id", "changes", "updates", "roles", "gave_roles", "got"}（同邮件领取）；不行抛 Refused。"""
     row = design.row("mall", row_id)
@@ -153,7 +168,7 @@ def buy(design, s, row_id, times, now, day, rewards):
         before = CUR.get(s, CUR.BC)
         value, updates = CUR.charge(s, charge[0] * times, charge[1] * times)
         _record(s, row_id, row, times, day)
-        return {"id": row_id, "changes": [], "updates": updates, "roles": [], "gave_roles": False,
+        return {"id": row_id, "changes": [], "updates": updates, "roles": [], "gave_roles": False, "mailed": first_charge(design, s, now),
                 "got": {"currency": {CUR.BC: value - before}, "items": {}, "roles": {}}}                  # 到持有上限时实际入账的可能比标的少
     costs = _cost(row, times)
     if costs and not CUR.can_pay(s, costs):

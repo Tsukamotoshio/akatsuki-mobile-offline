@@ -41,7 +41,7 @@ def test_sync():
 
 
 def test_server_time_and_incentive_requests_are_answered():
-    """公告面板每次打开都问服务器时间；充值奖励三条先回"没有数据"（付费功能不做），都不能没有应答。"""
+    """公告面板每次打开都问服务器时间；没充过值时充值奖励三条都回"没有数据"，都不能没有应答。"""
     r = Router()
     M.register(r)
     at = datetime(2026, 11, 11, 3, 0, tzinfo=timezone.utc)

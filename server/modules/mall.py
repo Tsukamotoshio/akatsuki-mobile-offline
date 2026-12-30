@@ -12,11 +12,12 @@ import json
 import logging
 
 from ..core.clock import business_day
-from ..ids import C_BACKPACK, C_MALL, C_OFFLINE_REWARD, S_MALL
+from ..ids import C_BACKPACK, C_MAIL, C_MALL, C_OFFLINE_REWARD, S_MALL
 from ..proto import MODULES
 from ..services import bag as B
 from ..services import currency as CUR
 from ..services import mall as ML
+from ..services import mail
 from ..services import offline_reward as OR
 from ..services.rewards import Rewards
 from ..services.role_instances import GRANT_KEYS
@@ -26,7 +27,7 @@ log = logging.getLogger(__name__)
 SYNC, BUY, RECORD = 1, 2, 3
 SYNC_REPLY, BUY_REPLY, GRANT_REPLY, ERROR = 257, 258, 259, 65535
 SAVE_KEYS = ML.SAVE_KEYS
-KEYS = (*SAVE_KEYS, *GRANT_KEYS, OR.KEY)
+KEYS = (*SAVE_KEYS, *GRANT_KEYS, OR.KEY, "mails")
 READ = ("quests", "player_lv")                  # 触发器条件要读，不写回
 
 
@@ -76,5 +77,9 @@ def register(router):
             push_roles(ctx)
         if row_id == OR.GOODS:
             ctx.send(C_OFFLINE_REWARD, u32=[[MODULES["offline_reward"].down["HighGrant"]]], s32=[[0]], strs=[[OR.grant_json(work[OR.KEY])]])
+        if result.get("mailed"):
+            ctx.send(C_MAIL, **mail.notice(work))
+            index, body = CUR.incentive_record(work)
+            ctx.send(index, **body)
         send(ctx, GRANT_REPLY, [row_id])
         sync(ctx, work)

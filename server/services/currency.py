@@ -23,7 +23,7 @@ import json
 
 from ..ids import C_CURRENCY
 
-SYNC, SYNC_REPLY, UPDATE = 256, 512, 513
+SYNC, SYNC_REPLY, UPDATE, INCENTIVE_RECORD_REPLY = 256, 512, 513, 516
 BC, BC_REAL, MIRA, FRIENDSHIP = 1, 2, 16, 48
 BC_CAP = 99999999
 GAINED = "gained"                       # currencies 里的一个键（不是种类，同步不发）：累计得到多少米拉，成就用
@@ -143,6 +143,12 @@ def set_value(s, t, value):
     value = max(0, value)
     real = min(paid(s, t), value)
     return value, _put(s, t, value - real, real)
+
+
+def incentive_record(s):
+    """516 充值奖励的领取记录：只有首充（奖励表的 id 1）。记录里有它，客户端登录后就不再弹首充的横幅。"""
+    got = s.get("first_charge")
+    return C_CURRENCY, {"u32": [[INCENTIVE_RECORD_REPLY]], "s32": [[1 if got else 0]], "strs": [['{"1":1}'] if got else []]}
 
 
 def update_rpc(update):
