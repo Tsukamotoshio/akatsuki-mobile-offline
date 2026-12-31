@@ -307,7 +307,7 @@ def test_battle_lessons_are_opened_by_the_battle_only():
     s = done(9061)
     TS.play(s, "refresh")
     assert open_ones(s) == [] and [one[:2] for one in TU.lessons(TS.D, s, 60007)] == [(9062, "arts"), (9064, "scraft")]
-    assert TU.lessons(TS.D, s, 60100) == [(9065, "craft", 1, 201)] and TU.lessons(TS.D, s, 1) == []
+    assert TU.lessons(TS.D, s, 1) == []
     TS.play(s, "lesson", 9062)
     assert open_ones(s) == [9062]
     TS.play(s, "lesson", 9062, True)
@@ -315,25 +315,11 @@ def test_battle_lessons_are_opened_by_the_battle_only():
     assert open_ones(s) == [] and TU.lessons(TS.D, s, 60007) == []
 
 
-def test_picking_targets_is_locked_only_while_nachts_lesson_is_on():
-    """9065 没完成时客户端在战斗里不让点格子和敌人：平时算做完，练它的时候才重新接，只练一次。"""
-    status = lambda s: Q.get(s, 9065)["status"]
-    s = {}
-    TS.play(s, "tutorials")
-    assert status(s) == Q.COMPLETED and [one[0] for one in TU.lessons(TS.D, s, 60100)] == [9065]
-    TS.play(s, "lesson", 9065)
-    assert status(s) == Q.PENDING and [one[0] for one in TU.lessons(TS.D, s, 60100)] == [9065] and TU.interrupted(s) == [9065]
-    skipped = {}
-    TS.play(skipped, "tutorials")
-    TS.play(skipped, "skip_tutorials", [TU.start_trigger(9065) + 8])                                  # 练之前就点了 Skip
-    assert status(skipped) == Q.COMPLETED and TU.lessons(TS.D, skipped, 60100) == []
-    left = {"quests": {**s["quests"]}}
-    TS.play(left, "tutorials")                                                                      # 没练完就断线
-    assert status(left) == Q.COMPLETED and TU.lessons(TS.D, left, 60100) == [] and TU.interrupted(left) == []
-    TS.play(s, "lesson", 9065, True)
-    assert status(s) == Q.COMPLETED and TU.lessons(TS.D, s, 60100) == []
-    TS.play(s, "tutorials")
-    assert status(s) == Q.COMPLETED
+def test_picking_targets_is_never_locked():
+    """9065 没完成时客户端在战斗里不让点格子和敌人：新账号、开着这一课的旧存档，一登录都算做完，考核战里也不再开。"""
+    for s in ({}, {"quests": {"9065": {"id": 9065, "status": Q.PENDING, "completed_step": 1, "pending_step": 0}}}):
+        TS.play(s, "tutorials")
+        assert Q.get(s, 9065)["status"] == Q.COMPLETED and TU.lessons(TS.D, s, 60100) == []
 
 
 def test_every_rule_refers_to_a_tutorial_or_a_quest_and_ends():
