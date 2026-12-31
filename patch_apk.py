@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """把日服手游 APK（com.userjoy.brcmjp 1.1.52）改成连本机服务器。
 
-改四处 Unity 配置（APK 里 sharedassets0.assets 的 MonoBehaviour）和一处安卓资源，然后重新打包签名：
+改五处 Unity 配置（APK 里 sharedassets0.assets 的 MonoBehaviour）和一处安卓资源，然后重新打包签名：
 
 - ConfigSdk（名为 sdk）：GameSdkType 0x10（UJMars）→ 0x40000000（None）。登录不再走 Mars SDK，
   改走登录面板的用户名 / 密码直连（SceneLogin.LoginWithUserNamePassword）
@@ -11,6 +11,7 @@
 - ConfigVersion（version）：语言（E_Lang）Jp → --lang 指定的。zh = 繁中：客户端改读 text_zh、avg_role_zh 和名字带 zh 的界面图集（包里都有），
   文本先用 design/text_tc.py 补全，
   字库里没有的假名和汉字用 design/font_tc.py 从日文、简中字库搬过来。版本（E_Edition）仍是日服，内容不变
+- ConfigLogin（login）：登录画面默认填的用户名和密码（原版留下的开发账号）清空
 - res/xml/dmm_olgid_network_security_config.xml：加 base-config 放行明文 HTTP
   （原文件只放行 dmm.com / dmm.co.jp，有它在时 usesCleartextTraffic 不起作用）
 - lib/arm64-v8a/libil2cpp.so 的指令（1–3 是本地充值页要用的，见 design/mall_charge.py；改前先核对原来的字节，版本不对就停）：
@@ -214,6 +215,17 @@ def set_lang(raw, lang):
     return raw[:-4] + struct.pack("<i", LANGS[lang])
 
 
+def blank_login(raw):
+    """ConfigLogin 开头两个字符串是登录画面默认填的用户名和密码（原版留下的开发账号），清空。"""
+    off = end = body_offset(raw)
+    for _ in range(2):
+        n = struct.unpack_from("<i", raw, end)[0]
+        if not 0 <= n < 64:
+            raise SystemExit("ConfigLogin 的格式和预期不符")
+        end += 4 + n + (-n % 4)
+    return raw[:off] + bytes(8) + raw[end:]
+
+
 def patch_shared(data_dir, web_url, patch_url, lang):
     parts = sorted((f for f in os.listdir(data_dir) if f.startswith(SHARED + ".split")),
                    key=lambda f: int(f.rsplit("split", 1)[1]))
@@ -227,7 +239,7 @@ def patch_shared(data_dir, web_url, patch_url, lang):
             continue
         raw = obj.get_raw_data()
         name = mono_name(raw)
-        if name not in ("sdk", "webapis", "patch", "version"):
+        if name not in ("sdk", "webapis", "patch", "version", "login"):
             continue
         off = body_offset(raw)
         if name == "sdk":
@@ -245,13 +257,16 @@ def patch_shared(data_dir, web_url, patch_url, lang):
         elif name == "version":
             raw = set_lang(raw, lang)
             print("ConfigVersion：语言 → %s" % lang)
+        elif name == "login":
+            raw = blank_login(raw)
+            print("ConfigLogin：清空默认的用户名和密码")
         else:
             old = only_url(raw, off, "ConfigPatch")
             raw = replace_string(raw, old, patch_url)
             print("ConfigPatch（缓存授权域名）：%s → %s" % (old, patch_url))
         obj.set_raw_data(raw)
         found[name] = True
-    missing = {"sdk", "webapis", "patch", "version"} - set(found)
+    missing = {"sdk", "webapis", "patch", "version", "login"} - set(found)
     if missing:
         raise SystemExit("sharedassets0 里没找到配置：%s" % ", ".join(sorted(missing)))
     if lang == "zh":

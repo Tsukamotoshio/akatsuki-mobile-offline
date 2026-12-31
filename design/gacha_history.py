@@ -11,6 +11,7 @@
   - UP：组里最高稀有度中权重最大的几个角色放进 _gachaTarget（客户端显示 UP 头像），第一格 101 是标题占位（和现有卡池一致）；
   - 封面：现有的 45 张 ui_gacha_banner_* 都是某期的整张图（上面写着活动名和日期），补的池没有自己的图，用 ui_gacha_banner_00（「現在、イベントはありません」）这张中性的；
     有封面的组（wiki 的横幅，或者用角色卡面拼的，design/gacha_covers.py 给 covers 参数）用它自己的，图集和 sprite 行由那个脚本生成；
+  - 排序：限定池在前，原有的常驻池（_order）整体移到后面，和原版一样；
   - 时间窗：结束时间写成 2023-01-01（早于 2030 年）：服务器按它判定这是限定池，只有排期配置里选中的才开。
 用法：python design/gacha_history.py --bundles <design_bin_*.unity3d 所在目录> --out <输出目录> [--data <导出的 JSON 目录>]
   输出目录里得到打了补丁的 design_bin_1_*.unity3d（要装进客户端的设计包位置）和 gacha_box_JAPAN.json（服务器读，覆盖 data/design 里的同名文件）。
@@ -45,8 +46,9 @@ COVER_SPRITE, COVER_SPAN = 1110000, 10000     # 自己有封面的组的 sprite 
 PLAIN = {"_gachaMethod": 20, "_gachaMethod2": 0, "_dailyGachaMethod": 0, "_spTicket4": 0, "_spTicket5": 0, "_spTicket6": 0}
 RECENT = {"_gachaMethod": 20, "_gachaMethod2": 30005, "_dailyGachaMethod": 76, "_spTicket4": 170, "_spTicket5": 171, "_spTicket6": 0}
 RECENT_FROM = 30374
-EXTRA_FROM = 31000                            # 这个组号起是 design/gacha_extra.py 补的组：价格用 PLAIN，排在别的池后面
+EXTRA_FROM = 31000                            # 这个组号起是 design/gacha_extra.py 补的组：价格用 PLAIN，排在别的限定池后面
 ORDER_BASE = 100
+PERMANENT = 10000                              # 常驻池的 _order 加上它：原版当期的限定池（11 – 41）排在常驻池（51 起）前面，补的池从 100 起编，常驻的要整体往后挪
 START, END = "202001010000", "202301010000"
 
 
@@ -100,6 +102,11 @@ COLUMNS = {1: "_n_ratio", 2: "_hn_ratio", 3: "_r_ratio", 4: "_sr_ratio", 5: "_ss
 def drop_generated(rows):
     """上一次补的行（时间窗是 START / END 那一对）去掉，重新生成（改了常量重跑才生效；对已经打过补丁的包重跑也一样）。"""
     return [r for r in rows if not (r["_startTime"] == START and r["_endTime"] == END)]
+
+
+def permanent_last(rows):
+    """常驻的 BC 池（2030 年以后才结束，同 gacha_pools.is_limited）排到限定池后面，彼此的先后不变。_order 0 是新手的首次獎勵支援，留在最前面。"""
+    return [{**r, "_order": r["_order"] + PERMANENT} if r["_gachaType"] == 2 and r["_endTime"] >= "2030" and 0 < r["_order"] < PERMANENT else r for r in rows]
 
 
 def history_rows(gacha_rows, gacha_box_rows, template_row, covers=None):
@@ -164,7 +171,7 @@ def build(bundle_dir, out_dir, data_dir=DATA, covers=None):
         gacha_japan = json.load(f)
     gacha_rows = list({r["_id"]: r for r in gacha_rows + gacha_japan}.values())
     added = history_rows(gacha_rows, list(base.values()), base[30471], covers["boxes"])
-    japan = original["gacha_box_JAPAN"] + added
+    japan = permanent_last(original["gacha_box_JAPAN"] + added)
     pack.patch_bundle(src, os.path.join(out_dir, os.path.basename(src)), {"gacha_box_JAPAN": japan, "sprite_JAPAN": sprites, "gacha_JAPAN": gacha_japan})
     with open(os.path.join(out_dir, "gacha_box_JAPAN.json"), "w", encoding="utf-8") as f:
         json.dump(japan, f, ensure_ascii=False, separators=(",", ":"))

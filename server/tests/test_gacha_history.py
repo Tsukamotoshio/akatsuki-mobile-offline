@@ -85,6 +85,15 @@ def test_ups_are_the_heaviest_top_rarity_roles_and_equal_weights_have_none():
     assert rows[30100]["_order"] > rows[30200]["_order"] > rows[30400]["_order"]                                    # 组号越大越新，排得越前
 
 
+def test_permanent_pools_come_after_the_limited_ones_and_keep_their_order():
+    def box(i, order, end="203012312359", kind=2):
+        return {"_id": i, "_order": order, "_gachaType": kind, "_endTime": end}
+    rows = [box(1, 0), box(2, 53), box(3, 51), box(4, 11, "202306151100"), box(5, 2179, H.END), box(6, 7, kind=1)]
+    once = H.permanent_last(rows)
+    assert [r["_id"] for r in sorted(once, key=lambda r: r["_order"]) if r["_gachaType"] == 2] == [1, 4, 5, 3, 2]
+    assert once[5] == rows[5] and rows[1]["_order"] == 53 and H.permanent_last(once) == once
+
+
 def test_the_template_row_is_not_modified_and_every_new_row_has_the_full_set_of_columns():
     before = json.dumps(TEMPLATE, sort_keys=True)
     rows = H.history_rows(GACHA, EXISTING, TEMPLATE)
