@@ -16,7 +16,7 @@ _reset_type 限购次数的重置周期、_goods_box 内容（giftbox）、_curr
 BC 充值行（现金标价、_registration_id 是 local.bc.…，design/mall_charge.py 补的）：点一下得到有偿 BC（本金）和无偿 BC（附送），不扣钱（用户定）。
 大乱闘VIPパス（同一个脚本补的，_registration_id 是 local.brawl.<周>）：现金标价所以免费，只在大乱闘轮到那一周时有效。
 初回チャージ特典：第一次充值寄 1005 号邮件（★5 シェラザード（水着）、自動訓練チケット ×20、APチャージⅢ ×5），只算 BC 充值行（横幅写着「BC購入のみが対象」）。
-规则在客户端的奖励表 incentive_table（id 1，purchase 1，mailID 1005）；没领过时，客户端每次登录都打开商城弹它的横幅（ShowNotRecharge，41002 做完以后）。信箱满了就不寄，下次充值再寄。
+规则在客户端的奖励表 incentive_table（id 1，purchase 1，mailID 1005）；没领过时，客户端每天第一次登录弹它的横幅（ShowPanelPandora，41002 做完以后）；同时打开商城是原版每天都有的，和领没领过无关。信箱满了就不寄，下次充值再寄。
 存档键：mall_bought {商品行: [周期号, 已买份数]}、mall_start {商品行: 第一次出现的时间戳}、first_charge 寄出首充奖励的时间戳。
 错误码（MallRpcErrno）：1026 同步错、1027 不在时间窗、1028 次数不对、1029 商品不对、1030 钱不够。
 """

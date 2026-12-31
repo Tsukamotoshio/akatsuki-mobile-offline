@@ -146,7 +146,7 @@ def set_value(s, t, value):
 
 
 def incentive_record(s):
-    """516 充值奖励的领取记录：只有首充（奖励表的 id 1）。记录里有它，客户端登录后就不再弹首充的横幅。"""
+    """516 充值奖励的领取记录：只有首充（奖励表的 id 1）。记录里有它，客户端就不再弹首充的横幅。"""
     got = s.get("first_charge")
     return C_CURRENCY, {"u32": [[INCENTIVE_RECORD_REPLY]], "s32": [[1 if got else 0]], "strs": [['{"1":1}'] if got else []]}
 
