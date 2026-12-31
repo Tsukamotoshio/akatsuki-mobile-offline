@@ -69,7 +69,7 @@
 | 日服下载缓存 | 停服前装过游戏的设备上的 `Android/data/com.userjoy.brcmjp/files` 整个目录，里面要有 `design`、`holder`、`ngui` |
 | 台服 OBB（做繁中版才要） | 台服 2.0.8 的 `main.201.com.userjoy.brcm.obb`，繁中文本和图片从这里取 |
 
-文件放哪都行，路径里尽量不要有空格。下面假设在 `D:\brcm\`。在仓库根目录打开命令行：
+文件放哪都行，路径里尽量不要有空格。下面假设在 `D:\brcm\`。在 `tools\jp_mobile` 目录打开命令行，后面的命令都在这里运行：
 
 ```
 python -m venv .venv

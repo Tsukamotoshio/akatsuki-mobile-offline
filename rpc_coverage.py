@@ -1,6 +1,6 @@
 """还有哪些上行命令没有处理器。
 
-用法（在仓库根目录）：python rpc_coverage.py [--all]
+用法（在 tools/jp_mobile 下）：python rpc_coverage.py [--all]
 默认只列没有处理器的命令；--all 全部列出。命令表来自 server/proto.py（客户端枚举生成）。
 """
 import os

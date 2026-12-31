@@ -1,6 +1,6 @@
 """日服手游离线服务器入口。
 
-用法（在仓库根目录）：
+用法（在 tools/jp_mobile 下）：
   python -m server.main [--config 配置文件]
 监听地址和端口在 config/server.json（首次运行生成，见 config.py）；local_server.py 下发给客户端的端口默认就是 22710。
 运行数据在 data/（build_all.py 生成），存档在 data/saves/。

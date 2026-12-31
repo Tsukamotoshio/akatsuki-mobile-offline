@@ -2,7 +2,7 @@
 
 先要有 data/gacha_wiki.json（python design/gacha_wiki.py 生成）。没有也能列，只是核对栏全是 unverifiable。
 
-用法（在仓库根目录，PYTHONIOENCODING=utf-8）：
+用法（在 tools/jp_mobile 下，PYTHONIOENCODING=utf-8）：
   python gacha_catalog.py --summary                      核对结果统计
   python gacha_catalog.py [筛选…] [--merge] [--limit N]  列出
   筛选：--name 角色名子串  --element 1-7  --class 1-6  --kind single_up|multi_up|no_up|six  --from 组号  --to 组号
