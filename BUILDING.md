@@ -45,10 +45,10 @@ python -m venv .venv
 
    `release.jks` 和 `release.txt` 也只留在自己电脑上并备份：丢了以后，新安装包就不能覆盖安装，玩家要先导出存档（见 README 的「[换手机、重装之前](README.md#换手机重装之前)」）再卸载重装。以前用别的密钥签的安装包也一样。
 3. 用上面的 `build_all.py` 命令加 `--update D:\brcm\update\update.json --keystore D:\brcm\update\release.jks` 生成安装包。每个发出去的安装包都复制一份到别的目录留着，以后的更新包要和它比较。`data\build` 里的同名文件下次生成时会被覆盖。生成时会读写 `update.json` 旁边的 `versions.json`，给发布过更新的资源包接着编号，所以 `update.json` 要留在这个目录里用；`versions.json` 丢了的话，更新过的玩家装上新安装包后看到的还是旧内容。
-4. 改了代码或数据之后，先用 `build_all.py` 重新生成数据（这次去掉 `--apk`、`--update` 和 `--keystore`，只生成数据），再打更新包。`--number` 每次加一：
+4. 改了代码或数据之后，先用 `build_all.py` 重新生成数据（这次去掉 `--apk`、`--update` 和 `--keystore`，只生成数据），再打更新包。`--number` 每次加一，`--note` 会显示在管理页最上面：
 
    ```
-   .venv\Scripts\python make_update.py pack --apk <发出去的安装包> --cache D:\brcm\files --key D:\brcm\update\private.json --out D:\brcm\update --number 1
+   .venv\Scripts\python make_update.py pack --apk <发出去的安装包> --cache D:\brcm\files --key D:\brcm\update\private.json --out D:\brcm\update --number 1 --note "<这次改了什么>"
    ```
 
    日文版再加 `--lang jp`。发过几个安装包时，每个还要支持的都各打一次，`--out` 用同一个目录。

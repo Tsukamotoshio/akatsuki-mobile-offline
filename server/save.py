@@ -57,7 +57,7 @@ SHARED_KEYS = (
     "quests", "granted_giftbox_triggers", "player_name", "change_name_cnt", "player_context", "player_lv", "player_xp",
     "currencies", "energies", "energy_cycle", "energy_cap", "items", "item_slot_next", "backpack_buys", "mails", "notifications", "login_bonus", "airship",
     "roles_owned", "role_dupes", "role_dupe_serial", "role_uid_override", "role_base_gone", "role_max_extra", "role_locked",
-    "role_lv", "role_attr_bonus", "avatar_lv", "avatar_unlock", "craft_swap", "orbments", "role_fit_migrated", "equip_lv", "equip_ovr", "equip_items",
+    "role_lv", "role_attr_bonus", "avatar_lv", "avatar_unlock", "role_avatars", "craft_swap", "orbments", "role_fit_migrated", "equip_lv", "equip_ovr", "equip_items",
     "deploy", "deploy_uids", "team_sub", "team_sub_uids", "deploy_slots",
     "achievements", "achv_rewarded", "achv_daily", "achv_weekly", "achv_monthly", "achv_cum", "achv_pct_snapshot",
     "train_count", "char_train_count", "qb_clear_count", "raid_all", "combat_stats", "monster_book")

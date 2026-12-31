@@ -55,11 +55,11 @@ def setup(**extra):
 
 
 def test_return_resets_the_role_and_pays_the_gifts():
-    s = setup(role_attr_bonus={U107: {"2": 3}}, equip_lv={"107": [4, 4]}, role_dupes={})
+    s = setup(role_attr_bonus={U107: {"2": 3}}, equip_lv={"107": [4, 4]}, role_dupes={}, role_avatars={U107: {"9002": 3}, U207: {"9005": 1}})
     r = P.role_return(Design(), s, U107, {})
     assert (r["old_id"], r["id"]) == (107, 105) and s["role_lv"][U107] == {"lv": 1, "xp": 0} and (105, U107) in [(rid, u) for _, u, rid in instances(s)]
     assert s["currencies"]["1"] == [4200, 0] and s["currencies"]["16"] == [100, 0]                  # 800 BC 费用；觉醒退回的米拉礼物盒
-    assert U107 not in s["role_attr_bonus"] and "107" not in s["equip_lv"]
+    assert U107 not in s["role_attr_bonus"] and "107" not in s["equip_lv"] and s["role_avatars"] == {U107: {}, U207: {"9005": 1}}
     assert sum(rec["a"] for rec in s["items"].values()) == 5                                          # 等级退回的礼物盒：5 个 ORE
     assert s["roles_owned"].count(105) == 1 and 107 not in s["roles_owned"]
 
@@ -109,6 +109,13 @@ def test_locked_or_away_roles_can_inherit_and_stay_where_they_are():
     s = setup(roles_owned=[106, 207], role_locked=[U207], airship=copy.deepcopy(ship))
     assert P.inherit(Design(), s, "role-local-106", U207)["ids"] == [107, 206]
     assert s["airship"] == ship and s["role_locked"] == [U207]
+
+
+def test_inherit_leaves_everyone_their_own_costumes(monkeypatch):
+    monkeypatch.setitem(TABLES, "role", {i: {**row, "_avatarId": i // 100 * 1000} for i, row in TABLES["role"].items()})
+    s = setup(roles_owned=[106, 207], role_avatars={"role-local-106": {"1002": 3}, U207: {}})
+    P.inherit(Design(), s, "role-local-106", U207)
+    assert s["role_avatars"] == {"role-local-106": {"1002": 3, "1000": 0}, U207: {"2000": 0}}
 
 
 def test_inherit_with_the_same_form_swaps_the_rest():

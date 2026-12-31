@@ -8,7 +8,7 @@
 扩充（Expand 264）：每次 +5 个位置，花 70 BC（客户端 RoleDefine.EXPAND_NUMBER / EXPAND_COST_CASH，BC 照扣）；
   总上限沿用旧实现的 1000（50 + 950）。上行 [次数]，客户端点一次发 1。
 换装（ChangeRoleAvatar 270）：换成同角色组、同档位（_avatarSwitchGroup）、装扮 id 是 avatar_id 的那个角色行（客户端 DesignRoleForm.AvatarLookUp
-  [角色组][档位][装扮 id]，只看 _faction 为 0 的行）；装扮要在 RoleData.avatars 里（拥有的角色的装扮 ∪ avatar_unlock）。
+  [角色组][档位][装扮 id]，只看 _faction 为 0 的行）；装扮要在这一只的 RoleData.avatars 里。
   同一只换件衣服：uid、等级、装备、导力器都不变（等级钳到新形态的等级组），装备熟练度并到新形态。
 图鉴（GetRecords 271 → 529）：客户端要一个整数数组，是出现过的角色组（DesignRoleForm.GroupIds，_faction 为 0 的行的 _roleGroup）。
   记 role_book（拿到过的角色组）：打开图鉴时补上现有的，角色被解雇 / 被当素材吃掉之前也先记下；以前拿到过又没了的没有记录。
@@ -107,11 +107,11 @@ def change_avatar(design, s, uid, avatar_id):
     if not target or target == rid:
         raise Failed("没有这个装扮的形态，或已经是它")
     builder = RoleData(design)
-    if str(avatar_id) not in builder.avatars(s, row):
+    if str(avatar_id) not in builder.avatars(s, row, uid):
         raise Failed("没有拿到装扮 %d" % avatar_id)
     level = builder.level(s, row, rid, uid)
     transform(s, uid, rid, target)
-    carry_over(design, s, rid, target)
+    carry_over(design, s, uid, rid, target)
     new_row = design.row("role", target)
     levels = s.setdefault("role_lv", {})
     levels[uid] = {"lv": builder.level({"role_lv": {uid: {"lv": level}}}, new_row, target, uid), "xp": int((levels.get(uid) or {}).get("xp") or 0)}

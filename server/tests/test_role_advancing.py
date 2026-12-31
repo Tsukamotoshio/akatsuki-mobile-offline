@@ -137,6 +137,68 @@ def test_special_material_rule_accepts_same_group_with_a_rank_not_above_the_targ
         del TABLES["role"][108], TABLES["role"][109]
 
 
+# 角色组 300 的两套衣装 9001 / 9002（上限 5）和不能强化的 9003：目标 ★3 311（→ 自己），素材 312（9002）、313（9003）
+COSTUME = {rid: dict(role(rid, 300), _rarity=3, _levelGroup=2, _specialNext=rid, _specialUpgradeRequest=UP_SPECIAL, _specialUpgradeMaterialRank=1,
+                     _specialCatalystNum=n, _specialCatalystRank=3, _avatarId=avatar, _avatarSwitchGroup=8, _avatarLvMax=top)
+           for rid, avatar, top, n in ((311, 9001, 5, 1), (312, 9002, 5, 1), (313, 9003, 0, 1))}
+WEARER, OUTFIT = "role-local-311", "role-local-312"
+
+
+def dress(monkeypatch, avatars, eaten, mats=(OUTFIT,), roll=1):
+    """311 吃掉素材之后的 role_avatars。eaten：312 的记录。"""
+    monkeypatch.setitem(TABLES, "role", {**TABLES["role"], **{r: {**row, "_specialCatalystNum": len(mats)} for r, row in COSTUME.items()}})
+    s = setup(roles_owned=[311, 312, 313, 86], role_lv={WEARER: {"lv": 3, "xp": 0}}, role_avatars={WEARER: avatars, OUTFIT: eaten, "role-local-313": {}})
+    s["role_dupes"] = {"312": [m for m in mats if "#" in m]}
+    s["role_avatars"].update({m: {} for m in mats if "#" in m})
+    run(s, WEARER, list(mats), special=True, roll=roll)
+    return s["role_avatars"]
+
+
+def test_eating_a_costume_unlocks_it_then_strengthens_it(monkeypatch):
+    assert dress(monkeypatch, {}, {})[WEARER] == {"9001": 0, "9002": 0}                                 # 没有的解锁
+    assert dress(monkeypatch, {"9002": 0}, {})[WEARER] == {"9001": 0, "9002": 1}                        # 有了的 +1
+    assert dress(monkeypatch, {"9002": 1}, {"9002": 2})[WEARER] == {"9001": 0, "9002": 4}               # 素材自己的强化值也过来
+    assert dress(monkeypatch, {}, {"9002": 2, "9001": 0})[WEARER] == {"9001": 1, "9002": 2}             # 素材解锁过的别的衣装一起算
+    assert dress(monkeypatch, {"9002": 4}, {"9002": 5})[WEARER]["9002"] == 5                            # 到上限为止
+    assert dress(monkeypatch, {}, {}, (OUTFIT, "role-local-312#1"))[WEARER]["9002"] == 1                # 两只：先解锁再 +1
+    assert dress(monkeypatch, {}, {}, ("role-local-313",))[WEARER] == {"9001": 0, "9003": 0}
+    assert dress(monkeypatch, {"9003": 0}, {}, ("role-local-313",))[WEARER]["9003"] == 0                # 不能强化的
+    assert OUTFIT not in dress(monkeypatch, {}, {})                                                     # 素材的记录跟着没了
+
+
+def test_a_failed_or_unrelated_awakening_leaves_the_costumes_alone(monkeypatch):
+    assert dress(monkeypatch, {"9002": 1}, {}, roll=101)[WEARER] == {"9002": 1}
+    monkeypatch.setitem(COSTUME, 311, {**COSTUME[311], "_specialUpgradeRoles": "86"})
+    assert dress(monkeypatch, {"9002": 1}, {}, ("role-local-86",))[WEARER] == {"9002": 1}
+
+
+def test_an_old_role_without_a_record_keeps_the_costumes_it_could_already_wear(monkeypatch):
+    monkeypatch.setitem(TABLES, "role", {**TABLES["role"], **COSTUME})
+    s = setup(roles_owned=[311, 312, 313], role_lv={WEARER: {"lv": 3, "xp": 0}}, avatar_unlock=[9003])
+    run(s, WEARER, [OUTFIT], special=True)
+    assert s["role_avatars"][WEARER] == {"9001": 0, "9002": 1, "9003": 0}
+    s = setup(roles_owned=[311, 312, 313], role_dupes={"311": ["d1"]}, role_lv={WEARER: {"lv": 3, "xp": 0}}, role_avatars={WEARER: {}})
+    run(s, WEARER, ["d1"], special=True)
+    assert s["role_avatars"][WEARER] == {"9001": 1}                                                     # 老的素材只算它身上那套
+
+
+def test_a_normal_awakening_gives_no_costume(monkeypatch):
+    rows = {104: {"_avatarId": 9001, "_avatarSwitchGroup": 8}, 105: {"_avatarId": 9001, "_avatarSwitchGroup": 8}}
+    monkeypatch.setitem(TABLES, "role", {**TABLES["role"], **{r: {**TABLES["role"][r], **more} for r, more in rows.items()},
+                                         110: dict(role(110, 100), _rarity=2, _avatarId=9002, _avatarSwitchGroup=8, _avatarLvMax=5, _upgradeBonusChance=100)})
+    s = setup(roles_owned=[104, 110, 204], role_avatars={BASE: {}, "role-local-110": {}})
+    assert run(s, BASE, ["role-local-110", M1])["ok"] and s["role_avatars"][BASE] == {"9001": 0}
+
+
+def test_new_roles_start_with_a_record_and_it_is_saved():
+    from server.save import SHARED_KEYS
+    from server.services.role_instances import add_dupes, grant
+    s = {}
+    grant(s, 104)
+    copy_uid, = add_dupes(s, 104)
+    assert s["role_avatars"] == {"role-local-201": {}, BASE: {}, copy_uid: {}} and "role_avatars" in SHARED_KEYS
+
+
 def test_transform_cases():
     # 本体觉醒、旧形态还有複製体：旧形态留下複製体，本体记 role_base_gone
     s = {"roles_owned": [201, 104], "role_dupes": {"104": ["d1"]}}

@@ -50,6 +50,7 @@
 <main>
   <h1>账号、卡池和活动管理</h1>
   <p class="hint">注册账号，开放历史限定卡池和活动。卡池保存后重新登录生效。</p>
+  <p class="meta" id="release" hidden></p>
   <div class="bar" style="margin-bottom:10px"><span class="meta">活动名、角色名、横幅</span><select id="lang" disabled aria-label="活动名、角色名、横幅的语言"><option value="zh">繁中</option><option value="jp">日文</option></select></div>
 
   <div class="tabs"><button id="tab-accounts" aria-pressed="false" hidden>账号</button><button id="tab-normal" aria-pressed="true">普通设置</button><button id="tab-advanced" aria-pressed="false">高级设置</button></div>
@@ -284,8 +285,15 @@ async function restartServer() {
   await post('/api/restart');
   await waitBack();
 }
+const CHECKED = {current: '没有新的热更新', updated: '这次启动刚更新', skipped: '有新的更新，但没有装上（手机空间不够时会这样）', offline: '这次没查到更新（没连上或没下完），重开游戏再试'};
+function drawRelease(r) {
+  if (!r) return;
+  $('release').hidden = false;
+  $('release').textContent = '版本 ' + r.version + (r.number ? '，热更新 ' + r.number : '') + (CHECKED[r.check] ? ' · ' + CHECKED[r.check] : '') + (r.note ? '。更新内容：' + r.note : '');
+}
 async function initServerBox() {
   const info = await (await fetch('/api/info')).json();
+  drawRelease(info.release);
   if (!info.saves) return;
   $('server-box').hidden = $('tab-accounts').hidden = false;
   await loadAccounts();

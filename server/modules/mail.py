@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 LIST, UNREAD, RECEIVE, RECEIVE_ALL, DELETE, DELETE_ALL = 1, 3, 5, 7, 9, 11
 SAVE_KEYS = ()
 KEYS = ("mails", B.GAINED, "roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus",
-        "role_luck", "role_locked", "orbments", "equip_items", *B.STORE, "role_max_extra", "role_book", "equip_lv",
+        "role_luck", "role_avatars", "role_locked", "orbments", "equip_items", *B.STORE, "role_max_extra", "role_book", "equip_lv",
         "equip_ovr", "star_plates", "kizuna", "currencies", "backpack_buys", "ship_bonus", "deploy", "team_sub", "_orbment_dirty")
 
 

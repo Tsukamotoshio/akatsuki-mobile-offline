@@ -35,7 +35,7 @@ ERROR, BUY_ERROR, OPEN_ERROR, SELL_SEPITH_ERROR, QUICK_BUY_ERROR, AP_ERROR = 655
 QUARTZ = 6                                       # item._class
 SAVE_KEYS = ("shop_sold", *AP.KEYS)
 KEYS = (*SAVE_KEYS, *EN.KEYS, "player_lv", *B.STORE, "currencies", "backpack_buys", "ship_bonus", "orbments", "roles_owned", "role_dupes", "role_base_gone",
-        "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus", "role_luck", "role_locked", "equip_items", "role_max_extra", "role_book",
+        "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus", "role_luck", "role_avatars", "role_locked", "equip_items", "role_max_extra", "role_book",
         "equip_lv", "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub", "_orbment_dirty")
 
 

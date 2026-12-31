@@ -228,9 +228,10 @@ def fingerprint(cache, registry):
     return digest.hexdigest()
 
 
-def server_entries(lang):
-    """server.zip 的内容。"""
-    return [compact(*e) for e in server_files()] + [("app.json", json.dumps({"lang": lang, "game_host": "127.0.0.1"}).encode())]
+def server_entries(lang, release=None):
+    """server.zip 的内容。release：安装包版本、热更新号和说明（server/release.py 读）。"""
+    return [compact(*e) for e in server_files()] + [("app.json", json.dumps({"lang": lang, "game_host": "127.0.0.1"}).encode())] + (
+        [("release.json", json.dumps(release, ensure_ascii=False).encode())] if release else [])
 
 
 def embed(work, lang, java, tools_dir, tmp, run, dex_number, files, update=None):
@@ -238,7 +239,11 @@ def embed(work, lang, java, tools_dir, tmp, run, dex_number, files, update=None)
     parts = {k: fetch(k, tools_dir) for k in PARTS}
     assets = os.path.join(work, "assets", "orpheus")
     os.makedirs(assets)
-    for name, entries in (("python", add_python(work, parts)), ("server", server_entries(lang))):
+    release = None
+    if update:
+        with open(update, encoding="utf-8") as f:
+            release = {"version": json.load(f)["version"], "number": 0, "note": ""}
+    for name, entries in (("python", add_python(work, parts)), ("server", server_entries(lang, release))):
         path = os.path.join(assets, name + ".zip")
         version = write_zip(path, entries)
         if name == "server":

@@ -27,7 +27,7 @@ INIT, POLL, REWARD, REWARD_ALL, EXCHANGE, SHARING = 17, 18, 19, 20, 21, 22
 INIT_ERROR, POLL_ERROR = 1, 2
 SAVE_KEYS = (AN.SEEN,)
 KEYS = ("achievements", "achv_rewarded", *B.STORE, "currencies", "backpack_buys", "ship_bonus", "orbments",
-        "roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus", "role_luck",
+        "roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus", "role_luck", "role_avatars",
         "role_locked", "equip_items", "role_max_extra", "role_book", "equip_lv", "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub", "_orbment_dirty")
 
 

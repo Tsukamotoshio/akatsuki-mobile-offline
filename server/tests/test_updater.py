@@ -8,6 +8,7 @@ import zipfile
 import app_boot
 import make_update as MU
 import updater as U
+from server import release as RELEASE
 
 import pytest
 from hypothesis import given
@@ -120,6 +121,40 @@ def test_a_broken_download_goes_on_next_time(world, loud):
     assert world.boot().number() == 0 and (world.root / "update" / "1.part").stat().st_size == 100
     world.cut = None
     assert world.boot().number() == 1
+
+
+def test_the_admin_page_knows_what_the_check_found(world, capsys):
+    """管理页靠 updater.py 打印在日志里的话认结果：那边改了措辞这里要能发现。"""
+    def seen():
+        capsys.readouterr()
+        number = world.boot().number()
+        log = world.app / "logs" / "server.log"
+        log.parent.mkdir(exist_ok=True)
+        with open(log, "a", encoding="utf-8") as f:
+            f.write("==== 启动 2026-12-31 20:00:00\n" + capsys.readouterr().out)
+        (world.app / "release.json").write_text(json.dumps({"version": "1.0.2", "number": number, "note": ""}), encoding="utf-8")
+        return RELEASE.read(str(world.app))["check"]
+
+    MU.publish(str(world.site), KEY)                                             # 还没发过更新
+    assert seen() == "current"
+    world.release(1)
+    world.cut = 100
+    assert seen() == "offline"                                                   # 没下完
+    world.cut = None
+    assert [seen(), seen()] == ["updated", "current"]                            # 只看最近一次启动
+    world.online = False
+    assert seen() == "offline"
+    world.online = True
+    world.release(2, {**NEW, "app/config/x.json": b"1"})
+    assert [seen(), seen()] == ["skipped", "skipped"] and RELEASE.read(str(world.site)) is None       # 装不上的第二次不再下载，也不能说没有新的
+
+
+def test_a_full_disk_and_a_rollback_are_not_called_up_to_date():
+    start = "==== 启动 2026-12-31 20:00:00\n"
+    assert RELEASE.checked(start + "这次换不上，先用原来的：OSError(28)\n", 1) == "skipped"
+    assert RELEASE.checked(start + "更新 3 跑不起来，退回\n", 1) == "skipped"
+    assert RELEASE.checked(start + "这次换不上\n" + start, 1) == "current"
+    assert RELEASE.checked(start + "GET 404更新包 2 下载好了（5 字节）\n", 2) == "updated"               # 两个线程的话拼在一行
 
 
 def test_a_strange_network_does_not_stop_the_game(world, monkeypatch):

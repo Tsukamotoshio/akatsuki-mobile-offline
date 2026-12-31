@@ -75,13 +75,13 @@ SAVE_KEYS = ("teams", "role_luck", "craft_extra", "role_book", "kizuna")
 # 训练动到的存档键（见 services/role_training）；没有这个键的存档不凭空建。素材不能在编成里，编成名单（deploy / team_sub 和按位置对应的
 # deploy_uids / team_sub_uids）只在角色整个没了时清掉，两份一起写回
 TRAIN_KEYS = ("roles_owned", "role_dupes", "role_base_gone", "role_uid_override", "role_dupe_serial", "role_lv", "role_attr_bonus",
-              "role_luck", "role_locked", "orbments", "equip_items", *B.STORE,
+              "role_luck", "role_locked", "orbments", "equip_items", "role_avatars", *B.STORE,
               "currencies", "craft_swap", "craft_extra", "role_book", "kizuna", "star_plates", "_orbment_dirty",
               "backpack_buys", "ship_bonus", "deploy", "team_sub", "deploy_uids", "team_sub_uids")
 # 觉醒还动：装备熟练度、装扮收藏、出战 / 替补名单里的角色 id（旧实现也读写这两个键，改的只是旧 id → 新 id）
 ADVANCE_KEYS = ("equip_lv", "equip_ovr", "avatar_unlock", "avatar_lv", "deploy", "team_sub")
 EXPAND_KEYS = ("currencies", "role_max_extra", "ship_bonus")
-POWER_KEYS = ("avatar_lv", "kizuna", "role_max_extra", "star_plates")
+POWER_KEYS = ("kizuna", "role_max_extra", "star_plates")
 ALL_KEYS = (*TRAIN_KEYS, *ADVANCE_KEYS, *POWER_KEYS)
 SHIP_KEYS = (*TM.KEYS, *AS.KEYS)
 log = logging.getLogger(__name__)

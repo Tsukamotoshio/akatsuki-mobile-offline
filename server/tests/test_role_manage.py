@@ -145,6 +145,16 @@ def test_change_avatar_keeps_the_uid_level_and_gear():
     assert back["id"] == 301 and s["roles_owned"] == [301] and s["role_uid_override"] == {}
 
 
+def test_a_recorded_role_changes_only_into_what_it_unlocked():
+    uid = "role-local-301"
+    s = setup(roles_owned=[301, 302], role_avatars={uid: {}})
+    with pytest.raises(M.Failed):
+        M.change_avatar(Design(), s, uid, 9002)                                                              # 拥有 302 不等于这一只解锁了
+    s = setup(roles_owned=[301], role_avatars={uid: {"9002": 3}})
+    M.change_avatar(Design(), s, uid, 9002)
+    assert s["role_avatars"][uid] == {"9002": 3, "9001": 0} and M.change_avatar(Design(), s, uid, 9001)["id"] == 301      # 换得回去
+
+
 def test_change_avatar_refusals_change_nothing():
     base = setup(roles_owned=[301, 104])
     for uid, avatar in [("nobody", 9002), ("role-local-301", 9002), ("role-local-301", 9001), ("role-local-104", 9001), ("role-local-301", 5)]:

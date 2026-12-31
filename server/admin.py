@@ -26,6 +26,7 @@ from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
+from . import release as RELEASE
 from .accounts import FIRST
 from .core.clock import business_day
 from .services import gacha_catalog as CATALOG
@@ -362,6 +363,7 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
     """saves：1 号账号的存档；别的账号的备份放在它的备份目录下以编号命名的子目录里。
     hosts：Host / Origin 可以是哪些地址（本机，加上模拟器里看到的电脑地址：游戏内的小圆点用 WebView 从模拟器里打开这一页）。"""
     supervised = bool(os.environ.get("AKATSUKI_SUPERVISED")) if supervised is None else supervised
+    release = RELEASE.read(ROOT)
 
     def events():
         return Events(pools.design, pools.config_path)
@@ -414,7 +416,7 @@ def handler(pools, saves=None, restart=default_restart, supervised=None, hosts=L
             if url.path == "/api/periods":
                 return self._reply(200, Periods(pools, events()).state())
             if url.path == "/api/info":
-                return self._reply(200, {"supervised": supervised, "saves": saves is not None, "lang": pools.design.lang})
+                return self._reply(200, {"supervised": supervised, "saves": saves is not None, "lang": pools.design.lang, "release": release})
             if url.path == "/api/names":
                 return self._reply(200, pools.names())
             if url.path == "/api/saves" and saves:

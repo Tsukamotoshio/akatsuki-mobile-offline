@@ -118,6 +118,13 @@ def test_avatar_lists_the_group_costumes_from_owned_roles_and_unlocks():
     assert "avatar" not in out["302"]                                        # 没有换装的角色不发
 
 
+def test_a_recorded_role_only_has_its_own_costumes():
+    state = {"roles_owned": [62106, 62112], "role_dupes": {"62106": ["d1"]}, "avatar_unlock": [62112], "role_avatars": {"role-local-62106": {}, "d1": {"62112": 3}}}
+    out = payload(state)
+    assert out["62106"]["avatar"] == {"62101": 0} and out[str(R.DUPE_PID_BASE)]["avatar"] == {"62101": 0, "62112": 3}
+    assert out["62112"]["avatar"] == {"62101": 0, "62112": 0}                # 没有记录的老角色照旧
+
+
 def test_attr_bonus_and_lock_are_per_instance():
     state = {"roles_owned": [201], "role_dupes": {"201": ["role-local-201#1"]},
              "role_attr_bonus": {"role-local-201#1": {"21": 3}}, "role_locked": ["role-local-201"]}

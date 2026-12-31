@@ -13,10 +13,10 @@
   - 成功：uid 不变、角色 id 换成下一形态（role_instances.transform），等级回新形态等级组的最低级（特殊觉醒且形态不变 = 回最高级），
     装备熟练度（按角色 id 记）并到新形态、同槽取大；运气加同角色组素材的；素材的潜在力转给它（同训练）；每个同名（同角色组）素材让战技 +1
     （2026-11-01 用户定，依据文本 4092 / 4048，同训练里的同名效果）。导力器、装备、锁定按 uid 记，跟着走；导力器 id 可能随形态变，记 _orbment_dirty。
-    变身走掉的装扮 id 记进 avatar_unlock，换装按钮靠它（RoleData.avatars）。
   - 失败：什么都不变（素材、费用没了）。
-上面「同名角色素材的战技 +1」按训练同一套（services/craft）；素材的装扮等级转移（客户端预览里「解锁 / 强化值增加」）要按实例记装扮等级，
-存档里装扮等级是按装扮 id 全局记的，所以现在不做。
+上面「同名角色素材的战技 +1」按训练同一套（services/craft）。
+衣装（文本 4092 / 4104，算法照客户端觉醒前的预览 CheckIsLevelLimitOrAvatarLimit）：究極覺醒吃掉同名角色，它有的每套衣装，目标没有的解锁，
+  （没有记录的老角色当素材，只算它身上那套，不算同组共用的），有的强化值加上素材的强化值再加 1，不超过这套衣装的上限（_avatarLvMax）。每点强化值加多少能力是 attribute_up 表（services/battle/hero）。
 """
 import random as _random
 
@@ -29,6 +29,7 @@ from .craft import Crafts
 from .orbment import cost_parts
 from .role_data import RoleData, instances
 from .role_instances import carry_over, consume, remember_groups, transform
+from .role_manage import avatar_target
 from .role_training import Failed, release_gear, unit
 from .team import in_teams
 
@@ -40,6 +41,16 @@ def _special_material(design, target_row, row):
         return True
     mine, theirs = target_row["_specialUpgradeMaterialRank"], row["_specialUpgradeMaterialRank"]
     return target_row["_roleGroup"] == row["_roleGroup"] and mine != 0 and theirs != 0 and mine >= theirs
+
+
+def _costumes(design, row, mine, eaten):
+    """吃掉几个同名角色之后的衣装 {换装 id: 强化值}。mine：目标现在的；eaten：每个素材的。"""
+    out = dict(mine)
+    for costumes in eaten:
+        for a, n in costumes.items():
+            top = design.row("role", avatar_target(design, row["_id"], int(a)))
+            out[a] = max(out.get(a, 0), min(out.get(a, -1) + n + 1, top["_avatarLvMax"] if top else 0))
+    return out
 
 
 def advance(design, s, target_uid, material_uids, special, crafts, rng=_random, roll=None):
@@ -97,6 +108,11 @@ def advance(design, s, target_uid, material_uids, special, crafts, rng=_random, 
     ok = roll <= plan["chance"]
     bonus = G.bonus_after(design, target["bonus"], materials, rng) if ok else target["bonus"]
     same = ["upgrade" for m in materials if design.row("role", m["id"])["_roleGroup"] == row["_roleGroup"]] if ok else []
+    costumes = None
+    if ok and special and row["_avatarId"]:
+        kin = [(design.row("role", m["id"]), m["uid"]) for m in materials]
+        eaten = [builder.avatars(s, r, u) if u in (s.get("role_avatars") or {}) else {str(r["_avatarId"]): 0} for r, u in kin if r["_roleGroup"] == row["_roleGroup"] and r["_avatarId"]]
+        costumes = _costumes(design, row, builder.avatars(s, row, target_uid), eaten) if eaten else None
     changes = []
     paid, updates = CUR.spend(s, currencies) if currencies else (True, [])
     if not paid:
@@ -116,9 +132,11 @@ def advance(design, s, target_uid, material_uids, special, crafts, rng=_random, 
         group = new_row["_craftGroup"]
         if same and group and server:
             done = Crafts(design).train(s, group, server, new_row["_rarity"], new_row["_avatarId"], same, rng)
+        if costumes is not None:
+            s.setdefault("role_avatars", {})[target_uid] = costumes
         transform(s, target_uid, old_rid, plan["id"])
         if plan["id"] != old_rid:
-            carry_over(design, s, old_rid, plan["id"])
+            carry_over(design, s, target_uid, old_rid, plan["id"])
         s.setdefault("role_lv", {})[target_uid] = {"lv": plan["level"], "xp": 0}
         if plan["luck"]:
             s.setdefault("role_luck", {})[target_uid] = plan["luck"]

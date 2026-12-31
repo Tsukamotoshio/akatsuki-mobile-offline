@@ -21,7 +21,7 @@ import zipfile
 import zlib
 
 import embed
-from app_boot import ASSET, VERSION, original
+from app_boot import ASSET, UPDATE, VERSION, original
 from updater import OPS, encoded, sha256
 
 BITS, E = 3072, 65537
@@ -140,11 +140,13 @@ def holder(cache, ledger, apk=None):
     return new, data
 
 
-def now(cache, lang, apk, ledger):
+def now(cache, lang, apk, ledger, number=0, note=""):
     """现在的代码和数据：{更新包里的名字: 内容}。"""
+    with zipfile.ZipFile(apk) as z:
+        release = {"version": json.loads(z.read(UPDATE))["version"], "number": number, "note": note}
     versions, registry = holder(cache, ledger, apk)
     out = {}
-    for name, data in embed.server_entries(lang):
+    for name, data in embed.server_entries(lang, release):
         out["app/" + name] = data if isinstance(data, bytes) else read(data)
     for rel, path in embed.patch_files(cache).items():
         name = embed.stamped(rel, versions) if rel.endswith(".unity3d") else rel
@@ -230,6 +232,7 @@ def main():
     p.add_argument("--key", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--number", type=int, required=True, help="更新号，一次比一次大")
+    p.add_argument("--note", default="", help="这次更新的说明，显示在管理页最上面")
     p.add_argument("--lang", default="zh")
     p.add_argument("--whole", action="store_true", help="允许放整份的资源包、图片和数据（先看过不是原游戏的内容）")
     n = sub.add_parser("apk")
@@ -261,7 +264,7 @@ def main():
     ledger = load(record)
     file = "update-%d-%s.zip" % (a.number, secrets.token_hex(3))       # 每次换名字：发布地址有缓存时也不会取到旧的
     path = os.path.join(a.out, file)
-    base, whole = package(a.apk, now(a.cache, a.lang, a.apk, ledger), a.number, path)
+    base, whole = package(a.apk, now(a.cache, a.lang, a.apk, ledger, a.number, a.note), a.number, path)
     print("更新包 %s：%.2f MB" % (file, os.path.getsize(path) / 1e6))
     for name in whole:
         print("  整份：%s" % name)

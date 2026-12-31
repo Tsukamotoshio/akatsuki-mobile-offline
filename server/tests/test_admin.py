@@ -266,7 +266,7 @@ def test_http_saves_and_restart_need_a_supervisor(tmp_path):
     try:
         status, data = call(plain, "/api/saves/backup", {})
         assert status == 200 and data["saves"][0]["name"] == data["name"]
-        assert call(plain, "/api/info")[1] == {"supervised": False, "saves": True, "lang": "zh"}
+        assert call(plain, "/api/info")[1] == {"supervised": False, "saves": True, "lang": "zh", "release": None}
         assert call(plain, "/api/restart", {})[0] == 400 and calls == []                                # 没人拉起就不自己退出
         status, data = call(plain, "/api/saves/restore", {"name": data["name"]})
         assert status == 400 and "手动重启" in data["error"]                                              # 回档做了，提示手动重启

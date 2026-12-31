@@ -1,8 +1,8 @@
 """强化返还（ReturnRole 274 → 566）和强化继承（PowerUpInherit 273 → 530）：手游新增，原版文本 200011219 / 200011109。
 计算在 role_return（返还礼物盒的算法、能不能返还）；这里是校验和改存档。校验全过才改（抛 Failed 时 s 没动）；s 应该是工作副本。
 
-返还：角色回到 ★5 1 级（uid 不变），熟練度、战技等级（这个角色组共用的 craft_swap / craft_extra）、导力器槽的开启和强化、潜在力、装扮（avatar_lv /
-  avatar_unlock 里这个角色组的）全部清掉；身上的装备和导力器上的石英放回倉庫（客户端 CheckBackpack：有装备 / 石英而背包满了不让继续）；
+返还：角色回到 ★5 1 级（uid 不变），熟練度、战技等级（这个角色组共用的 craft_swap / craft_extra）、导力器槽的开启和强化、潜在力、这一只
+  解锁的衣装和强化值（role_avatars）全部清掉；身上的装备和导力器上的石英放回倉庫（客户端 CheckBackpack：有装备 / 石英而背包满了不让继续）；
   扣 800 BC（cost 40000，BC 照扣）；用掉的素材退回，礼物盒（role_return.preview 算出的号，按 giftbox 表展开）和退回的角色一起发。
   不让返还：上锁、在编成 / 船舱 / 生产 / 遠征、非常规角色、已经是 ★5 基础形态、★5 以下、LE / ★8；羁绊成员 / 带羁绊成员由 kizuna 存档判。
   发的东西放得下才做：角色栏（退回的角色要占位）；背包满了的物品照 bag.grant 的规则（装不下的进不去会让整件事失败）。
@@ -103,10 +103,7 @@ def role_return(design, s, uid, crafts, rewards=None):
     for key in ("craft_swap", "craft_extra"):
         (s.get(key) or {}).pop(str(group), None)
     s.get("role_attr_bonus", {}).pop(uid, None)
-    avatars = {r["_avatarId"] for r in design.table("role").values() if r["_roleGroup"] == row["_roleGroup"] and r["_avatarId"]}
-    s["avatar_unlock"] = [a for a in s.get("avatar_unlock") or [] if int(a) not in avatars]
-    for a in avatars:
-        (s.get("avatar_lv") or {}).pop(str(a), None)
+    s.setdefault("role_avatars", {})[uid] = {}
     transform(s, uid, rid, plan["id"])
     for key in ("equip_lv", "equip_ovr"):
         table = s.get(key)
@@ -148,8 +145,8 @@ def inherit(design, s, base_uid, other_uid):
     bonus_b, bonus_o = bonus.pop(base_uid, None), bonus.pop(other_uid, None)
     transform(s, base_uid, old_b, new_base)
     transform(s, other_uid, old_o, new_other)
-    carry_over(design, s, old_b, new_base)
-    carry_over(design, s, old_o, new_other)
+    carry_over(design, s, base_uid, old_b, new_base)
+    carry_over(design, s, other_uid, old_o, new_other)
     for key, (pb, po) in prof.items():                                        # 熟练度按角色 id 记：对方的那份落到自己新的形态上
         table = s.get(key)
         if isinstance(table, dict):

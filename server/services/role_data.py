@@ -7,7 +7,8 @@
   role_locked [实例 uid]、role_attr_bonus {实例 uid: {属性: 点数}}、role_luck {实例 uid: 运气}
   equip_lv / equip_ovr {角色: [武器, 防具]}（按角色 id，不按实例）、equip_items {实例 uid: {装备类型: 物品}}
   orbments {实例 uid: {"ranks": {槽: 等级}, "master_iid", "iids": {槽: 石英}}}
-  avatar_lv {换装 id: 衣装等级}、avatar_unlock [换装 id]
+  role_avatars {实例 uid: {换装 id: 衣装强化值}}：这一只解锁的衣装（自己身上那套不写也算有，强化值 0）
+  avatar_lv {换装 id: 衣装等级}、avatar_unlock [换装 id]：没有 role_avatars 记录的老角色用，整个角色组共用
 实例：本体 uid = role_uid_override 里的，没有就是 role-local-<id>；複製体各有自己的 uid（role-local-<id>#<序号>）。
 同步字典的键：本体 = 角色 id，複製体 = 1e9 + 全体複製体里的序号（按 roles_owned、再按各自加入的顺序数）。
 
@@ -21,7 +22,8 @@ RoleData 的字段（客户端 RoleData；缺的字段客户端用默认值）�
     （= 升级费用和 EP 两列里较短那列的项数 + 1；越界客户端算 EP 时会越界崩）。
   quartz：[主石英, 槽 1 … 6]，默认 _defaultMasterQuartz + _slotDefaultQuartzs，装过的按存档（0 = 拔掉了，不回默认）。
     [0] 不是 0 客户端就当成装了核心回路。
-  avatar：角色有换装（_avatarId）时，同一角色组可用的换装 {换装 id: 衣装等级} = 拥有的角色的换装 ∪ avatar_unlock。
+  avatar：角色有换装（_avatarId）时，这一只能换的衣装 {换装 id: 强化值}。原版按个体记：刚获得只有自己那套（客户端 InitAvatar），
+    别的靠究極覺醒吃同名角色解锁（services/role_advancing）。没有记录的老角色 = 拥有的同组角色的换装 ∪ avatar_unlock。
   attr_bonus（潜在力）、luck（运气，训练加）、locked：按实例 uid。faction 恒 0。
 behavior（在编成、船上做什么）：调用方给 doing（services/airship.behaviors）。
 """
@@ -125,7 +127,11 @@ class RoleData:
                                   "attrs": self._wear.attrs(iid, rec.get("attr"))}
         return out
 
-    def avatars(self, state, row):
+    def avatars(self, state, row, uid):
+        """uid 这只能换的衣装 {换装 id: 强化值}。"""
+        mine = (state.get("role_avatars") or {}).get(uid)
+        if mine is not None:
+            return {str(row["_avatarId"]): 0, **{str(a): int(n) for a, n in mine.items()}}
         group, owned = row["_roleGroup"], set()
         for a in state.get("avatar_unlock") or []:
             if str(a).lstrip("-").isdigit() and self._avatar_group.get(int(a)) == group:
@@ -152,7 +158,7 @@ class RoleData:
         if worn:
             out["equipment_item"] = worn
         if row["_avatarId"]:
-            out["avatar"] = self.avatars(state, row)
+            out["avatar"] = self.avatars(state, row, uid)
         luck = int((state.get("role_luck") or {}).get(uid) or 0)
         if luck:
             out["luck"] = luck

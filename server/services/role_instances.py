@@ -24,7 +24,7 @@ NEW, OWNED, FULL = "new", "owned", "full"
 # 发角色（grant / add_dupes）和连带的背包、货币会动的存档键：模块做工作副本时用
 GRANT_KEYS = (*STORE, "currencies", "backpack_buys", "ship_bonus", "orbments", "roles_owned", "role_dupes", "role_base_gone", "role_uid_override",
               "role_dupe_serial", "role_lv", "role_attr_bonus", "role_luck", "role_locked", "equip_items", "role_max_extra", "role_book", "equip_lv",
-              "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub", "_orbment_dirty")
+              "equip_ovr", "star_plates", "kizuna", "deploy", "team_sub", "role_avatars", "_orbment_dirty")
 
 
 def capacity(s):
@@ -55,7 +55,10 @@ def _remove_all(lst, value):
 def grant(s, rid, story=False, join=None):
     """发一个新角色的本体。已经有了给 OWNED（调用方改加複製体），栏位满给 FULL（什么都不改）。
     story：剧情给的，不查栏位。join：编进出战队伍（还有空位的话），不写就和 story 一样。"""
-    owned = s.setdefault("roles_owned", list(STARTER_ROLES))
+    if s.get("roles_owned") is None:                     # 新存档：初始角色也从只有自己那套衣装开始
+        s["roles_owned"] = list(STARTER_ROLES)
+        s["role_avatars"] = {base_uid(s, r): {} for r in STARTER_ROLES}
+    owned = s["roles_owned"]
     if rid in owned:
         return OWNED
     if not story and slots_left(s) <= 0:
@@ -70,6 +73,7 @@ def grant(s, rid, story=False, join=None):
     _drop(s, ("equip_lv", "equip_ovr", "role_dupes"), str(rid))
     _remove_all(s.get("role_base_gone"), str(rid))
     _remove_all(s.get("role_locked"), mine)
+    s.setdefault("role_avatars", {})[mine] = {}
     for key in ("deploy", "team_sub"):                   # 旧队伍里残留的这个角色先拿掉
         _remove_all(s.get(key), rid)
     owned.append(rid)
@@ -96,6 +100,8 @@ def add_dupes(s, rid, count=1, uid=None):
             s["role_dupe_serial"] = int(s.get("role_dupe_serial") or 0) + 1
             new = "role-local-%d#%d" % (rid, s["role_dupe_serial"])
         s.setdefault("role_dupes", {}).setdefault(str(rid), []).append(new)
+        if not uid:
+            s.setdefault("role_avatars", {})[new] = {}
         added.append(new)
     if added:
         _dirty(s)
@@ -106,7 +112,7 @@ def add_dupes(s, rid, count=1, uid=None):
 
 def _forget_instance(s, uid):
     """实例没了：等级、潜在力、锁定、编成里的 uid。导力器记录留给调用方（解雇要先把石英还回背包）。"""
-    _drop(s, ("role_lv", "role_attr_bonus", "role_luck"), uid)
+    _drop(s, ("role_lv", "role_attr_bonus", "role_luck", "role_avatars"), uid)
     drop_kizuna(s, [uid])
     unlink_stars(s, [uid])
     for key in ("role_locked", "deploy_uids", "team_sub_uids"):
@@ -188,9 +194,9 @@ def transform(s, uid, old_rid, new_rid):
     _dirty(s)
 
 
-def carry_over(design, s, old_rid, new_rid):
+def carry_over(design, s, uid, old_rid, new_rid):
     """形态换了（觉醒、着替）之后跟着角色走的按角色 id 记的东西：装备熟练度（equip_lv / equip_ovr）并到新形态、同槽取大
-    （旧形态还有别的实例就留着旧的一份）；走掉的和新来的装扮 id 记进 avatar_unlock（换装按钮靠它，RoleData.avatars）。"""
+    （旧形态还有别的实例就留着旧的一份）；走掉的和新来的装扮 id 记在这一只名下，没有记录的老角色记进 avatar_unlock（见 role_data）。"""
     if old_rid == new_rid:
         return
     still = any(rid == old_rid for _, _, rid in instances(s))
@@ -204,10 +210,13 @@ def carry_over(design, s, old_rid, new_rid):
         cur = table.get(str(new_rid)) or []
         n = max(len(cur), len(old))
         table[str(new_rid)] = [max(int(cur[i] or 0) if i < len(cur) else 0, int(old[i] or 0) if i < len(old) else 0) for i in range(n)]
-    unlocked = s.setdefault("avatar_unlock", [])
+    mine = (s.get("role_avatars") or {}).get(uid)
+    unlocked = s.setdefault("avatar_unlock", []) if mine is None else ()
     for rid in (old_rid, new_rid):
         avatar = (design.row("role", rid) or {}).get("_avatarId")
-        if avatar and avatar not in [int(x) for x in unlocked]:
+        if avatar and mine is not None:
+            mine.setdefault(str(avatar), 0)
+        elif avatar and avatar not in [int(x) for x in unlocked]:
             unlocked.append(avatar)
 
 
