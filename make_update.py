@@ -1,13 +1,13 @@
 """打应用内自动更新的更新包（怎么用、格式见 updater.py）。
 
   key   生成签名用的一对密钥：私钥 private.json 只留在自己电脑上，update.json（发布地址 + 公钥）给 patch_apk.py --update
-          python make_update.py key --url https://… --out <目录>
+          python make_update.py key --url https://… --version 1.0.0 --out <目录>
   pack  比较发出去的安装包和现在的代码、数据，改过的部分打成更新包，连同签过名的 index.json 放进 --out；把这两样传到发布地址
         （--out 里的 versions.json 记着资源包发布过的版本号，要留着；它和 update.json 在同一个目录，patch_apk.py --update 也要用）
           python make_update.py pack --apk <发出去的安装包> --cache <下载缓存目录> --key <private.json> --out <目录> --number 1
         发了几个安装包时，每个还要支持的各打一次
-  apk   登记新安装包：编号比它小的安装包启动时提示换新的，点了用浏览器打开 --apk-url
-          python make_update.py apk --build 2 --apk-url https://… --note "<说明>" --key <private.json> --out <目录>
+  apk   登记新安装包：版本比它旧的安装包启动时提示换新的，点了用浏览器打开 --apk-url
+          python make_update.py apk --version 1.1.0 --apk-url https://… --note "<说明>" --key <private.json> --out <目录>
 
 更新包只有和安装包里原文件的差异，没有整份的游戏文件；新加的文件是整份放的，会列出来；其中有资源包、图片或数据时停下，确认过再加 --whole。
 """
@@ -15,6 +15,7 @@ import argparse
 import json
 import math
 import os
+import re
 import secrets
 import zipfile
 import zlib
@@ -25,6 +26,14 @@ from updater import OPS, encoded, sha256
 
 BITS, E = 3072, 65537
 STEP = 32                      # 字节。按这么长的块找相同的内容
+
+
+def build(version):
+    """版本号 → 比较新旧用的编号：1.2.3 → 10203。"""
+    if not re.fullmatch(r"[1-9]\d*(\.(0|[1-9]\d?)){2}", version):
+        raise SystemExit("版本号要写成 1.0.0 这样的三段，后两段不超过 99：%s" % version)
+    major, minor, patch = map(int, version.split("."))
+    return major * 10000 + minor * 100 + patch
 
 
 # ---- 签名 ----
@@ -189,7 +198,7 @@ def publish(out, key, packages=None, apk=None):
         body["packages"][base] = {"number": number, "file": file, "sha256": sha256(data), "size": len(data)}
     if apk:
         if apk["build"] < body.get("apk", {"build": 0})["build"]:
-            raise SystemExit("安装包编号比登记过的 %d 小" % body["apk"]["build"])
+            raise SystemExit("版本比登记过的旧（编号 %d < %d）" % (apk["build"], body["apk"]["build"]))
         body["apk"] = apk
     text = json.dumps(body, ensure_ascii=False)
     save(path, {"body": text, "sig": sign(text.encode(), key)})
@@ -213,7 +222,7 @@ def main():
     sub = ap.add_subparsers(dest="what", required=True)
     k = sub.add_parser("key")
     k.add_argument("--url", required=True, help="发布地址（index.json 所在的目录）")
-    k.add_argument("--build", type=int, default=1, help="这个安装包的编号，每发一个新安装包加一")
+    k.add_argument("--version", required=True, help="这个安装包的版本号，如 1.0.0，每发一个新安装包加大")
     k.add_argument("--out", required=True)
     p = sub.add_parser("pack")
     p.add_argument("--apk", required=True)
@@ -224,12 +233,13 @@ def main():
     p.add_argument("--lang", default="zh")
     p.add_argument("--whole", action="store_true", help="允许放整份的资源包、图片和数据（先看过不是原游戏的内容）")
     n = sub.add_parser("apk")
-    n.add_argument("--build", type=int, required=True, help="新安装包的编号")
+    n.add_argument("--version", required=True, help="新安装包的版本号，和生成它时 key 给的一样")
     n.add_argument("--apk-url", required=True, help="新安装包的下载地址")
     n.add_argument("--note", default="", help="给玩家看的说明")
     n.add_argument("--key", required=True)
     n.add_argument("--out", required=True)
     a = ap.parse_args()
+    number = build(a.version) if a.what != "pack" else None
     os.makedirs(a.out, exist_ok=True)
     if a.what == "key":
         private = os.path.join(a.out, "private.json")
@@ -241,12 +251,12 @@ def main():
             with open(private, "w", encoding="utf-8") as f:
                 json.dump(key, f)
         with open(os.path.join(a.out, "update.json"), "w", encoding="utf-8") as f:
-            json.dump({"url": a.url, "key": key["n"], "build": a.build}, f)
+            json.dump({"url": a.url, "key": key["n"], "version": a.version, "build": number}, f)
         return
     with open(a.key, encoding="utf-8") as f:
         key = json.load(f)
     if a.what == "apk":
-        return publish(a.out, key, apk={"build": a.build, "url": a.apk_url, "note": a.note})
+        return publish(a.out, key, apk={"build": number, "url": a.apk_url, "note": ("版本 %s\n%s" % (a.version, a.note)).strip()})
     record = os.path.join(a.out, "versions.json")
     ledger = load(record)
     file = "update-%d-%s.zip" % (a.number, secrets.token_hex(3))       # 每次换名字：发布地址有缓存时也不会取到旧的

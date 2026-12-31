@@ -252,6 +252,14 @@ def test_a_new_apk_is_announced_without_a_package(world):
     assert world.boot().number() == 1 and world.notice["url"] == "http://y"
 
 
+def test_newer_versions_get_a_bigger_number():
+    order = ["1.0.0", "1.0.1", "1.0.12", "1.2.0", "1.10.0", "2.0.0"]
+    assert sorted(order, key=MU.build) == order and MU.build("1.0.0") > 2          # 1、2 是用版本号以前的编号
+    for wrong in ("1", "v1", "1.0", "1.0.100", "1.01.0", "0.9.0", "1.0.0-beta"):
+        with pytest.raises(SystemExit):
+            MU.build(wrong)
+
+
 def test_bundles_get_a_higher_number_only_when_they_change():
     ledger, packed = {}, {"a": (10, "x"), "b": (10, "x")}
     assert MU.renumber({"a": 10, "b": 10, "c": 5}, packed, {"a": "x", "b": "y", "c": "z"}, ledger) == {"a": 10, "b": 11, "c": 6}

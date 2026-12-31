@@ -91,7 +91,7 @@ python -m venv .venv
 1. 生成一次签名密钥。`private.json` 只留在自己电脑上，不要上传，另外备份一份：丢了就再也不能给已经发出去的安装包发更新。
 
    ```
-   .venv\Scripts\python make_update.py key --url https://<发布地址> --out D:\brcm\update
+   .venv\Scripts\python make_update.py key --url https://<发布地址> --version 1.0.0 --out D:\brcm\update
    ```
 
 2. 生成一次安装包签名密钥，密码用字母和数字，至少 6 位。`keytool` 随 Java 一起装，提示找不到时写 Java 安装目录里 `bin\keytool.exe` 的完整路径。再用记事本新建 `D:\brcm\update\release.txt`，只写这个密码，编码选 UTF-8：
@@ -116,15 +116,15 @@ python -m venv .venv
 
 有些改动更新包带不了，要换安装包：客户端程序、`apk_inject_java`、`app_boot.py`、`local_server.py`、`updater.py`。更新包太大时也可以换：
 
-1. 运行 `make_update.py key --build 2`，其余参数不变，编号每次加一。
+1. 定新的版本号，运行 `make_update.py key --version 1.1.0`，其余参数不变。版本号是三段数字：大改动加第一段，新功能加第二段，小修正加第三段，前面的加一时后面归零。
 2. 按上面第 3 步，用同一个 `--keystore` 生成新安装包，传到能下载的地址。
 3. 登记新安装包，再把 `index.json` 传到发布地址：
 
    ```
-   .venv\Scripts\python make_update.py apk --build 2 --apk-url <下载地址> --note "<说明>" --key D:\brcm\update\private.json --out D:\brcm\update
+   .venv\Scripts\python make_update.py apk --version 1.1.0 --apk-url <下载地址> --note "<说明>" --key D:\brcm\update\private.json --out D:\brcm\update
    ```
 
-编号更小的安装包启动时会提示有新版本，点「下载」用浏览器打开下载地址。下载完直接覆盖安装，存档会保留。
+版本更旧的安装包启动时会提示有新版本和它的版本号，点「下载」用浏览器打开下载地址。下载完直接覆盖安装，存档会保留。
 
 ### 开发时让服务器跑在电脑上
 
