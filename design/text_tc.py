@@ -127,6 +127,9 @@ def read_csv(paths):
     """译文表 → {日文: 译文}；格式码和日文不一致的行不能用，打印出来。"""
     out = {}
     for path in paths:
+        if not os.path.exists(path):
+            print("没有译文表 %s，跳过" % os.path.basename(path))
+            continue
         with open(path, encoding="utf-8-sig", newline="") as f:
             for n, r in enumerate(csv.DictReader(f), 2):
                 if not r["ja"].strip() or not (r.get("zh") or "").strip():

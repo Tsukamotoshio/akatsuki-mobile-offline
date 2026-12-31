@@ -96,8 +96,11 @@ def copies(pc):
 
 
 def translations():
-    with open(os.path.join(MANUAL, "text_tc_manual.csv"), encoding="utf-8-sig", newline="") as f:
-        texts = {int(r["id"]): r["zh"] for r in csv.DictReader(f) if r["zh"]}
+    """(台词 {编号: 繁中}, 人名 {日文: 繁中})。台词的译文表可以没有，那时是空的。"""
+    path, texts = os.path.join(MANUAL, "text_tc_manual.csv"), {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            texts = {int(r["id"]): r["zh"] for r in csv.DictReader(f) if r["zh"]}
     with open(os.path.join(MANUAL, "avg_role_manual.csv"), encoding="utf-8-sig", newline="") as f:
         return texts, {r["ja"]: r["zh"] for r in csv.DictReader(f)}
 
@@ -190,7 +193,7 @@ def new_rows(pc, mobile, story, words=None):
         ours[r["_newName"]] = (ja, title(ja, {**known, **names}))
     ours.update((DESC_BASE + q, (foes(line, mobile, mobile["text"], False), foes(line, mobile, mobile["text_zh"], True))) for q, line in lines.items())
     for i in sorted({f["strID"] for f in frames} - {0} - set(mobile["text"])):
-        ours[i] = (pc["text"][i]["_text"], texts.get(i))
+        ours[i] = (pc["text"][i]["_text"], texts.get(i) or pc["text"][i]["_text"])          # 没有译文的留日文
     rows["text_jp"] = [{"_id": i, "_text": ja} for i, (ja, _) in sorted(ours.items())]
     rows["text_zh"] = [{"_id": i, "_text": zh} for i, (_, zh) in sorted(ours.items())]
 

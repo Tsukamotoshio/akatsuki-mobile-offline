@@ -110,5 +110,6 @@ def test_texts_and_names_come_with_their_translation(pc):
     assert [(r["_id"], r["_roleName"]) for r in rows["avg_role_zh"]] == [(4, "新面孔"), (5, "羅伊德")]              # 手游已有的不加，同名的用手游的译名
     assert len({r["_id"] for r in rows["giftbox"]}) == len(rows["giftbox"])                                    # 两期共用一个礼盒
     assert {"_id": 301043986, "_amountData": [43986]} in rows["giftbox"]
-    with pytest.raises(SystemExit):
-        P.new_rows(pc, MOBILE, story(4), ({}, {"新顔": "新面孔"}))
+    left = P.new_rows(pc, MOBILE, story(4), ({1: "別句"}, {"新顔": "新面孔"}))                                      # 没有译文的台词留日文
+    ja = {r["_id"]: r["_text"] for r in left["text_jp"]}
+    assert ja[7] and {r["_id"]: r["_text"] for r in left["text_zh"]}[7] == ja[7]
