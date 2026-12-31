@@ -315,6 +315,27 @@ def test_battle_lessons_are_opened_by_the_battle_only():
     assert open_ones(s) == [] and TU.lessons(TS.D, s, 60007) == []
 
 
+def test_picking_targets_is_locked_only_while_nachts_lesson_is_on():
+    """9065 没完成时客户端在战斗里不让点格子和敌人：平时算做完，练它的时候才重新接，只练一次。"""
+    status = lambda s: Q.get(s, 9065)["status"]
+    s = {}
+    TS.play(s, "tutorials")
+    assert status(s) == Q.COMPLETED and [one[0] for one in TU.lessons(TS.D, s, 60100)] == [9065]
+    TS.play(s, "lesson", 9065)
+    assert status(s) == Q.PENDING and [one[0] for one in TU.lessons(TS.D, s, 60100)] == [9065] and TU.interrupted(s) == [9065]
+    skipped = {}
+    TS.play(skipped, "tutorials")
+    TS.play(skipped, "skip_tutorials", [TU.start_trigger(9065) + 8])                                  # 练之前就点了 Skip
+    assert status(skipped) == Q.COMPLETED and TU.lessons(TS.D, skipped, 60100) == []
+    left = {"quests": {**s["quests"]}}
+    TS.play(left, "tutorials")                                                                      # 没练完就断线
+    assert status(left) == Q.COMPLETED and TU.lessons(TS.D, left, 60100) == [] and TU.interrupted(left) == []
+    TS.play(s, "lesson", 9065, True)
+    assert status(s) == Q.COMPLETED and TU.lessons(TS.D, s, 60100) == []
+    TS.play(s, "tutorials")
+    assert status(s) == Q.COMPLETED
+
+
 def test_every_rule_refers_to_a_tutorial_or_a_quest_and_ends():
     first = lambda need: need if isinstance(need, int) else 0 if isinstance(need, dict) else need[0]
     rules = TU.rules()

@@ -131,6 +131,8 @@ class Story:
             if not Q.get(self.s, qid):
                 self._open(qid)                             # 还没轮到的也照开：要发的东西照发；客户端没接过的任务收到完成会丢掉
             self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
+            if TU.rules().get(qid, {}).get("again"):
+                Q.set_taught(self.s, qid)
         self._settle()
 
     def happened(self, what, value):
@@ -139,16 +141,21 @@ class Story:
         self._tutorials(("finish",))
 
     def lesson(self, qid, done=False):
-        """战斗里的教学：开、完成。战斗里播不了剧情，别的都不看。"""
+        """战斗里的教学：开、完成。战斗里播不了剧情，别的都不看。平时算做完的（again）第一次开时重新接。"""
+        again = TU.rules().get(qid, {}).get("again")
+        if again and not done and not (Q.get(self.s, qid) or {}).get("taught"):
+            self._events(Q.reset(self.s, qid))
         if not Q.get(self.s, qid):
             self._open(qid)
         if done:
             self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
+        if again:
+            Q.set_taught(self.s, qid)
 
     def tutorials(self):
         """登录时补上该开的教学（旧存档、换了设置）；开着却没法再练的、上次显示过的提示算做完，不然指引把界面盖住就出不来了。"""
         for qid, rule in TU.rules().items():
-            if TU.running(self.s, qid) and ("show" in rule or "once" in rule and self.s.get(rule["once"]) or self._spent(qid) or self._missed(qid, rule)):
+            if TU.running(self.s, qid) and ("show" in rule or rule.get("again") or "once" in rule and self.s.get(rule["once"]) or self._spent(qid) or self._missed(qid, rule)):
                 self._finish(qid, Q.complete_by_trigger(self.design, self.s, qid))
         for qid in sorted(self.skip):                       # 换设置之前开着的
             if Q.get(self.s, qid):

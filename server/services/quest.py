@@ -202,6 +202,12 @@ def abort_by_trigger(s, qid):
         return []
 
 
+def set_taught(s, qid):
+    """记下这个教学练过了（tutorials.json 的 again），客户端不看。"""
+    if get(s, qid):
+        _put(s, qid, taught=True)
+
+
 def reset(s, qid):
     """重置（每日任务跨日）：删掉，客户端重新按接取条件算。"""
     if not get(s, qid):

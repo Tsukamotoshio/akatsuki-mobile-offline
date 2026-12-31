@@ -26,7 +26,9 @@ def _hold(battle, floor):
 
 
 def opened(ctx):
-    """刚开战。"""
+    """刚开战。上一场没练完的先算做完：9065 开着时客户端不让点格子和敌人。"""
+    for qid in TU.interrupted(ctx.session):
+        story.play(ctx, "lesson", qid, True)
     battle = ctx.state(start.FIGHT)
     if battle and _left(ctx, battle):
         battle[KEY] = True

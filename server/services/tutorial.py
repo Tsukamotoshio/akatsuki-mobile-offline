@@ -83,7 +83,7 @@ def due(design, s, opened, seen=(), only=("open", "mark", "finish"), skip=False)
         q, over = Q.get(s, qid), "until" in rule and _done(design, s, rule["until"])
         if not q:
             fits = (skip or not rule.get("client")) and all(_done(design, s, need) for need in rule["after"] + rule.get("while", [])) and not (busy and rule.get("queue"))
-            what = "mark" if over or skip and "battle" in rule else "open" if fits and "battle" not in rule else None
+            what = "mark" if over or rule.get("again") or skip and "battle" in rule else "open" if fits and "battle" not in rule else None
             if what in only and qid not in opened:
                 return what, qid
         elif q["status"] == Q.PENDING and "finish" in only:
@@ -101,5 +101,15 @@ def running(s, qid):
 
 def lessons(design, s, trigger):
     """触发器 trigger 开的剧情战里还没练完的 [(教学, 要用的招式, 指引指着菜单第几行, 该谁来用，0 是谁都行)]，按先后。"""
-    left = [(qid, rule["use"], rule.get("row", 1), rule.get("role", 0)) for qid, rule in rules().items() if rule.get("battle") == trigger and design.row("quest", qid)]
-    return [one for one in left if (Q.get(s, one[0]) or {}).get("status") != Q.COMPLETED]
+    return [(qid, rule["use"], rule.get("row", 1), rule.get("role", 0)) for qid, rule in rules().items()
+            if rule.get("battle") == trigger and design.row("quest", qid) and _untaught(design, s, qid, rule)]
+
+
+def _untaught(design, s, qid, rule):
+    q = Q.get(s, qid) or {}
+    return q.get("status") != Q.COMPLETED or bool(rule.get("again")) and not q.get("taught") and not _done(design, s, rule["until"])
+
+
+def interrupted(s):
+    """重新接上（again）却没练完、战斗已经结束的教学。"""
+    return [qid for qid, rule in rules().items() if rule.get("again") and running(s, qid)]
