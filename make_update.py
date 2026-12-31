@@ -5,7 +5,9 @@
   pack  比较发出去的安装包和现在的代码、数据，改过的部分打成更新包，连同签过名的 index.json 放进 --out；把这两样传到发布地址
         （--out 里的 versions.json 记着资源包发布过的版本号，要留着；它和 update.json 在同一个目录，patch_apk.py --update 也要用）
           python make_update.py pack --apk <发出去的安装包> --cache <下载缓存目录> --key <private.json> --out <目录> --number 1
-        发了新安装包：每个还要支持的旧包各打一次；--build / --apk-url / --note 让旧包的玩家看到换安装包的提示
+        发了几个安装包时，每个还要支持的各打一次
+  apk   登记新安装包：编号比它小的安装包启动时提示换新的，点了用浏览器打开 --apk-url
+          python make_update.py apk --build 2 --apk-url https://… --note "<说明>" --key <private.json> --out <目录>
 
 更新包只有和安装包里原文件的差异，没有整份的游戏文件；新加的文件是整份放的，会列出来；其中有资源包、图片或数据时停下，确认过再加 --whole。
 """
@@ -175,18 +177,19 @@ def package(apk, new, number, path):
     return base, whole
 
 
-def publish(out, base, number, file, key, apk):
-    """把这个包登记进 --out 里的 index.json，重新签名。"""
+def publish(out, key, packages=None, apk=None):
+    """把 packages（{安装包版本: (更新号, 文件名)}）和新安装包 apk 登记进 --out 里的 index.json，重新签名。"""
     path = os.path.join(out, "index.json")
-    body = {"packages": {}}
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
-            body = json.loads(json.load(f)["body"])
-    if number <= body["packages"].get(base, {"number": 0})["number"]:
-        raise SystemExit("更新号要比上次的 %d 大" % body["packages"][base]["number"])
-    data = read(os.path.join(out, file))
-    body["packages"][base] = {"number": number, "file": file, "sha256": sha256(data), "size": len(data)}
+    old = load(path)
+    body = json.loads(old["body"]) if old else {"packages": {}}
+    for base, (number, file) in (packages or {}).items():
+        if number <= body["packages"].get(base, {"number": 0})["number"]:
+            raise SystemExit("更新号要比上次的 %d 大" % body["packages"][base]["number"])
+        data = read(os.path.join(out, file))
+        body["packages"][base] = {"number": number, "file": file, "sha256": sha256(data), "size": len(data)}
     if apk:
+        if apk["build"] < body.get("apk", {"build": 0})["build"]:
+            raise SystemExit("安装包编号比登记过的 %d 小" % body["apk"]["build"])
         body["apk"] = apk
     text = json.dumps(body, ensure_ascii=False)
     save(path, {"body": text, "sig": sign(text.encode(), key)})
@@ -220,9 +223,12 @@ def main():
     p.add_argument("--number", type=int, required=True, help="更新号，一次比一次大")
     p.add_argument("--lang", default="zh")
     p.add_argument("--whole", action="store_true", help="允许放整份的资源包、图片和数据（先看过不是原游戏的内容）")
-    p.add_argument("--build", type=int, help="有新安装包：它的编号")
-    p.add_argument("--apk-url", help="新安装包的下载页")
-    p.add_argument("--note", default="", help="新安装包的说明")
+    n = sub.add_parser("apk")
+    n.add_argument("--build", type=int, required=True, help="新安装包的编号")
+    n.add_argument("--apk-url", required=True, help="新安装包的下载地址")
+    n.add_argument("--note", default="", help="给玩家看的说明")
+    n.add_argument("--key", required=True)
+    n.add_argument("--out", required=True)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     if a.what == "key":
@@ -237,12 +243,12 @@ def main():
         with open(os.path.join(a.out, "update.json"), "w", encoding="utf-8") as f:
             json.dump({"url": a.url, "key": key["n"], "build": a.build}, f)
         return
-    if (a.build is None) != (a.apk_url is None):
-        ap.error("--build 和 --apk-url 要一起给")
-    record = os.path.join(a.out, "versions.json")
-    ledger = load(record)
     with open(a.key, encoding="utf-8") as f:
         key = json.load(f)
+    if a.what == "apk":
+        return publish(a.out, key, apk={"build": a.build, "url": a.apk_url, "note": a.note})
+    record = os.path.join(a.out, "versions.json")
+    ledger = load(record)
     file = "update-%d-%s.zip" % (a.number, secrets.token_hex(3))       # 每次换名字：发布地址有缓存时也不会取到旧的
     path = os.path.join(a.out, file)
     base, whole = package(a.apk, now(a.cache, a.lang, a.apk, ledger), a.number, path)
@@ -253,7 +259,7 @@ def main():
         os.remove(path)
         raise SystemExit("有整份的资源包、图片或数据，没有发布。确认不是原游戏的内容后加 --whole")
     save(record, ledger)                                # 先记账再登记：断在中间也不会把同一个号发给不同的内容
-    publish(a.out, base, a.number, file, key, {"build": a.build, "url": a.apk_url, "note": a.note} if a.build else None)
+    publish(a.out, key, {base: (a.number, file)})
 
 
 if __name__ == "__main__":

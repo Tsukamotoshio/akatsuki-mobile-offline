@@ -17,7 +17,7 @@
 （obj008–011 是这种，只在 PC 主线楼层出现，手游楼层用不到）。
 holder 要接在别的覆盖（卡池封面 gacha_covers.py）之后：读覆盖目录里现有的 holder，只改这几个包的版本，重跑覆盖上一次的。
 输出照设备 files/ 的结构（art/item/、holder/），就是补丁服的覆盖目录（local_server.py --overlay）。包和 holder 不进仓库。
-用法：python tools/jp_mobile/design/chest_vanish.py --obb <手游 OBB> [--cache <下载缓存目录>] [--holder <现有 holder>] [--out data/overlay]
+用法：python design/chest_vanish.py --obb <手游 OBB> [--cache <下载缓存目录>] [--holder <现有 holder>] [--out data/overlay]
 """
 import argparse
 import glob

@@ -6,7 +6,7 @@
 换的只有内容对得上的：教学图、招募角色卡（名字画在图里）、PICKED 列的横幅。别的活动横幅和卡池海报两边办的活动不同，不换。
 
 输出照设备 files/ 的结构（design/、holder/、ngui/atlases/），就是补丁服的覆盖目录。包和 holder 不进仓库。
-用法：python tools/jp_mobile/design/image_tc.py --bundles <补全过文本的 design_bin_*.unity3d 所在目录> --holder <现在在用的 assetbundleHolder.unity3d>
+用法：python design/image_tc.py --bundles <补全过文本的 design_bin_*.unity3d 所在目录> --holder <现在在用的 assetbundleHolder.unity3d>
         --tw-obb <台服 main.201.com.userjoy.brcm.obb> --out <输出目录>
 重跑时先去掉上一次登记的。
 """

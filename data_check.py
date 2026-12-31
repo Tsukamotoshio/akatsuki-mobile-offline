@@ -1,7 +1,7 @@
 """用真实的手游表把新服务器的规则全表跑一遍，查单元测试（只用假表）覆盖不到的数据问题。
 
 单元测试保证规则写对了；这里保证每个角色、每件装备、每块石英在真实数据上都算得出来、算出来的在合理范围里。
-要读导出的游戏数据（tools/jp_mobile/data/design），所以不进 CI，本机改了相关规则后手动跑一次。
+要读导出的游戏数据（data/design），所以不进 CI，本机改了相关规则后手动跑一次。
 
   角色（玩家角色，稀有度 > 0）：RoleData 拼得出来；等级在等级组内；默认装备在 equipment 表；导力器槽等级不超上限；
     默认石英是存在的物品；能装上的默认石英符合插槽规则。
@@ -19,7 +19,7 @@
   地城结算：rules/dungeon_result.json 的档位字母合法、门槛从高到低在 0–1 之间，首次 S 的货币种类是整数；
     会列出的副本的结算行（_resultId）有翻牌礼盒的，礼盒都在 giftbox 表里。
 
-用法：python tools/jp_mobile/data_check.py      有问题时列出（每类给一个例子）并以 1 退出
+用法：python data_check.py      有问题时列出（每类给一个例子）并以 1 退出
 """
 import collections
 import os
@@ -136,7 +136,7 @@ def check_event_dungeons(d):
         elif any(d.row("dgn_section_info", s) is None for s in secs):
             problem("活动副本配的 section 不存在", eid)
         elif row["_id"] in listed and any(str(s) not in floors["sections"] for s in secs):
-            problem("会列出的活动副本没有楼层（data/dungeon_floors.json：python tools/jp_mobile/design/dungeon_floors.py --obb <手游 OBB>）", eid)
+            problem("会列出的活动副本没有楼层（data/dungeon_floors.json：python design/dungeon_floors.py --obb <手游 OBB>）", eid)
     return len(shown)
 
 

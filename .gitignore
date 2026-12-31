@@ -1,10 +1,23 @@
+# 游戏原文件和从里面生成的东西，一律不进仓库
+*.apk
+*.obb
+*.unity3d
+/files/
+/data/
+# 签名密钥
+private.json
+*.jks
+*.keystore
+*.p12
+release.txt
+/update/
+update.json
+# 服务器的运行配置（首次运行按默认值生成，见 server/config.py）和日志
+/config/
+logs/
+/legacy/
 .tools/
 .hypothesis/
-
-# 旧服务器留在本地的数据和存档（代码已经删掉）
-/legacy/
-logs/
-# 服务器的运行配置（首次运行按默认值生成，见 server/config.py）
-/config/
-# 生成的运行数据（build_all.py）、存档、账号
-/data/
+.pytest_cache/
+__pycache__/
+.venv/

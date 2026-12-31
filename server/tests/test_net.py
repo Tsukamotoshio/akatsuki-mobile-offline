@@ -5,7 +5,7 @@ import sys
 import pytest
 from hypothesis import given, settings, strategies as st
 
-JPM = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # tools/jp_mobile
+JPM = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, JPM)
 from server.net import frame as F                                    # noqa: E402
 from server.net import rpc as P                                      # noqa: E402

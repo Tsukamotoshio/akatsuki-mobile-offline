@@ -5,7 +5,7 @@
 报告任务的奖励弹窗「確認」点不动，只能重新登录。台服包里这个字段是接好的，但它的图集不在包里，不能直接换。
 做法：_uiGrid 指向同一个包里现成的一个 UIGrid（在别的提示下面，重排它不改变画面），包改版本号后登记进 holder。
 holder 接在别的覆盖之后：读覆盖目录里现有的那份，只改这个包的版本；重跑覆盖上一次的。包和 holder 不进仓库。
-用法：python tools/jp_mobile/design/bc_notice_tc.py --obb <日服 main.360.com.userjoy.brcmjp.obb> [--out data/overlay]
+用法：python design/bc_notice_tc.py --obb <日服 main.360.com.userjoy.brcmjp.obb> [--out data/overlay]
 """
 import argparse
 import glob

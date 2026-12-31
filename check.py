@@ -10,7 +10,7 @@
      只查 server 里能找到文件的模块；模块有 __getattr__ 的不查；赋值（打补丁）不查。
 路由重复不在这里查：Router 注册时已经直接报错。
 
-用法：python tools/jp_mobile/check.py [目录]   有违规时列出并以 1 退出
+用法：python check.py [目录]   有违规时列出并以 1 退出
 """
 import ast
 import os

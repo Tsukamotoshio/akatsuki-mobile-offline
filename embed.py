@@ -77,7 +77,7 @@ def fetch(key, folder):
 
 
 def server_files():
-    """[(包里的路径, 本机路径)]：和 tools/jp_mobile 的目录结构一样。"""
+    """[(包里的路径, 本机路径)]：和仓库的目录结构一样。"""
     out = []
 
     def add(top, keep):

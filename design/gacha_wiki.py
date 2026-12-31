@@ -7,7 +7,7 @@ FES記念ガチャ / 90BOX / 70BOX / 120BOX(200BOX) / イベント，每格是�
 同一页下面每个栏目还有逐期的小表：每期一张卡池横幅（游戏里的封面，转载自游戏本体）、起止日期和 UP 角色，另存为 gacha_banners.json
 （{"file", "url", "column", "start", "end", "names"}；一期有几张图的，名字是 -a / -b 这样的后缀的是备选图，没有日期和名字，不收）。
 
-用法：python tools/jp_mobile/design/gacha_wiki.py [--html wiki.html] [--out data/gacha_wiki.json] [--no-fetch]
+用法：python design/gacha_wiki.py [--html wiki.html] [--out data/gacha_wiki.json] [--no-fetch]
 """
 import argparse
 import html

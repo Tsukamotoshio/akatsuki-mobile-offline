@@ -94,7 +94,7 @@ def test_chinese_names_and_banners_are_offered_where_they_exist():
 
 
 def test_activity_names_are_the_ones_the_game_shows():
-    path = os.path.join(admin.ROOT, "..", "loc_tc", "manual", "mobile_text_manual.csv")
+    path = os.path.join(admin.ROOT, "translations", "mobile_text_manual.csv")
     with open(path, encoding="utf-8-sig", newline="") as f:
         game = {r["ja"]: r["zh"] for r in csv.DictReader(f)}
     names = admin._rules("names_zh.json")["activities"]

@@ -24,8 +24,8 @@ groups（自定）：敌人组（mob_group）只有地图上的模型，战斗�
 读不全的副本（缺普通层或头目层）不写。
 
 用法（在仓库根；要 UnityPy，只在这里用）：
-  python tools/jp_mobile/design/dungeon_floors.py --obb <main.*.obb>
-  python tools/jp_mobile/design/dungeon_floors.py --txt <已经解出来的文本目录>
+  python design/dungeon_floors.py --obb <main.*.obb>
+  python design/dungeon_floors.py --txt <已经解出来的文本目录>
 """
 import argparse
 import fnmatch

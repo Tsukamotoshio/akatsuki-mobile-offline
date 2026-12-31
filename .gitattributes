@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# 译文表：字段里有原样的 \r\n，要逐字节保存
+translations/*.csv -text

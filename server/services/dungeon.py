@@ -72,7 +72,7 @@ class Refused(Exception):
 
 def floors(path=None):
     """data/dungeon_floors.json（读到了就缓存）。没有文件或读不出来就是空的（进本会被拒，data_check 会报），不缓存：生成之后不用重启。
-    生成：python tools/jp_mobile/design/dungeon_floors.py --obb <手游 OBB>。"""
+    生成：python design/dungeon_floors.py --obb <手游 OBB>。"""
     path = path or FLOORS_PATH
     if path not in _cache:
         try:

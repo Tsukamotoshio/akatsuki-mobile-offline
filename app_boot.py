@@ -1,7 +1,7 @@
 """手机里的服务器入口：由 ServerService.java 调用 main(apk, root)，在应用自己的进程里跑游戏服、Web API 和补丁服。
 
 补丁服发的文件（assets/ 下的资源包和 assets/orpheus/files/）直接从安装包读。
-安装包里的 assets/orpheus/server.zip 是 tools/jp_mobile 的程序和生成好的数据（embed.py 打的），解到 root/app，目录结构和电脑上一样，
+安装包里的 assets/orpheus/server.zip 是这里的程序和生成好的数据（embed.py 打的），解到 root/app，目录结构和电脑上一样，
 所以服务器代码按相对位置找数据、写存档都不用改。包里有 update.json（发布地址和公钥）时，启动先查更新（updater.py），再解。升级应用时只覆盖包里带的文件：存档、日志不在包里，不会动；config/server.json 每次启动按包里的 app.json 重写。
 """
 import json

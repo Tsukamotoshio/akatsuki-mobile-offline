@@ -1,4 +1,4 @@
-"""设计表数据：读 design/export.py 导出的 JSON（tools/jp_mobile/data/design/）。
+"""设计表数据：读 design/export.py 导出的 JSON（data/design/）。
 
 按日服客户端（语言 Jp、版本 JAPAN）的规则合并地区版本：基础表 → `_jp` → `_JAPAN`，按 _id 逐行覆盖、追加。
 规则的依据和待确认事项见本地 docs/mobile/06-PC与手游数据对照.md 第 2 节。

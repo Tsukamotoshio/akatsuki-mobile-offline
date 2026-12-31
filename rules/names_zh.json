@@ -1,7 +1,7 @@
 {
  "_说明": [
   "管理页切到繁中时用的名字：日文名 → 繁中名。官方繁中表按编号查得到的不写在这里。",
-  "activities 是游戏里也用的补译（tools/loc_tc/manual/mobile_text_manual.csv，两处要一致）；others 是游戏数据里没有、只在 wiki 卡池记录里出现的名字。"
+  "activities 是游戏里也用的补译（translations/mobile_text_manual.csv，两处要一致）；others 是游戏数据里没有、只在 wiki 卡池记录里出现的名字。"
  ],
  "activities": {
   "第１回《ハロウィンフェス》(1)": "第１屆《萬聖節慶典》(1)",

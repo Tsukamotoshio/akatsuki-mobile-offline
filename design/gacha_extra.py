@@ -6,7 +6,7 @@
   - 角色取 ★5 的那一行；没有 ★5 行的（クロガネみっしぃ 只有 ★6）、没有战技或招募卡面的、设计数据里没有的角色不补。
 组号记在 gacha_extra_ids.json（种类 → {角色号: 组号}，提交进仓库）：发过的号不变，新补的接在后面（存档和排期配置按卡池号记）。运行后接着跑 gacha_covers.py（它补卡池行、配封面，并把 gacha_JAPAN 一起写进设计包），服务器和客户端的表才一致；
 重新跑过 export.py 的话要从这里重跑。
-用法：python tools/jp_mobile/design/gacha_extra.py
+用法：python design/gacha_extra.py
 """
 import json
 import os

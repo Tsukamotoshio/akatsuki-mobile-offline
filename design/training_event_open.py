@@ -9,7 +9,7 @@
 开不开由服务器的排期决定（services/training_event.open_rows：大乱闘当周、管理页选中的活动）。
 **服务器读的 data/design/training_event_JAPAN.json 必须是没改过的**（服务器要靠原来的日期窗认出历史关卡和各关的开放顺序）：本脚本只输出设计包，不输出 JSON；
 别用改过的包重新导出覆盖 data/design。重复运行结果一样（已改过的行没有日期窗了，不会再被碰）。
-用法：python tools/jp_mobile/design/training_event_open.py --bundles <设备上的 design_bin_2_*.unity3d 所在目录> --out <输出目录>
+用法：python design/training_event_open.py --bundles <设备上的 design_bin_2_*.unity3d 所在目录> --out <输出目录>
   输出的包放进设备 files/design/ 同名替换，或放补丁服的覆盖目录 data/overlay/design/。
 """
 import argparse

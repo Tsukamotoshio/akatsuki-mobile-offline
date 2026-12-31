@@ -8,7 +8,7 @@
 
 输出目录（照补丁服覆盖目录的结构）：design/ 改过的设计包、data/ 新的剧情包和楼层包、ngui/atlases/ 图、audio/bgm/ 曲子、holder/ 登记；
   server/*.json 是服务器读的表（覆盖 data/design 里的同名文件）。整套一起装才完整。
-用法：python tools/jp_mobile/design/pc_story.py --pc <PC 版 AssetBundles 目录> --obb <手游 OBB> [--cache <下载缓存目录>]
+用法：python design/pc_story.py --pc <PC 版 AssetBundles 目录> --obb <手游 OBB> [--cache <下载缓存目录>]
         --bundles <现在在用的 design_bin_* 所在目录> --holder <现在在用的 assetbundleHolder.unity3d> --out <输出目录>
   重跑结果一样。台词和人名只加手游没有的，改了译文要从 build_all.py 的 events 步重做。
 """

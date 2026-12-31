@@ -9,8 +9,8 @@
 全是汉字的日文（「大乱闘」）不用译，和译文里混进来的日文字形、简体字一样，换成繁体字。
 服务器读的是 data/design/ 里导出的日文 JSON（战斗规则从日文说明里读），这个工具不碰。
 
-用法：python tools/jp_mobile/design/text_tc.py --bundles <现在在用的 design_bin_1_*、design_bin_2_* 所在目录> --out <输出目录>
-        --first tools/loc_tc/manual/mobile_text_manual.csv [--csv loc/text_tc.csv …] [--names loc/avg_role_tc.csv] [--todo 还没有译文的.csv]
+用法：python design/text_tc.py --bundles <现在在用的 design_bin_1_*、design_bin_2_* 所在目录> --out <输出目录>
+        --first translations/mobile_text_manual.csv [--csv loc/text_tc.csv …] [--names loc/avg_role_tc.csv] [--todo 还没有译文的.csv]
 在补全过的包上重跑时，上次填进去的译文会当成官方繁中；改过 --csv 的译文表要从没补全过的包重来。包不进仓库。
 """
 import argparse

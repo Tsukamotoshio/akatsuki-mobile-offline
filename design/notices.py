@@ -3,7 +3,7 @@
 原版这两样是客户端登录时从补丁服拉的 JSON（board/、incentive/），本地只有停服前最后一期：日文的停服通知、卖礼包和别的游戏的宣传。
 公告换成单机版自己的说明；奖励表只改首充那一行的标题（横幅图没有中文版，用原图），别的行早过期，客户端不显示。
 客户端比对 *_version.txt 里的数，变了才重新下载：改了文字要把 VERSION 改大。
-用法：python tools/jp_mobile/design/notices.py --cache <整机数据的 files 目录> [--out data/overlay]
+用法：python design/notices.py --cache <整机数据的 files 目录> [--out data/overlay]
 """
 import argparse
 import json

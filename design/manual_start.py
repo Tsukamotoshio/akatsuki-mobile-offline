@@ -3,7 +3,7 @@
 客户端按账号记着上次的自动战斗模式，开战时照着用；功能还没解锁的时候（102 完成之前）按钮不显示，记着的是自动就关不掉，战斗教学也演不下去。
 开战时客户端看 mob_group 的 _closeAiMode：为真就把模式改回手动（原版只有武術大会这类用它），这里全部设成真。
 连续战的后几战（_nextMobGroup 指着的）不动，第一战里打开的自动能一直用到最后。
-用法：python tools/jp_mobile/design/manual_start.py --bundles <design_bin_*.unity3d 所在目录> --out <输出目录>
+用法：python design/manual_start.py --bundles <design_bin_*.unity3d 所在目录> --out <输出目录>
   两个目录可以相同。要在别的改设计包的步骤之后跑；重复运行结果一样。
 """
 import argparse

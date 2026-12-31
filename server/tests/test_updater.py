@@ -49,7 +49,7 @@ class World:
 
     def release(self, number, new=NEW, key=KEY, apk=None):
         base, whole = MU.package(self.apk, new, number, str(self.site / ("%d.zip" % number)))
-        MU.publish(str(self.site), base, number, "%d.zip" % number, key, apk)
+        MU.publish(str(self.site), key, {base: (number, "%d.zip" % number)}, apk)
         return whole
 
     def get(self, name, seconds, limit, part=None, have=0):
@@ -240,6 +240,16 @@ def test_a_new_apk_forgets_old_packages_and_the_old_one_is_told(world, tmp_path)
     assert world.notice == {"url": "http://y", "note": "新"}
     world.apk = make_apk(tmp_path / "2.apk", "v2", NEW)
     assert world.boot().number() == 0 and world.code() == NEW["app/server/a.py"] and not list((world.root / "update").glob("*.zip"))
+
+
+def test_a_new_apk_is_announced_without_a_package(world):
+    MU.publish(str(world.site), KEY, apk={"build": 2, "url": "http://y", "note": "新"})
+    up = world.boot()
+    assert world.notice == {"url": "http://y", "note": "新"} and up.number() == 0
+    with pytest.raises(SystemExit):
+        MU.publish(str(world.site), KEY, apk={"build": 1, "url": "http://x", "note": ""})
+    world.release(1)
+    assert world.boot().number() == 1 and world.notice["url"] == "http://y"
 
 
 def test_bundles_get_a_higher_number_only_when_they_change():

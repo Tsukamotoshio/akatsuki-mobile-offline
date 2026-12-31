@@ -1,4 +1,4 @@
-"""服务器配置：tools/jp_mobile/config/server.json（不进仓库，首次运行按默认值生成）。
+"""服务器配置：config/server.json（不进仓库，首次运行按默认值生成）。
 
 只放玩家可能要改的东西；其余配置文件（规则数值、卡池、排期……）等对应模块需要时再加。
 """
@@ -12,9 +12,9 @@ DEFAULTS = {
     "skip_tutorials": False,  # 跳过教学引导（新手教学任务一开就直接完成，送的东西照送）
     "lang": "jp",             # 服务器发的邮件用哪种文字：jp 日文、zh 繁中；和打包 APK 时的 --lang 一样
     "admin_port": 22711,      # 管理页（选开放哪些历史卡池）的端口，只听 127.0.0.1；0 = 不开
-    # 以下三项只有 run_servers.py（一键启动 / 开机常驻）用，路径相对 tools/jp_mobile
+    # 以下三项只有 run_servers.py（一键启动 / 开机常驻）用，路径相对仓库根目录
     "game_host": "10.0.2.2",  # 下发给客户端的电脑地址（模拟器里是 10.0.2.2；真机填电脑的局域网地址，同时把 bind 改成 0.0.0.0）
-    "patch_cache": "../../_client/jp_mobile/cache",   # 补丁服的下载缓存目录（设备 files/ 的拷贝）
+    "patch_cache": "files",   # 补丁服的下载缓存目录（设备 files/ 的拷贝）
     "patch_overlay": "data/overlay",                  # 补丁服的覆盖目录（design/gacha_covers.py 的输出，存在才用）
 }
 

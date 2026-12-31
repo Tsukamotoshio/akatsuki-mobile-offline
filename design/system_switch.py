@@ -2,7 +2,7 @@
 
 客户端按 _name 查这张表，查不到的功能就不显示入口。「OfflineReward」（放置ボーナス：主界面按钮 PanelMenuBtn.btnOfflineReward 和进城时的面板）在日服最终版的表里没有，
 文本、礼盒、协议都还在，补一行就开。重复运行结果一样。
-用法：python tools/jp_mobile/design/system_switch.py --bundles <design_bin_*.unity3d 所在目录> --out <输出目录>
+用法：python design/system_switch.py --bundles <design_bin_*.unity3d 所在目录> --out <输出目录>
   输出的包放进设备 files/design/ 同名替换，或放补丁服的覆盖目录 data/overlay/design/。别的补丁改同一个包时，--bundles 给已经打过那些补丁的目录。
 """
 import argparse

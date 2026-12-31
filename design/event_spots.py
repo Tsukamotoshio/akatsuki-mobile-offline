@@ -9,7 +9,7 @@
   192302、192402 モンレイン「廃坑」9117 → 9114（市街区，这座城的两份地图上都有）；192502「アーデント・新市街」4130 → 4127，同名的别的行都用它。
 
 地点有没有，看 OBB 的 exploration_data 包里城市地图预制件的 location<编号>。
-用法：python tools/jp_mobile/design/event_spots.py --bundles <design_bin_1_*.unity3d 所在目录> --out <输出目录>
+用法：python design/event_spots.py --bundles <design_bin_1_*.unity3d 所在目录> --out <输出目录>
   两个目录可以相同。输出放进补丁服的覆盖目录 data/overlay/design/，要在补繁中文本、封面这些改同一个包的步骤之后跑；重复运行结果一样。
 """
 import argparse

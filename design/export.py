@@ -4,7 +4,7 @@
 字段类型是 struct 的格式字符（i 整数、f 浮点、? 布尔、B 字节……），s 是字符串（u16 长度 + UTF-8），
 定长数组给出长度。schema.json 由 research/export_jp_design_schema.py 从客户端推出、逐张逐字节验证过。
 
-用法：python tools/jp_mobile/design/export.py --bundles <design_bin_*.unity3d 所在目录> [--out 输出目录]
+用法：python design/export.py --bundles <design_bin_*.unity3d 所在目录> [--out 输出目录]
   手游的下载缓存（Android/data/com.userjoy.brcmjp/files/ 里的 design/）比 OBB 里的新，用缓存那份。
 需要 UnityPy==1.25.4：只在导出时用，服务器运行时只读导出的 JSON。
 """

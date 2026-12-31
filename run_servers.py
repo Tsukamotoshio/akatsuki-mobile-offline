@@ -85,6 +85,9 @@ def run(cfg):
     if listening(cfg["port"]):
         print("游戏服已经在 %d 端口运行，什么都不做" % cfg["port"])
         return 0
+    if not os.path.isdir(os.path.join(HERE, cfg["patch_cache"])):
+        log("没有启动：找不到下载缓存目录 %s" % cfg["patch_cache"])
+        raise SystemExit("找不到下载缓存目录 %s：先运行 build_all.py，或者改 config/server.json 的 patch_cache" % cfg["patch_cache"])
     os.makedirs(LOGS, exist_ok=True)
     with open(PIDFILE, "w") as f:
         f.write(str(os.getpid()))

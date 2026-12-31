@@ -3,7 +3,7 @@
 只编排：每一步都是一个单独能跑的脚本，规则和做法看各脚本开头的说明。
 
 用法（在哪个目录都行）：
-  python tools/jp_mobile/build_all.py --cache <整机数据的 files 目录> --obb <main.360.com.userjoy.brcmjp.obb>
+  python build_all.py --cache <整机数据的 files 目录> --obb <main.360.com.userjoy.brcmjp.obb>
          [--apk <brcmjp-1.1.52.360.apk>] [--tw-obb <台服 main.201.com.userjoy.brcm.obb>] [--host <电脑地址>] [--java java.exe]
   给了 --tw-obb 做繁中版，没给做日文版。没给 --apk 就不改包，只生成数据。
   给了 --pc（PC 版 1.9.6 的 AssetBundles 目录）就加上手游没有的主线结局（921–932、981–986）和后期活动（剧情和战斗关）、独有的探索地。
@@ -25,11 +25,10 @@ import time
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(os.path.dirname(HERE))
 DATA = os.path.join(HERE, "data")
 TABLES, OVERLAY, WORK = (os.path.join(DATA, x) for x in ("design", "overlay", "build"))
 FILES = os.path.join(WORK, "files")                                   # 改过的设计包放这里，下载缓存不动
-MANUAL = os.path.join(REPO, "tools", "loc_tc", "manual")
+MANUAL = os.path.join(HERE, "translations")
 ATLASES = os.path.join("ngui", "atlases")
 HOLDER = os.path.join("holder", "assetbundleHolder.unity3d")
 

@@ -12,7 +12,7 @@
   - 封面：现有的 45 张 ui_gacha_banner_* 都是某期的整张图（上面写着活动名和日期），补的池没有自己的图，用 ui_gacha_banner_00（「現在、イベントはありません」）这张中性的；
     有封面的组（wiki 的横幅，或者用角色卡面拼的，design/gacha_covers.py 给 covers 参数）用它自己的，图集和 sprite 行由那个脚本生成；
   - 时间窗：结束时间写成 2023-01-01（早于 2030 年）：服务器按它判定这是限定池，只有排期配置里选中的才开。
-用法：python tools/jp_mobile/design/gacha_history.py --bundles <design_bin_*.unity3d 所在目录> --out <输出目录> [--data <导出的 JSON 目录>]
+用法：python design/gacha_history.py --bundles <design_bin_*.unity3d 所在目录> --out <输出目录> [--data <导出的 JSON 目录>]
   输出目录里得到打了补丁的 design_bin_1_*.unity3d（要装进客户端的设计包位置）和 gacha_box_JAPAN.json（服务器读，覆盖 data/design 里的同名文件）。
   重复运行结果一样：上一次补的行（时间窗是 START / END 那一对）先去掉再生成，对已经打过补丁的包重跑也一样。
   **客户端的设计包和服务器的 gacha_box_JAPAN.json 必须成对装**：包里有这些池而服务器的 JSON 里没有，服务器回「池不开」；反过来客户端不认。

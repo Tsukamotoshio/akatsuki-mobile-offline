@@ -37,8 +37,8 @@
 包名不变，--embed 的包里已经有 OBB 的内容；--host 的包，OBB 仍放在 Android/obb/com.userjoy.brcmjp/。签名换成调试密钥，装之前要先卸载原版。
 
 用法：
-  python tools/jp_mobile/patch_apk.py <原版 APK> -o <输出 APK> --embed <下载缓存目录> --obb <OBB>    服务器装在应用里
-  python tools/jp_mobile/patch_apk.py <原版 APK> -o <输出 APK> --host 10.0.2.2           服务器在电脑上（开发用）
+  python patch_apk.py <原版 APK> -o <输出 APK> --embed <下载缓存目录> --obb <OBB>    服务器装在应用里
+  python patch_apk.py <原版 APK> -o <输出 APK> --host 10.0.2.2           服务器在电脑上（开发用）
 
 需要 Java 17+（--java，或 PATH 里的 java）。apktool 和 uber-apk-signer 不在时会下载到 --tools-dir，
 版本固定、校验 sha256。

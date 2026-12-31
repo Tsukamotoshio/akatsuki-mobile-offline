@@ -74,7 +74,7 @@
 ```
 python -m venv .venv
 .venv\Scripts\python -m pip install UnityPy==1.25.4
-.venv\Scripts\python tools\jp_mobile\build_all.py --cache D:\brcm\files --obb D:\brcm\main.360.com.userjoy.brcmjp.obb --apk D:\brcm\brcmjp-1.1.52.360.apk --tw-obb D:\brcm\main.201.com.userjoy.brcm.obb
+.venv\Scripts\python build_all.py --cache D:\brcm\files --obb D:\brcm\main.360.com.userjoy.brcmjp.obb --apk D:\brcm\brcmjp-1.1.52.360.apk --tw-obb D:\brcm\main.201.com.userjoy.brcm.obb
 ```
 
 - 不加 `--tw-obb` 就是日文版。
@@ -82,7 +82,7 @@ python -m venv .venv
 - 第一次运行会联网：从手游 wiki 下载卡池一览和横幅图，再下载改包工具和装进应用的 Python。
 - 中途失败时，处理完原因，在同一条命令后面加上它提示的 `--from <步骤>` 接着做。没有提示时，步骤名看最后一行方括号后面的词。
 
-安装包在 `tools\jp_mobile\data\build\`，名字是 `brcmjp-local-zh.apk` 或 `brcmjp-local-jp.apk`。
+安装包在 `data\build\`，名字是 `brcmjp-local-zh.apk` 或 `brcmjp-local-jp.apk`。
 
 ### 发布更新
 
@@ -91,7 +91,7 @@ python -m venv .venv
 1. 生成一次签名密钥。`private.json` 只留在自己电脑上，不要上传，另外备份一份：丢了就再也不能给已经发出去的安装包发更新。
 
    ```
-   .venv\Scripts\python tools\jp_mobile\make_update.py key --url https://<发布地址> --out D:\brcm\update
+   .venv\Scripts\python make_update.py key --url https://<发布地址> --out D:\brcm\update
    ```
 
 2. 生成一次安装包签名密钥，密码用字母和数字，至少 6 位。`keytool` 随 Java 一起装，提示找不到时写 Java 安装目录里 `bin\keytool.exe` 的完整路径。再用记事本新建 `D:\brcm\update\release.txt`，只写这个密码，编码选 UTF-8：
@@ -105,7 +105,7 @@ python -m venv .venv
 4. 改了代码或数据之后，先用 `build_all.py` 重新生成数据（这次去掉 `--apk`、`--update` 和 `--keystore`，只生成数据），再打更新包。`--number` 每次加一：
 
    ```
-   .venv\Scripts\python tools\jp_mobile\make_update.py pack --apk <发出去的安装包> --cache D:\brcm\files --key D:\brcm\update\private.json --out D:\brcm\update --number 1
+   .venv\Scripts\python make_update.py pack --apk <发出去的安装包> --cache D:\brcm\files --key D:\brcm\update\private.json --out D:\brcm\update --number 1
    ```
 
    日文版再加 `--lang jp`。发过几个安装包时，每个还要支持的都各打一次，`--out` 用同一个目录。
@@ -114,16 +114,34 @@ python -m venv .venv
 
 更新包里只有和安装包不同的部分。有整份的资源、图片或数据时会停下来列出文件名，确认不是原游戏的内容再加 `--whole`。
 
-有些改动更新包带不了，要换安装包：客户端程序、`apk_inject_java`、`app_boot.py`、`local_server.py`、`updater.py`。更新包太大时也可以换。做法是先运行 `make_update.py key --build 2`（其余参数不变，编号每次加一），再按第 3 步用同一个 `--keystore` 生成新安装包。然后给旧安装包打更新包时加上 `--build 2 --apk-url <下载页> --note "<说明>"`，旧版玩家启动时会看到提示，点了用浏览器打开下载页。
+有些改动更新包带不了，要换安装包：客户端程序、`apk_inject_java`、`app_boot.py`、`local_server.py`、`updater.py`。更新包太大时也可以换：
+
+1. 运行 `make_update.py key --build 2`，其余参数不变，编号每次加一。
+2. 按上面第 3 步，用同一个 `--keystore` 生成新安装包，传到能下载的地址。
+3. 登记新安装包，再把 `index.json` 传到发布地址：
+
+   ```
+   .venv\Scripts\python make_update.py apk --build 2 --apk-url <下载地址> --note "<说明>" --key D:\brcm\update\private.json --out D:\brcm\update
+   ```
+
+编号更小的安装包启动时会提示有新版本，点「下载」用浏览器打开下载地址。下载完直接覆盖安装，存档会保留。
 
 ### 开发时让服务器跑在电脑上
 
 生成时加 `--host 10.0.2.2`（MuMu 里看到的电脑地址），客户端就连电脑上的服务器，改了代码重启服务器就生效，不用重新装包。这种包的名字多一个 `-host`，里面没有 OBB，要自己放到模拟器的 `/sdcard/Android/obb/com.userjoy.brcmjp/`，第一次进游戏会从电脑下载一百多 MB。
 
 ```
-.venv\Scripts\python tools\jp_mobile\run_servers.py            启动，窗口留着
-.venv\Scripts\python tools\jp_mobile\run_servers.py --status   看端口是不是在听
-.venv\Scripts\python tools\jp_mobile\run_servers.py --stop     停掉
+.venv\Scripts\python run_servers.py            启动，窗口留着
+.venv\Scripts\python run_servers.py --status   看端口是不是在听
+.venv\Scripts\python run_servers.py --stop     停掉
 ```
 
-管理页在 <http://127.0.0.1:22711/>，存档在 `tools\jp_mobile\data\saves\`（文件名是账号编号），每天第一次登录自动留一份备份在 `tools\jp_mobile\data\backups\`，账号表是 `tools\jp_mobile\data\accounts.json`。不要装回旧版本：旧版读不到新版的进度，两边会各存各的。日志在 `tools\jp_mobile\logs\`，设置在 `tools\jp_mobile\config\server.json`（改完要重启服务器）。
+管理页在 <http://127.0.0.1:22711/>，存档在 `data\saves\`（文件名是账号编号），每天第一次登录自动留一份备份在 `data\backups\`，账号表是 `data\accounts.json`。不要装回旧版本：旧版读不到新版的进度，两边会各存各的。日志在 `logs\`，设置在 `config\server.json`（改完要重启服务器）。
+
+## 三、说明
+
+非商业的爱好者项目，和日本 Falcom、USERJOY 没有关系。游戏的名称、图像、文本和音乐归各自的权利人所有。
+
+第一版由 ywx530103141 的日服 PC 版离线服务器改成，后来按手游重写。
+
+代码保留所有权利，许可证以后再定。

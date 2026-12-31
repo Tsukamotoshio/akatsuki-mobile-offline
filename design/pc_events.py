@@ -16,7 +16,7 @@ import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BATTLES = os.path.join(os.path.dirname(HERE), "rules", "stage_battles.json")
-MANUAL = os.path.join(os.path.dirname(os.path.dirname(HERE)), "loc_tc", "manual")
+MANUAL = os.path.join(os.path.dirname(HERE), "translations")
 # 每期第一个任务号: (章名的文本号, 日文, 繁中)。章名在 PC 的表里只有 After/Future 有，其余照官方更新公告；没有写的用剧情自己的名称。
 NAMES = {48001: (98800, "ハロウィンイベント", "萬聖節活動"), 48031: (98801, "Bracer's Kitchen！", "Bracer's Kitchen！"), 48051: (98802, "Bride or…?", "Bride or…?"),
          48061: (98803, "Blue Air", "Blue Air"), 48071: (98804, "Bye Bye Missing", "Bye Bye Missing"), 48081: (99100, "After/Future", "After/Future")}

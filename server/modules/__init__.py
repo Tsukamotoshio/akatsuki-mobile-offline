@@ -2,7 +2,7 @@
 模块之间不互相 import（check.py 检查），要通知别的模块就发事件（core/events.py），共用的规则放 services/。
 
 客户端的每个 RPC 模块在这里都有一个文件，或者列在 NOT_PLANNED 里说明为什么不做（测试检查没有漏的）。
-接一条命令 = 在那个模块的 register 里加一条路由；没有路由的请求只记一条日志。哪些命令有路由，运行 tools/jp_mobile/rpc_coverage.py 看。
+接一条命令 = 在那个模块的 register 里加一条路由；没有路由的请求只记一条日志。哪些命令有路由，运行 rpc_coverage.py 看。
 """
 from . import (achievement, airship, arena, backpack, battle, beginner_carnival, challenge, chatroom, comeback, conquering, currency,
                dungeon, endless_tower, energy, equipment, event_dungeon, expedition, exploration, friend, gacha, general, guild,

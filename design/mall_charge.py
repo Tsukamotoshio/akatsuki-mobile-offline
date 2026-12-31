@@ -15,7 +15,7 @@
   - 价格按钮：客户端对现金价格显示「货币符号文本 + 价格 / 100」（符号是文本 2001817「￥」），要写成「無料」得同时改客户端：
     patch_apk.py 把 SetPrice 里拼数字的那一步去掉，这里把文本 2001817 改成「無料」（text 和 text_jp 两张表，在 design_bin_2 里）；
     现金商品点击后要直接发购买请求，也靠 patch_apk.py 的另一处补丁（原本要先开 Bili / Mars SDK 才能买）。**设计包和 APK 补丁要一起装。**
-用法：python tools/jp_mobile/design/mall_charge.py --bundles <设备上的 design_bin_1_* 和 design_bin_2_* 所在目录> --out <输出目录>
+用法：python design/mall_charge.py --bundles <设备上的 design_bin_1_* 和 design_bin_2_* 所在目录> --out <输出目录>
   输出目录里得到打了补丁的两个设计包（放进设备 files/design/，同名替换）和 mall_JAPAN.json、giftbox_JAPAN.json（服务器读，放进 data/design/）。
   **客户端的设计包和服务器的两个 JSON 必须成对装**：包里有这些行而服务器没有，买的时候服务器回「商品不对」；反过来客户端不认。
   重复运行结果一样：上一次补的行（按行号段）先去掉再生成，对已经打过补丁的包重跑也一样。输入的包应该是设备上现在在用的那个（带着历史卡池补丁），不要用原版。

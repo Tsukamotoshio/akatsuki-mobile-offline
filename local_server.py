@@ -15,8 +15,8 @@ Web API（--web-port，默认 8081）：游戏自己的 WebApiRequest。请求�
 找不到回 404 并记日志。
 
 用法：
-  python tools/jp_mobile/local_server.py --cache _client/jp_mobile/cache --game-host 10.0.2.2
-  （同时要起游戏服：在 tools/jp_mobile 下 python -m server.main，监听 22710）
+  python local_server.py --cache files --game-host 10.0.2.2
+  （同时要起游戏服：python -m server.main，监听 22710）
 """
 import argparse
 import json

@@ -5,7 +5,7 @@
 _optionAvgs / _optionTriggers 各选项接着播的剧情、发的触发器（Ending.options 的 avgID / eventID，0 没有）。
 同一个剧情包下载缓存里有就用缓存的（比 OBB 新），没有就用 OBB 里的。
 
-用法：python tools/jp_mobile/design/avg_link.py --obb <手游 OBB> [--cache <下载缓存目录>] [--out 输出目录]
+用法：python design/avg_link.py --obb <手游 OBB> [--cache <下载缓存目录>] [--out 输出目录]
 需要 UnityPy==1.25.4：只在导出时用。
 """
 import argparse

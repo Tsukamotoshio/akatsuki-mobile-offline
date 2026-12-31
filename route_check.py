@@ -8,7 +8,7 @@
 单元测试用假表查规则对不对；这里用真表查这些通用的规矩有没有漏（新路由写好了跑一次，审查前跑一次）。
 要读导出的游戏数据和本地存档（只读，不写回），所以不进 CI。
 
-用法：python tools/jp_mobile/route_check.py [每条路由的请求数，默认 60]   有问题时列出并以 1 退出
+用法：python route_check.py [每条路由的请求数，默认 60]   有问题时列出并以 1 退出
 """
 import json
 import logging
