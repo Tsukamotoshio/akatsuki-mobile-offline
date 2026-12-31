@@ -29,8 +29,13 @@ def write_table(rows, fields, stamp=b"\0\0\0\0"):
     return b"".join(out)
 
 
+def script(asset):
+    """TextAsset 的原始字节。"""
+    return asset.m_Script.encode("utf-8", "surrogateescape") if isinstance(asset.m_Script, str) else bytes(asset.m_Script)
+
+
 def patch_bundle(src, dst, tables):
-    """tables = {表名: 行列表}：把这些表整张换成给的行，其余原样；dst 写出新的设计包。"""
+    """tables = {表名: 行列表，或者现成的字节}：把这些表整张换掉，其余原样；dst 写出新的设计包。"""
     import UnityPy
     with open(os.path.join(HERE, "schema.json"), encoding="utf-8") as f:
         schema = json.load(f)
@@ -41,15 +46,24 @@ def patch_bundle(src, dst, tables):
             continue
         asset = obj.read()
         if asset.m_Name in tables:
-            old = asset.m_Script
-            raw = old.encode("utf-8", "surrogateescape") if isinstance(old, str) else bytes(old)
-            asset.m_Script = write_table(tables[asset.m_Name], schema[asset.m_Name], raw[:4]).decode("utf-8", "surrogateescape")
+            new = tables[asset.m_Name]
+            raw = new if isinstance(new, bytes) else write_table(new, schema[asset.m_Name], script(asset)[:4])
+            asset.m_Script = raw.decode("utf-8", "surrogateescape")
             asset.save()
             done.add(asset.m_Name)
     if done != set(tables):
         raise ValueError("设计包里没有这些表：%s" % sorted(set(tables) - done))
     with open(dst, "wb") as f:
         f.write(env.file.save(packer="original"))
+
+
+def replace_bundle(src, dst, tables):
+    """patch_bundle，dst 可以就是 src。"""
+    gc.collect()                                   # UnityPy 还开着源文件时 Windows 换不了
+    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+    patch_bundle(src, dst + ".new", tables)
+    gc.collect()
+    os.replace(dst + ".new", dst)
 
 
 def edit_tables(bundle_dir, out_dir, names, change):
@@ -63,19 +77,12 @@ def edit_tables(bundle_dir, out_dir, names, change):
         for o in UnityPy.load(path).objects:
             name = o.read().m_Name if o.type.name == "TextAsset" else None
             if name in names:
-                script = o.read().m_Script
-                raw = script.encode("utf-8", "surrogateescape") if isinstance(script, str) else bytes(script)
-                found.setdefault(path, {})[name] = export.read_table(raw, schema[name])
+                found.setdefault(path, {})[name] = export.read_table(script(o.read()), schema[name])
     rows = {name: r for tables in found.values() for name, r in tables.items()}
     if missing := set(names) - set(rows):
         raise FileNotFoundError("%s 里没有 %s" % (bundle_dir, sorted(missing)))
     changed = change(*(rows[name] for name in names))
     o = None
-    gc.collect()                                   # UnityPy 还开着源文件，输入输出是同一目录时 Windows 换不了
-    os.makedirs(out_dir, exist_ok=True)
     for path, tables in found.items():
-        out = os.path.join(out_dir, os.path.basename(path))
-        patch_bundle(path, out + ".new", tables)
-        gc.collect()
-        os.replace(out + ".new", out)
+        replace_bundle(path, os.path.join(out_dir, os.path.basename(path)), tables)
     return changed
