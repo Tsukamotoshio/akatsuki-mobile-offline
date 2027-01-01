@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """把日服手游 APK（com.userjoy.brcmjp 1.1.52）改成连本机服务器。
 
-改五处 Unity 配置（APK 里 sharedassets0.assets 的 MonoBehaviour）和一处安卓资源，然后重新打包签名：
+改五处 Unity 配置（APK 里 sharedassets0.assets 的 MonoBehaviour）、一处安卓资源和清单，然后重新打包签名：
 
 - ConfigSdk（名为 sdk）：GameSdkType 0x10（UJMars）→ 0x40000000（None）。登录不再走 Mars SDK，
   改走登录面板的用户名 / 密码直连（SceneLogin.LoginWithUserNamePassword）
@@ -14,6 +14,7 @@
 - ConfigLogin（login）：登录画面默认填的用户名和密码（原版留下的开发账号）清空
 - res/xml/dmm_olgid_network_security_config.xml：加 base-config 放行明文 HTTP
   （原文件只放行 dmm.com / dmm.co.jp，有它在时 usesCleartextTraffic 不起作用）
+- AndroidManifest.xml：关掉 Facebook SDK 的自动初始化、事件上报和广告编号收集
 - lib/arm64-v8a/libil2cpp.so 的指令（1–3 是本地充值页要用的，见 design/mall_charge.py；改前先核对原来的字节，版本不对就停）：
   1. UIMallItem.OnBuyClick：现金标价的商品点击后原本要先走年龄 / 充值额度确认面板。把「版本号不是 3 就直接付款」的条件跳转改成无条件跳转，
      并把它直接付款的调用（RunPay）换成点图标的处理（OnItemClick，弹带「購入 / キャンセル」的确认窗口），点价格按钮也先确认。
@@ -24,6 +25,9 @@
      改成事件列表是空的就直接返回（占用函数里「已锁住」分支写开发日志的位置）。
   5. UIRoleMenu.RefreshMenu：角色一览的主页面把「顯示全角色」开关藏起来，補佐员的教学（9043）要点它，就做不下去。改成显示（默认仍是开）。
   6. PanelAgeWarning.CheckAge：购买窗口点「購入」后还会问年龄、按年龄限制每月充值额（日元），都是免费的，直接跳过。
+  7. BR.GIsInternetNotReachable：手机没有网络时客户端不肯启动（「連線終止，網路狀態不佳」）。服务器就在本机，改成总当有网。
+  8. WebApiRequest.OnTick：连不上 Web API 就马上重试，10 次（不到一秒）用完报「獲取伺服器列表失敗」。本机服务器比客户端起得慢时正好撞上，
+     改成 4096 次，大约等一两分钟。
   只改 arm64-v8a；armeabi-v7a 的包没有改（32 位手机上现金标价的商品照旧点不了）。
 
 - lib/arm64-v8a/libunity.so 21 处立即数（修「连续玩一两个小时后加载时崩溃」）：引擎的分配器用一张 5 格的表登记自己分配的地址，每格管高 32 位相同的
@@ -96,6 +100,9 @@ IL2CPP_PATCHES = (
     ("DistrictObjInfo.OnClick：没有事件的地点点了不处理", 0x1758EF8, bytes.fromhex("08d840b9"), bytes.fromhex("1f000014")),   # b 0x1758f74：照原来的走
     ("PanelAgeWarning.CheckAge：不问年龄、不限每月充值额", 0x10C6B44, bytes.fromhex("41130054"), bytes.fromhex("9a000014")),   # b.ne → b：照日服以外的版本走
     ("UIRoleMenu.RefreshMenu：角色一览显示「顯示全角色」开关", 0x12CDF84, bytes.fromhex("e2031f2a"), bytes.fromhex("e2030032")),   # mov w2, #1：显示开关
+    ("BR.GIsInternetNotReachable：没有网络也照样启动", 0x182CAF8, bytes.fromhex("f44fbea9"), bytes.fromhex("e0031f2a")),   # mov w0, wzr
+    ("BR.GIsInternetNotReachable：没有网络也照样启动", 0x182CAFC, bytes.fromhex("fd7b01a9"), bytes.fromhex("c0035fd6")),   # ret
+    ("WebApiRequest.OnTick：服务器还没起来时多重试一会儿", 0x11F7CE0, bytes.fromhex("1f250071"), bytes.fromhex("1ffd3f71")),   # cmp w8, #0xfff
 )
 # 分配器的地址表：(函数, 文件偏移, 原来的 4 字节, 改成的 4 字节)
 UNITY_PATCHES = (
@@ -319,6 +326,12 @@ def next_dex(work):
     return max(taken, default=1) + 1
 
 
+def quiet_facebook(work):
+    """Facebook SDK 启动时自己初始化、联网上报（有的系统还会因此问「读取应用列表」权限）：用它自己的清单开关关掉。"""
+    add_components(work, "\n        ".join('<meta-data android:name="com.facebook.sdk.%s" android:value="false"/>' % k
+                                          for k in ("AutoInitEnabled", "AutoLogAppEventsEnabled", "AdvertiserIDCollectionEnabled")))
+
+
 def add_components(work, xml):
     """往清单的 <application> 末尾加组件。"""
     manifest = os.path.join(work, "AndroidManifest.xml")
@@ -392,6 +405,7 @@ def main():
     try:
         run([a.java, "-jar", apktool, "d", "-s", "-f", "-o", work, a.apk])
         patch_nsc(work)
+        quiet_facebook(work)
         patch_shared(os.path.join(work, DATA_DIR), web_url, patch_url, a.lang)
         patch_so(work, IL2CPP, IL2CPP_PATCHES)
         patch_so(work, UNITY, UNITY_PATCHES)

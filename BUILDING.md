@@ -37,6 +37,8 @@ python -m venv .venv
    .venv\Scripts\python make_update.py key --url https://<发布地址> --version 1.0.0 --out D:\brcm\update
    ```
 
+   想放两个地方时再加 `--mirror https://<备用地址>`，两边放同样的文件，第一个连不上时用备用的。
+
 2. 生成一次安装包签名密钥，密码用字母和数字，至少 6 位。`keytool` 随 Java 一起装，提示找不到时写 Java 安装目录里 `bin\keytool.exe` 的完整路径。再用记事本新建 `D:\brcm\update\release.txt`，只写这个密码，编码选 UTF-8：
 
    ```

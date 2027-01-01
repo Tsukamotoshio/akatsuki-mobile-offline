@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.Process;
 import android.util.Log;
 import com.chaquo.python.Python;
 import java.io.File;
@@ -54,18 +55,22 @@ public class ServerService extends Service implements Runnable {
         } else {
             builder = new Notification.Builder(this);
         }
-        Intent game = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        Intent game = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .setClassName(this, getPackageName() + ".MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         return builder.setSmallIcon(android.R.drawable.star_on)
             .setContentTitle(getApplicationInfo().loadLabel(getPackageManager()))
             .setContentIntent(PendingIntent.getActivity(this, 0, game, 1 << 26))        // FLAG_IMMUTABLE
             .setOngoing(true).build();
     }
 
-    /** 游戏进程没了：服务器跟着结束。Python 在一个进程里只能启动一次，留着这个进程下次开游戏会起不来。 */
+    /**
+     * 游戏进程没了：服务器跟着结束。Python 在一个进程里只能启动一次，留着这个进程下次开游戏会起不来。
+     * 不用 System.exit：它要先跑退出清理，服务器的线程还在跑时可能卡住，进程就留下了。
+     */
     @Override
     public void onDestroy() {
         super.onDestroy();
-        System.exit(0);
+        Process.killProcess(Process.myPid());
     }
 
     @Override
@@ -93,7 +98,7 @@ public class ServerService extends Service implements Runnable {
         } catch (Throwable e) {
             Log.e(TAG, "server failed", e);
         }
-        System.exit(1);
+        Process.killProcess(Process.myPid());
     }
 
     /** assets/orpheus/python.zip 解到 dir；版本号（assets/orpheus/python.version）没变就不解。 */

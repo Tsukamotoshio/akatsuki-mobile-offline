@@ -284,3 +284,27 @@ def test_a_changed_bundle_needs_a_new_version(world):
     world.release(3)
     with pytest.raises(SystemExit, match="3"):
         world.release(3)
+
+
+def test_a_second_address_is_remembered_and_used_when_the_first_is_out(world):
+    (world.site / "update.json").write_text(json.dumps({"url": "http://x", "mirrors": ["http://y"]}), encoding="utf-8")
+    world.release(1)
+    world.boot()
+    world.release(2, {**NEW, "app/server/a.py": b"print(3)"})
+    up, asked = app_boot.updates(world.apk, str(world.root)), []
+
+    def get(name, *rest, **more):
+        asked.append((up.url, name))
+        if up.url == "http://x":
+            raise OSError("连不上")
+        return world.get(name, *rest, **more)
+    up.check(get)
+    assert asked == [("http://x", "index.json"), ("http://y", "index.json"), ("http://y", "2.zip")] and up.number() == 2
+
+
+def test_looking_up_the_address_does_not_hold_the_game(monkeypatch):
+    monkeypatch.setattr(U.socket, "getaddrinfo", lambda *a: U.time.sleep(5))
+    began = U.time.monotonic()
+    with pytest.raises(TimeoutError):
+        U.resolve("x", 0.05)
+    assert U.time.monotonic() - began < 2

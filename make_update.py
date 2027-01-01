@@ -202,6 +202,9 @@ def publish(out, key, packages=None, apk=None):
         if apk["build"] < body.get("apk", {"build": 0})["build"]:
             raise SystemExit("版本比登记过的旧（编号 %d < %d）" % (apk["build"], body["apk"]["build"]))
         body["apk"] = apk
+    config = load(os.path.join(out, "update.json"))
+    if config.get("mirrors"):
+        body["mirrors"] = [config["url"], *config["mirrors"]]
     text = json.dumps(body, ensure_ascii=False)
     save(path, {"body": text, "sig": sign(text.encode(), key)})
 
@@ -224,6 +227,7 @@ def main():
     sub = ap.add_subparsers(dest="what", required=True)
     k = sub.add_parser("key")
     k.add_argument("--url", required=True, help="发布地址（index.json 所在的目录）")
+    k.add_argument("--mirror", action="append", default=[], help="备用的发布地址，放同样的文件；可以写几次")
     k.add_argument("--version", required=True, help="这个安装包的版本号，如 1.0.0，每发一个新安装包加大")
     k.add_argument("--out", required=True)
     p = sub.add_parser("pack")
@@ -254,7 +258,7 @@ def main():
             with open(private, "w", encoding="utf-8") as f:
                 json.dump(key, f)
         with open(os.path.join(a.out, "update.json"), "w", encoding="utf-8") as f:
-            json.dump({"url": a.url, "key": key["n"], "version": a.version, "build": number}, f)
+            json.dump({"url": a.url, "mirrors": a.mirror, "key": key["n"], "version": a.version, "build": number}, f)
         return
     with open(a.key, encoding="utf-8") as f:
         key = json.load(f)

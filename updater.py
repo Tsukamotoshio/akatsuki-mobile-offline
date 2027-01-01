@@ -6,6 +6,7 @@
   名字以 app/（服务器程序和数据）或 patch/（补丁服发给客户端的文件）开头。from 是安装包里原文件的名字：内容是差异，和它拼出新文件；没有 from 的是整份。
 - 每个更新包都是相对安装包的，换上 = 重新解开安装包再换掉改过的文件，退回 = 不换。新的一版连着几次没跑稳就记进 bad，退回上一个跑稳过的。
   玩家的数据（存档、账号）更新和退回都不碰；改存档格式前 save.py 自己会另存一份。
+- 配置里可以有 "mirrors"：[备用的发布地址]，url 取不到清单时挨个试。清单的 body 里也可以有，记在 state.json 里，不换安装包也能加地址。
 连不上、下载不完都不影响进游戏：下次启动接着来。
 """
 import hashlib
@@ -13,10 +14,13 @@ import json
 import os
 import posixpath
 import shutil
+import socket
 import ssl
 import struct
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 import zlib
@@ -84,6 +88,23 @@ def trust():
     return context
 
 
+def resolve(host, seconds):
+    """查域名没有超时可设，网络不好时要等很久：先在别的线程里查，到时间就当没网。查到的系统会记住，连接时不用再查。"""
+    found = threading.Event()
+
+    def look():
+        try:
+            socket.getaddrinfo(host, None)
+            found.set()
+        except OSError:
+            pass
+    thread = threading.Thread(target=look, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if not found.is_set():
+        raise TimeoutError("查不到 %s 的地址" % host)
+
+
 def read_json(path, default):
     try:
         with open(path, encoding="utf-8") as f:
@@ -110,13 +131,14 @@ class Updater:
         os.makedirs(root, exist_ok=True)
         self.ready = False                                          # 换好了，开始跑这一版的程序了
         self.running = 0                                            # 真正解开在用的是哪一版，app_boot.unpack 记
-        fresh = {"base": base, "good": 0, "bad": [], "trying": 0, "tries": 0}
+        fresh = {"base": base, "good": 0, "bad": [], "trying": 0, "tries": 0, "mirrors": []}
         self.state = {**fresh, "base": None, **read_json(self._path("state.json"), {})}
+        self.url = config["url"]
         if self.state.get("base") != base:                        # 装了新的安装包：以前的更新包都是相对旧包的
             for name in os.listdir(root):
                 if name.endswith((".zip", ".part")):
                     os.remove(self._path(name))
-            self.state = fresh
+            self.state = {**fresh, "mirrors": self.state["mirrors"]}
             self._save()
 
     def _path(self, name):
@@ -138,11 +160,7 @@ class Updater:
         """查清单，有新的就下载好。返回要不要提示换安装包（{"url", "note"} 或 None）。网络上什么怪事都可能有，出什么错都不能挡住进游戏。"""
         get = get or self._get
         try:
-            index = json.loads(get("index.json", CHECK, 1 << 20))
-            body = index["body"].encode()
-            if not signed(body, index["sig"], int(self.config["key"], 16)):
-                raise Refused("清单的签名不对")
-            body = json.loads(body)
+            body = self._index(get)
             new = body["packages"].get(self.base)
             if new and new["number"] > self.number() and new["number"] not in self.state["bad"]:
                 self._download(new, get)
@@ -151,6 +169,26 @@ class Updater:
         except Exception as e:
             print("没有更新：%s: %s" % (type(e).__name__, e))
             return None
+
+    def _index(self, get):
+        """第一个取得到、签名对的清单。self.url 留在给它的那个地址上，更新包也从那里下。"""
+        urls = list(dict.fromkeys([self.config["url"], *self.config.get("mirrors", []), *self.state["mirrors"]]))
+        for i, self.url in enumerate(urls, 1):
+            try:
+                index = json.loads(get("index.json", CHECK, 1 << 20))
+                body = index["body"].encode()
+                if not signed(body, index["sig"], int(self.config["key"], 16)):
+                    raise Refused("清单的签名不对")
+                break
+            except Exception as e:
+                if i == len(urls):
+                    raise
+                print("换下一个地址：%s: %s" % (type(e).__name__, e))
+        body = json.loads(body)
+        if (mirrors := body.get("mirrors") or []) != self.state["mirrors"]:
+            self.state["mirrors"] = mirrors
+            self._save()
+        return body
 
     def _download(self, new, get):
         part = self._path("%d.part" % new["number"])
@@ -172,7 +210,8 @@ class Updater:
     def _get(self, name, seconds, limit, part=None, have=0):
         """取一个文件。给了 part 就接着 have 往后写，到时间没下完抛 TimeoutError，已经下到的留着。"""
         end = time.monotonic() + seconds
-        url = self.config["url"].rstrip("/") + "/" + name
+        url = self.url.rstrip("/") + "/" + name
+        resolve(urllib.parse.urlsplit(url).hostname, CHECK)
         request = urllib.request.Request(url, headers={"User-Agent": "orpheus", "Cache-Control": "no-cache", **({"Range": "bytes=%d-" % have} if have else {})})
         with urllib.request.urlopen(request, timeout=CHECK, context=trust() if url.startswith("https:") else None) as r:
             if have and r.status != 206:                         # 不支持续传，从头给的
