@@ -110,7 +110,7 @@ def test_a_full_mailbox_refuses_the_claim_without_marking_it():
 
 
 def test_the_banner_shows_once_per_login():
-    seen = lambda session: json.loads(call(session, N.SYNC)[0].strs[0][0])["l_checked"]
+    seen = lambda session: json.loads(call(session, N.SYNC)[0].strs[0][0])["beginner_checked"]
     session = {}
     assert seen(session) == 0
     call(session, N.BEGINNER)
