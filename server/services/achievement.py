@@ -10,10 +10,12 @@ _rewardPoint（奖杯分）、_achvNotification（「報酬が受取可能です
 回错误码 3（RewardError），不记已领，奖励不丢。一键领取（RewardAll 20）逐个领，放不下的留着；训练评价特别賞（战斗训练左下角）要玩家手动领，
 不进一键领取（旧实现 2026-11-01 用户定）。
 InitData 分包：列表大了单帧会超过 16 位长度域，achieved / percentage 各自按 45000 字节切包，第一包带 point / reward，非最后一包带 More 标志 0x20；
-flag 必须带 HasPoint 1 / HasAchieved 2 / HasPercentage 8（客户端逐位门控），有未领奖励再加 HasReward 4。
+flag 必须带 HasPoint 1 / HasAchieved 2 / HasPercentage 8（客户端逐位门控），有未领奖励再加 HasReward 4，剩余时间 HasExpiration 0x10。
 """
 import json
+from datetime import datetime, time, timedelta
 
+from ..core.clock import DAY_START, JST, business_day
 from . import bag as B
 from . import currency as CUR
 from .bag import Rules
@@ -23,7 +25,7 @@ from .role_instances import add_dupes, grant, slots_left
 
 CURRENCY, ITEM, ROLE, LEVEL, ENERGY, GIFTBOX = 1, 2, 3, 5, 6, 7
 REWARD_TYPES = (CURRENCY, ITEM, ROLE, LEVEL, ENERGY, GIFTBOX)
-HAS_POINT, HAS_ACHIEVED, HAS_REWARD, HAS_PERCENTAGE, MORE = 1, 2, 4, 8, 0x20
+HAS_POINT, HAS_ACHIEVED, HAS_REWARD, HAS_PERCENTAGE, HAS_EXPIRATION, MORE = 1, 2, 4, 8, 0x10, 0x20
 GAINED, POINT_INCREASED = 1, 2                                  # Result 里的类型
 PACKET_BYTES = 45000
 SUCCESS, REWARD_ERROR = 0, 3
@@ -70,7 +72,14 @@ def unclaimed(design, s):
     return [int(k) for k in s.get("achievements") or {} if int(k) not in done and reward_of(design, int(k))]
 
 
-def init_packets(design, s, progress):
+def expirations(now):
+    """每日、每周、每月的成就（_achvExpire 1 / 2 / 3）什么时候重置，客户端显示剩余时间用。换期的日子和 achievement_count._roll 一致。"""
+    day = business_day(now)
+    ends = (day + timedelta(1), day + timedelta(7 - day.weekday()), (day.replace(day=1) + timedelta(32)).replace(day=1))
+    return [{"type": i, "time": int((datetime.combine(d, time(), JST) + DAY_START).timestamp()), "is_cyclic": 1} for i, d in enumerate(ends, 1)]
+
+
+def init_packets(design, s, progress, now):
     """InitData 的各包（字典列表）。progress {成就 id: (当前, 需要)} 是还没达成的进度。"""
     done = {int(k): int(v) for k, v in (s.get("achievements") or {}).items() if design.row("achievement", int(k))}      # 手游表里没有的（旧实现按 PC 表授予的）不发
     achieved = [{"id": k, "time": v} for k, v in done.items()]
@@ -81,14 +90,15 @@ def init_packets(design, s, progress):
     packets = [{"flag": HAS_ACHIEVED, "achieved": c} for c in _split(achieved)]
     packets += [{"flag": HAS_PERCENTAGE, "percentage": c} for c in _split(percentage)]
     packets = packets or [{"flag": 0}]
-    packets[0]["flag"] |= HAS_POINT
+    packets[0]["flag"] |= HAS_POINT | HAS_EXPIRATION
+    packets[0]["expiration"] = expirations(now)
     packets[0]["point"] = total_point(design, s)
     rewards = unclaimed(design, s)
     if rewards:
         packets[0]["flag"] |= HAS_REWARD
         packets[0]["reward"] = rewards
     return [{"flag": p["flag"] | (MORE if i < len(packets) - 1 else 0), "point": int(p.get("point") or 0), "achieved": p.get("achieved") or [],
-             "reward": p.get("reward") or [], "percentage": p.get("percentage") or [], "expiration": []} for i, p in enumerate(packets)]
+             "reward": p.get("reward") or [], "percentage": p.get("percentage") or [], "expiration": p.get("expiration") or []} for i, p in enumerate(packets)]
 
 
 def _split(items):

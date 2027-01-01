@@ -113,11 +113,23 @@ def test_counts_go_to_their_books_and_roll_over_with_the_period():
     s.update(achievements={"9122": 1, "9710": 1}, achv_rewarded=[9122, 9710])
     AN.count(s, NOW + DAY, {"tower": 1})
     assert s["achv_daily"]["counts"] == {"d_tower": 1} and s["achv_weekly"]["counts"]                 # 同一周
-    assert s["achievements"] == {"9710": 1} and s["achv_rewarded"] == [9710] and s["achv_pending"] == [{"t": AN.EXPIRED, "id": 9122, "v1": 0}]
+    assert s["achievements"] == {"9710": 1} and s["achv_rewarded"] == [9710] and s["achv_pending"][1:] == [{"t": AN.EXPIRED, "id": 9122, "v1": 0}]
+    day, = AN.expirations(NOW + DAY)[:1]
+    assert s["achv_pending"][0] == {"t": AN.EXPIRATION, "id": 1, "v1": day["time"], "v2": 1}            # 在线跨天：新的重置时刻
     AN.count(s, NOW + WEEK, {})
+    assert [p["id"] for p in s["achv_pending"] if p["t"] == AN.EXPIRATION] == [1, 1, 2]
     assert s["achv_weekly"]["counts"] == {} and s["achv_monthly"]["counts"]
     AN.count(s, NOW + MONTH, {})
     assert s["achv_monthly"]["counts"] == {} and s["achv_cum"]
+
+
+def test_the_time_left_ends_exactly_when_the_books_roll():
+    keys = lambda now: [AN.business_day(now).strftime(form) for _, _, form in AN.PERIODS.values()]
+    for n in range(0, 800 * 24, 7):
+        now = NOW + timedelta(hours=n)
+        for i, e in enumerate(AN.expirations(now)):
+            end = datetime.fromtimestamp(e["time"], NOW.tzinfo)
+            assert end > now and keys(end - timedelta(seconds=1))[i] == keys(now)[i] != keys(end)[i]
 
 
 def test_best_only_goes_up_and_a_raid_counts_everywhere():

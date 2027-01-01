@@ -17,7 +17,7 @@ from . import notification as NT
 from . import quest as QS
 from . import strength as ST
 from . import training_event as TE
-from .achievement import notification_of, reward_of, total_point, unclaimed
+from .achievement import expirations, notification_of, reward_of, total_point, unclaimed
 from .airship import COOKING_RECIPES
 from .airship import KEY as SHIP
 from .bag import GAINED, ROLE_PREFIX
@@ -32,7 +32,7 @@ PERIODS = {"d_": ("achv_daily", "day", "%Y%m%d"), "w_": ("achv_weekly", "week", 
 TOP = ("train_count", "char_train_count", "qb_clear_count")                       # 直接放在存档顶层的计数
 BOOKS = ("achv_daily", "achv_weekly", "achv_monthly", "achv_cum", *TOP, "raid_all")
 KEYS = ("achievements", "achv_rewarded", "achv_pending", "achv_pct_snapshot", SEEN, NT.KEY, *BOOKS)
-ACHIEVED, POINT, PERCENT, EXPIRED = 1, 2, 3, 4                                      # Result 的类型
+ACHIEVED, POINT, PERCENT, EXPIRED, EXPIRATION = 1, 2, 3, 4, 5                                      # Result 的类型
 EXPLORE, RECOLLECTION, MATERIAL = 1, 50, 99                                       # training_event：探索的 _book；回想バトル、素材探索地的 _chapter
 MATERIAL_CLASS = 3                                                                # item._class：素材
 EVENT_ITEM, CHALLENGE, BONUS_UP = 200091000, 971, (981, 991, 100000000)
@@ -55,11 +55,13 @@ def rules():
 
 # ---- 记数 ----
 def _roll(s, now):
-    """换了日、周、月：清掉那一期的计数，撤掉那一期的成就。"""
+    """换了日、周、月：清掉那一期的计数，撤掉那一期的成就，告诉在线的客户端下一次重置的时刻（不然剩余时间变成负数）。"""
     day, done = business_day(now), s.get("achievements") or {}
-    for mark, (book, field, form) in PERIODS.items():
+    for (mark, (book, field, form)), end in zip(PERIODS.items(), expirations(now)):
         if (s.get(book) or {}).get(field) == day.strftime(form):
             continue
+        if s.get(book):
+            s.setdefault("achv_pending", []).append({"t": EXPIRATION, "id": end["type"], "v1": end["time"], "v2": end["is_cyclic"]})
         s[book] = {field: day.strftime(form), "counts": {}}
         over = {i for i in rules()["reset"][mark] if str(i) in done}
         for i in sorted(over):

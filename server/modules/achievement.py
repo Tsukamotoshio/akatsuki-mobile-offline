@@ -55,7 +55,7 @@ def register(router):
     def init(ctx, rpc):
         try:
             s = AN.run(ctx, silent=True)
-            packets = AC.init_packets(ctx.design, s, AN.progress(ctx.design, s, lambda: ST.recent(ctx)))
+            packets = AC.init_packets(ctx.design, s, AN.progress(ctx.design, s, lambda: ST.recent(ctx)), ctx.clock.now())
         except Exception:
             log.exception("成就同步出错")
             return reply(ctx, rid_of(rpc), 33, INIT_ERROR)

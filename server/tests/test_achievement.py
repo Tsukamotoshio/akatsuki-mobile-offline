@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from server.core.clock import FixedClock                           # noqa: E402
+from server.core.clock import JST, FixedClock                           # noqa: E402
 from server.core.context import Ctx                                # noqa: E402
 from server.core.dispatch import Router                            # noqa: E402
 from server.ids import C_ACHIEVEMENT, C_BACKPACK, C_CURRENCY, C_ENERGY, C_LEVEL, C_ROLE, S_ACHIEVEMENT  # noqa: E402
@@ -98,16 +98,27 @@ def test_claim_all_skips_manual_ids_and_the_ones_that_do_not_fit():
     assert A.claim_all(D, ok, skip={2})[2] is False                  # 只有手动的被跳过：不算失败
 
 
+NOW = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("now, ends", [((2027, 1, 1, 5, 59), ("2027-01-01", "2027-01-04", "2027-01-01")), ((2027, 1, 1, 6, 0), ("2027-01-02", "2027-01-04", "2027-02-01")),
+                                       ((2027, 1, 4, 5, 59), ("2027-01-04", "2027-01-04", "2027-02-01")), ((2027, 1, 4, 6, 0), ("2027-01-05", "2027-01-11", "2027-02-01"))])
+def test_the_time_left_ends_when_the_period_resets(now, ends):
+    got = A.expirations(datetime(*now, tzinfo=JST))
+    assert [(e["type"], e["is_cyclic"]) for e in got] == [(1, 1), (2, 1), (3, 1)]
+    assert [datetime.fromtimestamp(e["time"], JST).isoformat() for e in got] == [d + "T06:00:00+09:00" for d in ends]
+
+
 def test_init_packets_split_set_flags_and_drop_ids_the_mobile_table_does_not_have():
     s = setup(done=(1, 2, 3, 4, 5, 6, 7, 123456))
-    first, second = A.init_packets(D, s, {8: (1, 10), 9: (0, 10)})                       # achieved 一包、percentage 一包（第一包带 point / reward）
-    assert first["flag"] == A.HAS_POINT | A.HAS_ACHIEVED | A.HAS_REWARD | A.MORE and first["point"] == 15
+    first, second = A.init_packets(D, s, {8: (1, 10), 9: (0, 10)}, NOW)                       # achieved 一包、percentage 一包（第一包带 point / reward）
+    assert first["flag"] == A.HAS_POINT | A.HAS_ACHIEVED | A.HAS_REWARD | A.HAS_EXPIRATION | A.MORE and first["point"] == 15
     assert [a["id"] for a in first["achieved"]] == [1, 2, 3, 4, 5, 6, 7] and first["reward"] == [1, 2, 3, 6, 7]
     assert second["flag"] == A.HAS_PERCENTAGE and {"id": 8, "per": 10} in second["percentage"] and not any(p["id"] == 9 for p in second["percentage"])
     big = setup(done=range(1, 9))
     old, A.PACKET_BYTES = A.PACKET_BYTES, 40
     try:
-        packets = A.init_packets(D, big, {})
+        packets = A.init_packets(D, big, {}, NOW)
     finally:
         A.PACKET_BYTES = old
     assert len(packets) > 2 and all(p["flag"] & A.MORE for p in packets[:-1]) and not packets[-1]["flag"] & A.MORE and packets[0]["flag"] & A.HAS_POINT
