@@ -285,7 +285,7 @@ async function restartServer() {
   await post('/api/restart');
   await waitBack();
 }
-const CHECKED = {current: '没有新的热更新', updated: '这次启动刚更新', skipped: '有新的更新，但没有装上（手机空间不够时会这样）', offline: '这次没查到更新（没连上或没下完），重开游戏再试'};
+const CHECKED = {updated: '这次启动刚更新', skipped: '有新的更新，但没有装上（手机空间不够时会这样）', offline: '这次没查到更新（没连上或没下完），重开游戏再试'};
 function drawRelease(r) {
   if (!r) return;
   $('release').hidden = false;
