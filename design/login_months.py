@@ -63,7 +63,7 @@ def main():
             rows = new[TABLE] = export.read_table(raw[TABLE], fields)
             print("补了 %d 行" % convert(rows, mails))
             with open(os.path.join(a.tables, TABLE + ".json"), "w", encoding="utf-8") as f:
-                json.dump(rows, f, ensure_ascii=False)
+                json.dump(rows, f, ensure_ascii=False, separators=(",", ":"))
         if DISPLAY in raw:
             new[DISPLAY] = pack.code(display(pack.code(raw[DISPLAY]).decode("utf-8")).encode("utf-8"))
         if new:
