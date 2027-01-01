@@ -93,11 +93,12 @@ class Build:
         self.run("design/notices.py", "--cache", self.a.cache)
 
     def fixes(self):
-        """宝箱开完消失；放错位置的剧情光点；挡住操作的教学都能跳过；战斗从手动开始（要在别的步骤改完设计包之后）"""
+        """宝箱开完消失；放错位置的剧情光点；挡住操作的教学都能跳过；7–11 月的登录奖励；战斗从手动开始（要在别的步骤改完设计包之后）"""
         self.run("design/chest_vanish.py", "--obb", self.a.obb, "--cache", self.a.cache)
         design = os.path.join(OVERLAY, "design")
         self.run("design/event_spots.py", "--bundles", design, "--out", design)
         self.run("design/tutorial_skip.py", "--bundles", design, "--out", design)
+        self.run("design/login_months.py", "--bundles", design, "--out", design, "--tables", TABLES)
         self.run("design/manual_start.py", "--bundles", design, "--out", design)
 
     def finale(self):

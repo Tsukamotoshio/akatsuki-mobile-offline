@@ -146,7 +146,7 @@ def test_refusals_change_nothing_and_carry_the_client_errno():
         assert e.value.errno == errno and s == before
 
 
-def test_tutorial_box_is_free_and_box_pools_do_not_repeat_a_share():
+def test_tutorial_box_is_free_and_box_pools_do_not_repeat_a_share(monkeypatch):
     s = setup(currencies={})
     before = copy.deepcopy(s)
     with pytest.raises(GD.GachaError) as e:                                              # 限 1 次，一次要 5 个不行
@@ -162,7 +162,9 @@ def test_tutorial_box_is_free_and_box_pools_do_not_repeat_a_share():
     with pytest.raises(GD.GachaError) as e:                                              # 剩 2 个，十连不够
         draw(s, 22, 2)
     assert e.value.errno == GD.NUMBER_ERROR and s == before
+    monkeypatch.setattr(GD.schedule, "gacha_season", lambda box_id, day: "2026-11")
     second = draw(s, 22, 1, 2)
+    assert s["gacha_box_season"] == {"22": "2026-11"}
     assert len(second["rolled"]) == 2 and sum(s["gacha_box_taken"]["22"].values()) == 12
     assert sorted(first["rolled"] + second["rolled"]) == [701] * 5 + [702] * 4 + [703] * 3     # 一箱正好抽完，每份只出一次
     before = copy.deepcopy(s)

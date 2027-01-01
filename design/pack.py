@@ -34,6 +34,11 @@ def script(asset):
     return asset.m_Script.encode("utf-8", "surrogateescape") if isinstance(asset.m_Script, str) else bytes(asset.m_Script)
 
 
+def code(data):
+    """文本类的设计文件存的时候每个字节取反、整个倒过来。编码和解码是同一个操作。"""
+    return bytes(255 - b for b in data)[::-1]
+
+
 def patch_bundle(src, dst, tables):
     """tables = {表名: 行列表，或者现成的字节}：把这些表整张换掉，其余原样；dst 写出新的设计包。"""
     import UnityPy

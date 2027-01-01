@@ -1,6 +1,6 @@
 """排期：某天开哪座塔、哪个秘境，限时内容开没开。判断"开没开"只有这一个入口，各模块不各写各的。
 
-两个来源：
+三个来源：
   1. 原版排期表 cron（设计包里带的、原来服务器用的表，塔的列表面板客户端也读）。按星期轮换的内容照它走：
        _action 4 / 5  开 / 关一座塔，_intargs[0] 是塔的序号（0 無限の塔、1 活动塔、2 烈巌、3 狂嵐、4 幻朧）；
        _action 3      活动副本，_intargs = [event_dungeon 的 id, 操作码]，操作码 24 = 每日重置（开着的日子才有）；
@@ -11,8 +11,10 @@
      原版靠运营排期，这里由玩家选（管理界面的下拉菜单写这个文件；没有文件就用 DEFAULTS）。
      每次用到时按文件修改时间重读，改了不用重启服务器（客户端要重登才会重新拉列表）。
      「固定今天是哪天」以后也放这个文件（做管理界面时加，时钟那边已有 FixedClock）。
+  3. 每年按日历重复的限时登录奖励 rules/login_campaigns.json，和收奖励里的券的卡池。
 依据见本地 docs/mobile/07-进度与实施手册.md 附录 B.9、B.13、F.1、F.3。
 """
+import functools
 import json
 import logging
 import os
@@ -21,6 +23,7 @@ from datetime import date, timedelta
 log = logging.getLogger(__name__)
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                            "config", "schedule.json")
+CAMPAIGNS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "rules", "login_campaigns.json")
 DEFAULTS = {
     "gacha_limited": [30471],     # 激活的限定卡池（gacha_box 的 id）；默认是停服前最后一期
     "event_dungeon": [],          # 开着的一次性活动副本（event_dungeon 的 id）：默认不开（手册 E.1：wiki 只列了训练场和三种秘境，其余等用户在管理页开）；按星期轮换的不用选
@@ -111,13 +114,43 @@ def weekly_dungeons(design):
             if r["_action"] == ACT_DUNGEON and r["_intargs"][1] == OP_DAILY_RESET and r["_wday"]}
 
 
+@functools.cache
+def _campaigns():
+    with open(CAMPAIGNS, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def gacha_season(box_id, day: date):
+    """收登录奖励的券的卡池这个月开着时是哪一期（"2027-01"），不开是 None。换一期就是新的一箱。"""
+    return day.strftime("%Y-%m") if day.month in _campaigns()["gacha"].get(str(box_id), ()) else None
+
+
+def login_campaigns(day: date):
+    """这个业务日开着的限时登录奖励：{组: (第一天, 结束后的第一天)}。"""
+    out = {}
+    for group, rule in _campaigns().items():
+        if not group.isdigit():
+            continue
+        for year in (day.year, day.year - 1):                         # 跨年的活动在 1 月里看是去年开始的
+            if "month" in rule:
+                start, end = date(year, rule["month"], 1), date(year + rule["month"] // 12, rule["month"] % 12 + 1, 1)
+            else:
+                start = date.fromisoformat("%d-%s" % (year, rule["start"]))
+                end = start + timedelta(rule["days"])
+            if start <= day < end:
+                out[int(group)] = (start, end)
+    return out
+
+
 def is_active(design, kind, rid, day: date) -> bool:
     """限时内容开没开。kind：gacha_limited / event_dungeon / training_event。
-    活动副本里按星期轮换的照 cron 表，其余都看配置里选没选。"""
+    活动副本里按星期轮换的照 cron 表，其余都看配置里选没选；收登录奖励的券的卡池另外按月开。"""
     if kind == "event_dungeon":
         weekly = weekly_dungeons(design)
         if rid in weekly:
             return weekday(day) in weekly[rid]
+    if kind == "gacha_limited" and gacha_season(rid, day):
+        return True
     return rid in config()[kind]
 
 

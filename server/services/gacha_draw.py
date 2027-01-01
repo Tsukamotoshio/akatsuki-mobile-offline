@@ -21,7 +21,8 @@ _priceA / _numberA 单抽的价格和每次抽几个、_priceB / _numberB 十连
   - 另外送的物品（按星级、按抽法）写在 rules/gacha_gifts.json。
   没做：自动补购（请求里的标志，付不起时客户端自己切第二抽法）、引き直し / 预抽（表里没有池用 _pregachaVersion）、进度抽（_progressPrice 全是 0）、
   过去各期卡池十连送的引换券和推薦状（交换屋里已经没有那些券的商品）。
-存档键：gacha_draws {池: 已抽次数}、gacha_role_draws {池: {角色: 次数}}（旧实现同名同格式）、gacha_box_taken、gacha_daily [池]、gacha_last_one [池]。
+存档键：gacha_draws {池: 已抽次数}、gacha_role_draws {池: {角色: 次数}}（旧实现同名同格式）、gacha_box_taken、gacha_daily [池]、gacha_last_one [池]、
+gacha_box_season {按月换箱的池: 抽的是哪一期的箱子}。
 """
 import functools
 import json
@@ -33,6 +34,7 @@ from . import bag as B
 from . import currency as CUR
 from . import gacha as G
 from . import gacha_pools as GP
+from . import schedule
 from .role_data import base_uid
 from .role_instances import NEW, add_dupes, grant, slots_left
 
@@ -196,6 +198,8 @@ def draw(design, s, box_id, kind, number, now, day, rng=random, sp_ticket=0):
         history[str(rid)] = int(history.get(str(rid)) or 0) + 1
     if taken is not None:
         s.setdefault("gacha_box_taken", {})[str(box_id)] = taken
+        if season := schedule.gacha_season(box_id, day):
+            s.setdefault("gacha_box_season", {})[str(box_id)] = season
     if daily:
         s.setdefault("gacha_daily", []).append(box_id)
     return {"rolled": rolled, "uids": uids, "new_roles": new_roles, "changes": changes, "updates": updates, "daily": daily}

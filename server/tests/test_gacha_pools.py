@@ -28,6 +28,11 @@ def quest_trigger(tid, qid):
     return {"_id": tid, "_cQuestEnabled": True, "_cQuestId": qid, "_cQuestCtype": 1, "_cQuestStatus": 4, "_cQuestStep": 0}
 
 
+@pytest.fixture(autouse=True)
+def no_monthly_boxes(monkeypatch):
+    monkeypatch.setattr(schedule, "_campaigns", lambda: {"gacha": {}})
+
+
 TABLES = {
     "gacha_box": {b["_id"]: b for b in (
         box(1, limit=1),                                                   # 教学池：抽一次就没了
@@ -122,6 +127,16 @@ def test_a_closed_limited_box_starts_full_the_next_time_it_opens(monkeypatch):
     monkeypatch.setattr(schedule, "config", lambda: {"gacha_limited": [30464], "event_dungeon": [], "training_event": [], "campaign": []})
     assert GP.stale_boxes(D, used, NOW.date()) == []                                                     # 开着的不动
     assert GP.stale_boxes(D, {"gacha_draws": {"30464": 30}}, NOW.date()) == [30464]                      # 有次数没有箱子记录：还不是 BOX 时抽的
+
+
+def test_a_monthly_box_is_open_without_being_chosen_and_starts_over_next_month(monkeypatch):
+    monkeypatch.setattr(schedule, "_campaigns", lambda: {"gacha": {"30464": [11, 12]}})
+    used = {"gacha_draws": {"30464": 55}, "gacha_box_taken": {"30464": {"1,5": 1}}, "gacha_box_season": {"30464": "2026-11"}}
+    assert GP.stale_boxes(D, used, NOW.date()) == [] and 30464 not in GP.valid_ids(D, used, NOW_TEXT, NOW.date())          # 这个月的抽完了
+    assert GP.stale_boxes(D, used, NOW.date() + timedelta(days=20)) == [30464]
+    call(used, N.VALID_IDS, at=NOW + timedelta(days=20))
+    assert used["gacha_draws"] == used["gacha_box_season"] == {} and 30464 in GP.valid_ids(D, used, NOW_TEXT, NOW.date())
+    assert 30464 not in GP.valid_ids(D, used, NOW_TEXT, NOW.date() + timedelta(days=60))
 
 
 def test_pools_a_finished_quest_opens_are_announced(monkeypatch):

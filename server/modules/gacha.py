@@ -33,7 +33,7 @@ from ..services.role_sync import push as push_roles
 M = MODULES["gacha"]
 log = logging.getLogger(__name__)
 UNLOCK_GACHA, UNLOCK_BOX = 11, 14
-SAVE_KEYS = ("gacha_draws", "gacha_role_draws", "gacha_box_taken", "gacha_daily", "gacha_last_one")
+SAVE_KEYS = ("gacha_draws", "gacha_role_draws", "gacha_box_taken", "gacha_daily", "gacha_last_one", "gacha_box_season")
 KEYS = (*SAVE_KEYS, *GRANT_KEYS)
 DRAW, VALID_IDS, DATA, HISTORY, TIMES_RECORD, LAST_ONE, RESET_BOX = 1, 5, 12, 3, 25, 7, 9
 DRAW_REPLY, VALID_IDS_REPLY, DATA_REPLY, HISTORY_REPLY, TIMES_RECORD_REPLY, LAST_ONE_REPLY, RESET_BOX_REPLY = 2, 6, 13, 4, 26, 8, 10

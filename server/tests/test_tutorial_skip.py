@@ -3,7 +3,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from design import tutorial_skip as TS  # noqa: E402
+from design import pack, tutorial_skip as TS  # noqa: E402
 
 TEXT = "ESCNOWORKID\r\n9001\r\n9004\r\nEND\r\nNEEDSKIPQID\r\n9010,9072\r\n9018\r\n9041\r\nEND\r\nSKIPMOBID\r\n129\r\nEND\r\n"
 
@@ -18,5 +18,5 @@ def test_guides_that_block_the_screen_get_a_button_and_hints_do_not():
 
 
 def test_the_file_is_stored_inverted_and_backwards():
-    assert TS.code(TEXT.encode())[-1] == 255 - ord("E")
-    assert TS.code(TS.code(TEXT.encode())).decode() == TEXT
+    assert pack.code(TEXT.encode())[-1] == 255 - ord("E")
+    assert pack.code(pack.code(TEXT.encode())).decode() == TEXT
