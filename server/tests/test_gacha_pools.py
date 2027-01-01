@@ -94,10 +94,16 @@ def test_data_json_has_the_client_shapes():
 
 def test_history_and_times_record():
     s = {"gacha_role_draws": {"11": {"201": 2, "202": 1, "203": 0}, "12": {}}, "gacha_draws": {"11": 3, "12": 0}}
-    assert json.loads(GP.history_json(s)) == {"box_id": {"11": {"gacha_id": {"0": {"total": 3, "role_id": {
+    assert json.loads(GP.history_json(D, s)) == {"box_id": {"11": {"gacha_id": {"0": {"total": 3, "role_id": {
         "201": {"role_id": 201, "amount": 2}, "202": {"role_id": 202, "amount": 1}}}}}}}
-    assert json.loads(GP.history_json({})) == {"box_id": {}}
+    assert json.loads(GP.history_json(D, {})) == {"box_id": {}}
     assert json.loads(GP.times_record_json(s)) == {"times_record_list": {"11": {"times": 3}}}
+
+
+def test_probability_pools_send_no_history_so_drawn_roles_stay_listed(monkeypatch):
+    monkeypatch.setitem(TABLES["gacha_box"][31], "_boxType", GP.PROBABILITY)
+    sent = json.loads(GP.history_json(D, {"gacha_role_draws": {"31": {"201": 2}, "11": {"201": 1}, "99999": {"201": 1}}}))
+    assert set(sent["box_id"]) == {"11"}
 
 
 def call(session, cmd, at=NOW):

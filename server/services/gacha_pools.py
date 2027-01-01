@@ -119,10 +119,14 @@ def data_json(design, s):
                       separators=(",", ":"))
 
 
-def history_json(s):
-    """3 的应答：GachaBoxDic。客户端只读每个池里每个角色的 role_id / amount；gacha_id 层用 0 号占位。"""
+def history_json(design, s):
+    """3 的应答：GachaBoxDic。客户端只读每个池里每个角色的 role_id / amount；gacha_id 层用 0 号占位。
+    只给 BOX 池的：客户端拿「表里的份数 − 抽过的次数」当剩余，概率池里每个角色的份数都填 1，给了的话抽到过两次的角色会从一览里消失、
+    总数不够时十连也锁住（客户端自己抽完后也只记 BOX 池的）。"""
     boxes = {}
     for box_id, roles in (s.get("gacha_role_draws") or {}).items():
+        if (design.row("gacha_box", int(box_id)) or {}).get("_boxType") != BOX:
+            continue
         rows = {str(r): {"role_id": int(r), "amount": int(n)} for r, n in (roles or {}).items() if int(n) > 0}
         if rows:
             boxes[str(box_id)] = {"gacha_id": {"0": {"total": sum(v["amount"] for v in rows.values()), "role_id": rows}}}

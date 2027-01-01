@@ -153,7 +153,7 @@ def register(router):
 
     @router.route(S_GACHA, HISTORY)
     def history(ctx, rpc):
-        ctx.send(C_GACHA, u32=[[HISTORY_REPLY], [0, 1]], strs=[[GP.history_json(tidy(ctx))]])
+        ctx.send(C_GACHA, u32=[[HISTORY_REPLY], [0, 1]], strs=[[GP.history_json(ctx.design, tidy(ctx))]])
 
     @router.route(S_GACHA, TIMES_RECORD)
     def times_record(ctx, rpc):
