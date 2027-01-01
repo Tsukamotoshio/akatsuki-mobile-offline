@@ -159,6 +159,17 @@ def read(path):
         return f.read()
 
 
+def same(name, old, new):
+    """JSON 只有空白不同也算一样，不用发；键的先后有用处，换了顺序算不同。"""
+    if old == new or not name.endswith(".json"):
+        return old == new
+    try:
+        before = json.loads(old.decode("utf-8"))
+    except ValueError:
+        return False                                    # 安装包里的那份是坏的：照发
+    return json.dumps(before) == json.dumps(json.loads(new.decode("utf-8")))
+
+
 def package(apk, new, number, path):
     """→ (安装包版本, 大半是新内容的文件)。"""
     with zipfile.ZipFile(apk) as z, zipfile.ZipFile(z.open(ASSET)) as inner:
@@ -173,7 +184,7 @@ def package(apk, new, number, path):
             if not source and top == "patch" and embed.stem(rel) in bundles:
                 source = "patch/" + bundles[embed.stem(rel)]
             old = was(source) if source else None
-            if source == name and old == data:
+            if source == name and same(name, old, data):
                 continue
             if source == name and top == "patch" and rel.endswith(".unity3d") and not rel.startswith(("holder/", "dpdncs/")):
                 raise SystemExit("%s 改了内容，holder 里的版本号没变，客户端不会重新下载" % rel)

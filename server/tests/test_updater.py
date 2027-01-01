@@ -286,6 +286,15 @@ def test_a_changed_bundle_needs_a_new_version(world):
         world.release(3)
 
 
+@pytest.mark.parametrize("old, new, sent", [(b'{"a": 1, "b": 2}', b'{"a":1,"b":2}', False), (b'{"a": 1, "b": 2}', b'{"b":2,"a":1}', True),
+                                            (b'{"a": 1}', b'{"a":true}', True), (b'{"a": 1', b'{"a":1}', True)])
+def test_json_that_only_differs_in_spaces_is_not_sent(old, new, sent, tmp_path):
+    apk, path = make_apk(tmp_path / "1.apk", files={"app/data/t.json": old}), str(tmp_path / "1.zip")
+    MU.package(apk, {"app/data/t.json": new}, 1, path)
+    with zipfile.ZipFile(path) as z:
+        assert bool(json.loads(z.read("manifest.json"))["files"]) == sent
+
+
 def test_a_second_address_is_remembered_and_used_when_the_first_is_out(world):
     (world.site / "update.json").write_text(json.dumps({"url": "http://x", "mirrors": ["http://y"]}), encoding="utf-8")
     world.release(1)
