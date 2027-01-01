@@ -103,6 +103,20 @@ def test_activity_names_are_the_ones_the_game_shows():
     assert names == {ja: game[ja] for ja in names}
 
 
+def test_a_group_with_a_calendar_pool_offers_its_other_pool(monkeypatch):
+    monkeypatch.setattr(schedule, "_campaigns", lambda: {"gacha": {"30100": [1], "30110": [6]}})
+    monkeypatch.setattr(sys.modules[__name__], "BOXES", [*BOXES, {"_id": 33100, "_gachaGroupId": 30100, "_endTime": "202301010000"}])
+    with tempfile.TemporaryDirectory() as tmp:
+        pools, cfg = make(tmp)
+        boxes = {it["group"]: it["boxes"] for it in pools.items()}
+        assert boxes[30100] == [33100] and boxes[30110] == [30110]                # 只有按日历开的那个池时还是它
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"gacha_limited": [30100, 30102]}, f)
+        monkeypatch.setattr(schedule, "MOVED", {30100: 33100})
+        with isolated(cfg):                                                        # 以前选了按日历开的那个：换成另一个
+            assert pools.active() == [33100, 30102] and [r["id"] for r in pools.state()["active"]] == [30102, 30100]
+
+
 def test_save_writes_schedule_keeps_other_keys_and_rejects_unknown_boxes():
     with tempfile.TemporaryDirectory() as tmp:
         pools, cfg = make(tmp)

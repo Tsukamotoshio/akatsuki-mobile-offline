@@ -98,6 +98,8 @@ class Pools:
                         boxes.setdefault(box["_gachaGroupId"], []).append(box["_id"])
                 wiki = _json_file("gacha_wiki.json") if self.wiki is None else self.wiki
                 built = CATALOG.build(self.design, wiki, self._banners())
+                # 同一组既有按日历自己开的池、又有别的池时，选的是别的那个
+                boxes = {g: [b for b in ids if not schedule.by_calendar(b)] or ids for g, ids in boxes.items()}
                 self._items = [dict(it, boxes=sorted(boxes[it["group"]])) for it in built if it["group"] in boxes]
             return self._items
 

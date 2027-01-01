@@ -51,6 +51,12 @@ def test_a_group_with_one_top_prize_is_a_box_that_empties():
     assert (got["_ssr_ratio"], got["_sr_ratio"], got["_r_ratio"], got["_hn_ratio"]) == (1666, 3333, 0, 5001)
 
 
+def test_the_group_left_with_only_a_ticket_box_gets_a_bc_box_of_its_own():
+    box = [dict(row(30464, 5, [551]), _roleNumber=[1]), dict(row(30464, 3, [351]), _roleNumber=[4])]
+    (got,) = H.history_rows(box, [*EXISTING, {"_id": 30464, "_gachaGroupId": 30464, "_order": 41}], TEMPLATE)
+    assert (got["_id"], got["_gachaGroupId"], got["_gachaMethod"], got["_boxLimited"]) == (30964, 30464, 20, 5)
+
+
 def test_extra_groups_use_plain_prices_sort_last_and_do_not_move_the_others():
     before = {r["_id"]: r["_order"] for r in H.history_rows(GACHA, EXISTING, TEMPLATE)}
     rows = {r["_id"]: r for r in H.history_rows(GACHA + [row(31001, 5, [501, 502], [5, 1]), row(31001, 4, [401])], EXISTING, TEMPLATE)}

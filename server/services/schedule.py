@@ -31,6 +31,7 @@ DEFAULTS = {
     "period": "",                 # 管理页普通设置选的是原版哪一期（开始日；空 = 自己选的）：只给管理页显示，开什么看上面三项
     "campaign": [],               # 生效的每周活动加成（名字由用到它的模块定，见手册 F.3）
 }
+MOVED = {30464: 30964}         # 旧号: 新号。30464 现在按日历自己开，以前选它的配置要的是同一组收 BC 的那个（design/gacha_history.BC_BOX）
 ACT_WEEKLY, ACT_DUNGEON, ACT_TOWER_OPEN, ACT_TOWER_CLOSE = 1, 3, 4, 5
 OP_DAILY_RESET = 24
 _cache = {"path": None, "mtime": None, "data": DEFAULTS}
@@ -63,6 +64,8 @@ def config():
                     continue
                 if not isinstance(v, list) or any(isinstance(x, bool) or not isinstance(x, (str if k == "campaign" else int)) for x in v):
                     raise ValueError("%s 要是%s的列表" % (k, "名字" if k == "campaign" else "整数 id"))
+            if "gacha_limited" in data:
+                data["gacha_limited"] = list(dict.fromkeys(MOVED.get(i, i) for i in data["gacha_limited"]))
             _cache["data"] = {**DEFAULTS, **data}
         except (OSError, ValueError) as e:
             log.error("排期配置 %s 读不了（%s），沿用之前的", CONFIG_PATH, e)
@@ -118,6 +121,11 @@ def weekly_dungeons(design):
 def _campaigns():
     with open(CAMPAIGNS, encoding="utf-8") as f:
         return json.load(f)
+
+
+def by_calendar(box_id):
+    """收登录奖励的券、按日历自己开关的卡池。"""
+    return str(box_id) in _campaigns()["gacha"]
 
 
 def gacha_season(box_id, day: date):

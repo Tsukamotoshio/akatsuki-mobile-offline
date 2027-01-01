@@ -2,7 +2,7 @@
 这里按组自动补出卡池行，写进 gacha_box_JAPAN（客户端和服务器都把基础表和 _JAPAN 叠加表合并着读）。
 
 补出来的行（自定，原版的数值已无从查证，依据和做法见本地 docs/mobile/03-开发计划.md 5.2.4、手册 4e-4）：
-  - 卡池号 = 组号（组号已被现有卡池占用的不补）；_gachaType 2、概率池（_boxType 1）；
+  - 卡池号 = 组号（组号已被现有卡池占用的不补；只有收月度券的那个除外，见 BC_BOX）；_gachaType 2、概率池（_boxType 1）；
   - 概率：★5 5% / ★4 13% / ★3 82%（终版常规活动池 500 / 1300 / 8200）；组里有 ★6 的用 30096 那样的 800 / 1700 / 7000 / 500；
   - 价格：BC 单抽 250 / 十连 2250（抽法 20）；组号 ≥ 30374（2022-08 起）的再带券付费（抽法 30005，186 号券）、每日特价（抽法 76）、保底券（170 / 171），
     和 30374 同一套；十连限定格由组里的 _limitedSectionCheck 行决定（services/gacha_draw）；
@@ -50,6 +50,7 @@ EXTRA_FROM = 31000                            # 这个组号起是 design/gacha_
 ORDER_BASE = 100
 PERMANENT = 10000                              # 常驻池的 _order 加上它：原版当期的限定池（11 – 41）排在常驻池（51 起）前面，补的池从 100 起编，常驻的要整体往后挪
 START, END = "202001010000", "202301010000"
+BC_BOX = {30464: 30964}                        # 组号: 卡池号。花嫁・エリィ 这一组 2021-08-25 开过收 BC 的 BOX 池（横幅还在），留下来的只有收月度券的那行，收 BC 的另补一行
 
 
 def _catalog():
@@ -120,11 +121,11 @@ def history_rows(gacha_rows, gacha_box_rows, template_row, covers=None):
     newest = max((g for g in by_group if g < EXTRA_FROM), default=FIRST_ID)
     for group in sorted(by_group):
         rows = by_group[group]
-        if group < FIRST_ID or group in used_groups or group in used_ids or not any(rid for r in rows for rid in r["_role"]):
+        if group < FIRST_ID or (group in used_groups or group in used_ids) and group not in BC_BOX or not any(rid for r in rows for rid in r["_role"]):
             continue
         row = dict(template_row)
         row.update(RECENT if RECENT_FROM <= group < EXTRA_FROM else PLAIN)
-        row.update(_id=group, _gachaGroupId=group, _order=ORDER_BASE + (newest - group if group < EXTRA_FROM else group - FIRST_ID), _gachaType=2, _boxType=1, resetCost=0, _boxLimited=0, _lastOne=0,
+        row.update(_id=BC_BOX.get(group, group), _gachaGroupId=group, _order=ORDER_BASE + (newest - group if group < EXTRA_FROM else group - FIRST_ID), _gachaType=2, _boxType=1, resetCost=0, _boxLimited=0, _lastOne=0,
                    _fastGacha=0, _pregachaVersion=0, _mallId=0, _progressPrice=0, _dailyLimited=0, _unlockNotify=0, _dateTz=9, _startTime=START, _endTime=END,
                    _boxCover=(covers or {}).get(group, COVER), **{c: 0 for c in COLUMNS.values()})
         row.update({COLUMNS[k]: v for k, v in ratios(rows).items()})
