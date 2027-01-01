@@ -26,7 +26,7 @@ import zipfile
 import zlib
 
 TRIES = 3                       # 新的一版几次没跑稳就不用了
-CHECK, DOWNLOAD = 3, 25         # 秒。查清单、下载最多等多久
+CHECK, AGAIN, DOWNLOAD = 3, 6, 25         # 秒。查清单、换备用地址查清单、下载最多等多久
 OPS = struct.Struct("<III")     # 差异的一步：从原文件的哪里、抄多少、后面跟着多少新内容
 DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 PLAYERS = ("app/data/saves/", "app/data/backups/", "app/data/accounts", "app/config/", "app/installed.json")       # 玩家的数据和本机状态，更新包不能动
@@ -163,19 +163,22 @@ class Updater:
             body = self._index(get)
             new = body["packages"].get(self.base)
             if new and new["number"] > self.number() and new["number"] not in self.state["bad"]:
-                self._download(new, get)
+                self._fetch(new, get)
             apk = body.get("apk") or {}
             return {"url": apk["url"], "note": apk.get("note", "")} if apk.get("build", 0) > self.config.get("build", 0) else None
         except Exception as e:
             print("没有更新：%s: %s" % (type(e).__name__, e))
             return None
 
+    def _urls(self):
+        return list(dict.fromkeys([self.config["url"], *self.config.get("mirrors", []), *self.state["mirrors"]]))
+
     def _index(self, get):
-        """第一个取得到、签名对的清单。self.url 留在给它的那个地址上，更新包也从那里下。"""
-        urls = list(dict.fromkeys([self.config["url"], *self.config.get("mirrors", []), *self.state["mirrors"]]))
+        """第一个取得到、签名对的清单。self.url 留在给它的那个地址上，更新包先从那里下。"""
+        urls = self._urls()
         for i, self.url in enumerate(urls, 1):
             try:
-                index = json.loads(get("index.json", CHECK, 1 << 20))
+                index = json.loads(get("index.json", CHECK if i == 1 else AGAIN, 1 << 20))
                 body = index["body"].encode()
                 if not signed(body, index["sig"], int(self.config["key"], 16)):
                     raise Refused("清单的签名不对")
@@ -189,6 +192,20 @@ class Updater:
             self.state["mirrors"] = mirrors
             self._save()
         return body
+
+    def _fetch(self, new, get):
+        """从给清单的地址下更新包，那里没有就换别的地址（包是按清单里的 sha256 认的）。只是慢就不换，下次启动接着下。"""
+        rest = [u for u in self._urls() if u != self.url]
+        while True:
+            try:
+                return self._download(new, get)
+            except TimeoutError:
+                raise
+            except Exception as e:
+                if not rest:
+                    raise
+                print("换下一个地址：%s: %s" % (type(e).__name__, e))
+                self.url = rest.pop(0)
 
     def _download(self, new, get):
         part = self._path("%d.part" % new["number"])
@@ -211,9 +228,9 @@ class Updater:
         """取一个文件。给了 part 就接着 have 往后写，到时间没下完抛 TimeoutError，已经下到的留着。"""
         end = time.monotonic() + seconds
         url = self.url.rstrip("/") + "/" + name
-        resolve(urllib.parse.urlsplit(url).hostname, CHECK)
+        resolve(urllib.parse.urlsplit(url).hostname, min(seconds, AGAIN))
         request = urllib.request.Request(url, headers={"User-Agent": "orpheus", "Cache-Control": "no-cache", **({"Range": "bytes=%d-" % have} if have else {})})
-        with urllib.request.urlopen(request, timeout=CHECK, context=trust() if url.startswith("https:") else None) as r:
+        with urllib.request.urlopen(request, timeout=min(seconds, AGAIN), context=trust() if url.startswith("https:") else None) as r:
             if have and r.status != 206:                         # 不支持续传，从头给的
                 have = 0
             chunks, size = [], have

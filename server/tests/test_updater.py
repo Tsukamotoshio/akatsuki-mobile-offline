@@ -302,6 +302,25 @@ def test_a_second_address_is_remembered_and_used_when_the_first_is_out(world):
     assert asked == [("http://x", "index.json"), ("http://y", "index.json"), ("http://y", "2.zip")] and up.number() == 2
 
 
+def test_a_package_missing_at_one_address_comes_from_the_next(world):
+    (world.site / "update.json").write_text(json.dumps({"url": "http://x", "mirrors": ["http://y"]}), encoding="utf-8")
+    world.release(1)
+    world.boot()
+    world.release(2, {**NEW, "app/server/a.py": b"print(3)"})
+    up = app_boot.updates(world.apk, str(world.root))
+
+    def get(name, *rest, **more):
+        if up.url == "http://x" and name.endswith(".zip"):
+            raise OSError("404")
+        return world.get(name, *rest, **more)
+    up.check(get)
+    assert up.url == "http://y" and up.number() == 2
+    (world.site / "update.json").write_text(json.dumps({"url": "http://x", "mirrors": []}), encoding="utf-8")
+    world.release(3, {**NEW, "app/server/a.py": b"print(4)"})
+    up.check(world.get)
+    assert up.state["mirrors"] == []
+
+
 def test_looking_up_the_address_does_not_hold_the_game(monkeypatch):
     monkeypatch.setattr(U.socket, "getaddrinfo", lambda *a: U.time.sleep(5))
     began = U.time.monotonic()

@@ -203,6 +203,7 @@ def publish(out, key, packages=None, apk=None):
             raise SystemExit("版本比登记过的旧（编号 %d < %d）" % (apk["build"], body["apk"]["build"]))
         body["apk"] = apk
     config = load(os.path.join(out, "update.json"))
+    body.pop("mirrors", None)
     if config.get("mirrors"):
         body["mirrors"] = [config["url"], *config["mirrors"]]
     text = json.dumps(body, ensure_ascii=False)

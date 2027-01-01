@@ -165,6 +165,16 @@ def test_tutorial_box_is_free_and_box_pools_do_not_repeat_a_share(monkeypatch):
     monkeypatch.setattr(GD.schedule, "gacha_season", lambda box_id, day: "2026-11")
     second = draw(s, 22, 1, 2)
     assert s["gacha_box_season"] == {"22": "2026-11"}
+    later = copy.deepcopy(s)
+    later["items"]["702"]["a"] = 20
+    monkeypatch.setattr(GD.schedule, "gacha_season", lambda box_id, day: "2026-12")
+    with monkeypatch.context() as m:
+        m.setattr(GD.GP, "is_limited", lambda box: True)
+        m.setattr(GD.schedule, "is_active", lambda *a: True)
+        rolled = draw(later, 22, 2)["rolled"]
+    assert len(rolled) == 10                                        # 卡池界面开着跨了月：直接抽也是新的一箱
+    assert sum(later["gacha_box_taken"]["22"].values()) == 10 and later["gacha_box_season"] == {"22": "2026-12"}
+    monkeypatch.setattr(GD.schedule, "gacha_season", lambda box_id, day: "2026-11")
     assert len(second["rolled"]) == 2 and sum(s["gacha_box_taken"]["22"].values()) == 12
     assert sorted(first["rolled"] + second["rolled"]) == [701] * 5 + [702] * 4 + [703] * 3     # 一箱正好抽完，每份只出一次
     before = copy.deepcopy(s)

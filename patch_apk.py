@@ -14,7 +14,7 @@
 - ConfigLogin（login）：登录画面默认填的用户名和密码（原版留下的开发账号）清空
 - res/xml/dmm_olgid_network_security_config.xml：加 base-config 放行明文 HTTP
   （原文件只放行 dmm.com / dmm.co.jp，有它在时 usesCleartextTraffic 不起作用）
-- AndroidManifest.xml：关掉 Facebook SDK 的自动初始化、事件上报和广告编号收集
+- AndroidManifest.xml：去掉 Facebook 和广告 SDK 的自启动入口；classes2.dex：不初始化 Facebook 和 DMM 的 SDK（联网上报、查手机上的应用）
 - lib/arm64-v8a/libil2cpp.so 的指令（1–3 是本地充值页要用的，见 design/mall_charge.py；改前先核对原来的字节，版本不对就停）：
   1. UIMallItem.OnBuyClick：现金标价的商品点击后原本要先走年龄 / 充值额度确认面板。把「版本号不是 3 就直接付款」的条件跳转改成无条件跳转，
      并把它直接付款的调用（RunPay）换成点图标的处理（OnItemClick，弹带「購入 / キャンセル」的确认窗口），点价格按钮也先确认。
@@ -51,12 +51,14 @@
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import urllib.request
+import zlib
 
 import UnityPy
 
@@ -103,6 +105,13 @@ IL2CPP_PATCHES = (
     ("BR.GIsInternetNotReachable：没有网络也照样启动", 0x182CAF8, bytes.fromhex("f44fbea9"), bytes.fromhex("e0031f2a")),   # mov w0, wzr
     ("BR.GIsInternetNotReachable：没有网络也照样启动", 0x182CAFC, bytes.fromhex("fd7b01a9"), bytes.fromhex("c0035fd6")),   # ret
     ("WebApiRequest.OnTick：服务器还没起来时多重试一会儿", 0x11F7CE0, bytes.fromhex("1f250071"), bytes.fromhex("1ffd3f71")),   # cmp w8, #0xfff
+)
+# 登录走自己的服务器，这两个平台 SDK 用不到：(说明, 文件偏移, 原来的字节码, 改成的)
+CLASSES2 = "classes2.dex"
+DEX_PATCHES = (
+    ("MarsMain.SetOperation：不启动 Facebook SDK（启动就联网上报安装和广告编号）", 0x473EA4,
+     bytes.fromhex("710003bb00000c026e1000bb0200710003bb00000c021a005d976e2002bb0200"), bytes(32)),
+    ("UJDMMPlugin.IntiDMM：直接返回，不初始化 DMM SDK（它会查手机上的应用，有的系统因此弹「获取应用列表」）", 0x4B34A6, bytes.fromhex("38000300"), bytes(4)),
 )
 # 分配器的地址表：(函数, 文件偏移, 原来的 4 字节, 改成的 4 字节)
 UNITY_PATCHES = (
@@ -302,18 +311,21 @@ def patch_nsc(work):
     print("network_security_config：加 base-config 放行明文")
 
 
-def patch_so(work, lib, patches):
+def patch_bytes(work, lib, patches):
     path, name = os.path.join(work, lib), os.path.basename(lib)
     with open(path, "rb") as f:
         so = bytearray(f.read())
     for what, off, old, new in patches:
-        if bytes(so[off:off + 4]) == new:
+        if so[off:off + len(new)] == new:
             print("%s 0x%x：%s（已经改过）" % (name, off, what))
             continue
-        if bytes(so[off:off + 4]) != old:
-            raise SystemExit("%s 0x%x 处是 %s，不是预期的 %s：版本不对，不改" % (name, off, so[off:off + 4].hex(), old.hex()))
-        so[off:off + 4] = new
+        if so[off:off + len(old)] != old:
+            raise SystemExit("%s 0x%x 处是 %s，不是预期的 %s：版本不对，不改" % (name, off, so[off:off + len(old)].hex(), old.hex()))
+        so[off:off + len(old)] = new
         print("%s 0x%x：%s" % (name, off, what))
+    if name.endswith(".dex"):                                    # 文件头里的校验：SHA-1 管它后面的内容，Adler-32 再管 SHA-1 和内容
+        so[12:32] = hashlib.sha1(so[32:]).digest()
+        so[8:12] = struct.pack("<I", zlib.adler32(so[12:]))
     with open(path, "wb") as f:
         f.write(so)
 
@@ -326,10 +338,17 @@ def next_dex(work):
     return max(taken, default=1) + 1
 
 
-def quiet_facebook(work):
-    """Facebook SDK 启动时自己初始化、联网上报（有的系统还会因此问「读取应用列表」权限）：用它自己的清单开关关掉。"""
-    add_components(work, "\n        ".join('<meta-data android:name="com.facebook.sdk.%s" android:value="false"/>' % k
-                                          for k in ("AutoInitEnabled", "AutoLogAppEventsEnabled", "AdvertiserIDCollectionEnabled")))
+def drop_trackers(work):
+    """去掉 Facebook 和广告 SDK 的自启动入口：它们一开游戏就联网上报，单机版用不到。"""
+    manifest = os.path.join(work, "AndroidManifest.xml")
+    with open(manifest, encoding="utf-8") as f:
+        text = f.read()
+    for name in ("com.facebook.internal.FacebookInitProvider", "com.google.android.gms.ads.MobileAdsInitProvider"):
+        text, n = re.subn(r'\s*<provider [^>]*android:name="%s"[^>]*/>' % re.escape(name), "", text)
+        if n != 1:
+            raise SystemExit("AndroidManifest.xml 里没有 %s" % name)
+    with open(manifest, "w", encoding="utf-8") as f:
+        f.write(text)
 
 
 def add_components(work, xml):
@@ -405,10 +424,11 @@ def main():
     try:
         run([a.java, "-jar", apktool, "d", "-s", "-f", "-o", work, a.apk])
         patch_nsc(work)
-        quiet_facebook(work)
+        drop_trackers(work)
         patch_shared(os.path.join(work, DATA_DIR), web_url, patch_url, a.lang)
-        patch_so(work, IL2CPP, IL2CPP_PATCHES)
-        patch_so(work, UNITY, UNITY_PATCHES)
+        patch_bytes(work, IL2CPP, IL2CPP_PATCHES)
+        patch_bytes(work, UNITY, UNITY_PATCHES)
+        patch_bytes(work, CLASSES2, DEX_PATCHES)
         if a.admin_port:
             inject_admin_dot(work, "http://%s:%d/" % (a.host, a.admin_port))
         if a.embed:

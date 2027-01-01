@@ -107,6 +107,8 @@ def draw(design, s, box_id, kind, number, now, day, rng=random, sp_ticket=0):
     返回 {"rolled": [角色], "uids": [实例], "new_roles": [本体新发的], "changes": 背包变化, "updates": 货币更新, "daily": 用了每日特价}。"""
     if kind not in (A, B_TEN) or (kind == A and not 1 <= number <= MAX_SINGLES):
         raise GachaError(WRONG_METHOD, "抽法 %s 次数 %s 不对" % (kind, number))
+    if box_id in GP.stale_boxes(design, s, day):                  # 卡池界面一直开着跨了月：清单没重新取，先换成新的一箱
+        GP.forget(s, box_id)
     box = design.row("gacha_box", box_id)
     if not box or box_id not in GP.valid_ids(design, s, now, day):
         raise GachaError(NOT_IN_TIME, "池 %s 现在不开" % box_id)
