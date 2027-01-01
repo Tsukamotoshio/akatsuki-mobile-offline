@@ -285,11 +285,10 @@ async function restartServer() {
   await post('/api/restart');
   await waitBack();
 }
-const CHECKED = {updated: '这次启动刚更新', skipped: '有新的更新，但没有装上（手机空间不够时会这样）', offline: '这次没查到更新（没连上或没下完），重开游戏再试'};
 function drawRelease(r) {
   if (!r) return;
   $('release').hidden = false;
-  $('release').textContent = '版本 ' + r.version + (r.number ? '，热更新 ' + r.number : '') + (CHECKED[r.check] ? ' · ' + CHECKED[r.check] : '') + (r.note ? '。更新内容：' + r.note : '');
+  $('release').textContent = '版本 ' + r.version + (r.number ? '，热更新 ' + r.number : '') + (r.note ? '。更新内容：' + r.note : '');
 }
 async function initServerBox() {
   const info = await (await fetch('/api/info')).json();
